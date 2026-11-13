@@ -35,7 +35,8 @@ with another mode, managed ceilings below Full access, and explicit approval or 
 are rejected before opening or continuing a session. Choose another provider when you need T3 Code
 to supervise tools. Rejecting a later operation does not stop work lume already has running.
 
-Form questions about the task are separate from tool permissions and can still appear.
+Form questions about the task are separate from tool permissions. They require lume's attention
+extension; `--no-config` disables it.
 
 ## Session features
 

@@ -4066,6 +4066,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           } as const;
           const rawInput = toolCall.data.rawInput;
           const rawOutput = toolCall.data.rawOutput ?? toolCall.data.content;
+          const commandOutput =
+            textFromUnknown(rawOutput) ?? textFromUnknown(toolCall.data.content);
           const changes = structuredFileChanges(toolCall);
           const path = changes[0]?.path ?? pathFromToolCall(toolCall);
           const diffText =
@@ -4258,9 +4260,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   ...base,
                   type: "command_execution",
                   input: toolCall.command ?? monitorCommand ?? toolCall.title ?? "Command",
-                  ...(textFromUnknown(rawOutput) === undefined
-                    ? {}
-                    : { output: textFromUnknown(rawOutput) }),
+                  ...(commandOutput === undefined ? {} : { output: commandOutput }),
                   ...(exitCode === undefined ? {} : { exitCode }),
                 };
                 break;
@@ -4311,9 +4311,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       monitorCommand ??
                       toolCall.title ??
                       (inputVariant === "monitor" ? "Monitor" : "Command"),
-                    ...(textFromUnknown(rawOutput) === undefined
-                      ? {}
-                      : { output: textFromUnknown(rawOutput) }),
+                    ...(commandOutput === undefined ? {} : { output: commandOutput }),
                     ...(exitCode === undefined ? {} : { exitCode }),
                     ...(inputVariant === "monitor" ? { monitor: true } : {}),
                   };

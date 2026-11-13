@@ -28,7 +28,7 @@ import { enforceLumePolicy } from "./policy.ts";
 import { lumeInstanceEnvironment } from "./environment.ts";
 import { makeLumeModelSelection } from "./modelSelection.ts";
 
-const LUME_PROVIDER = ProviderDriverKind.make("lume");
+export const LUME_PROVIDER = ProviderDriverKind.make("lume");
 const DEFAULT_LUME_SETTINGS = Schema.decodeSync(LumeSettings)({});
 
 export const LumeProviderCapabilitiesV2 = {
@@ -64,6 +64,8 @@ export const LumeProviderCapabilitiesV2 = {
 interface LumeAdapterV2Options {
   readonly instanceId: Parameters<typeof makeAcpAdapterV2>[0]["instanceId"];
   readonly settings: LumeSettings;
+  readonly makeRuntime?: AcpAdapterV2Flavor["makeRuntime"];
+  readonly assertComplete?: AcpAdapterV2Flavor["assertComplete"];
   readonly environment: NodeJS.ProcessEnv;
   readonly selfInvocation: SelfInvocation;
   readonly nativeLogging?: Parameters<typeof makeAcpAdapterV2>[0]["nativeLogging"];
@@ -83,11 +85,16 @@ function makeLumeAcpAdapterFlavor(options: LumeAdapterV2Options): AcpAdapterV2Fl
     driver: LUME_PROVIDER,
     runtimeHarness: "lume",
     capabilities: LumeProviderCapabilitiesV2,
-    makeRuntime: (input) => makeLumeAcpRuntime(options.settings, options.environment, input),
+    ...(options.assertComplete === undefined ? {} : { assertComplete: options.assertComplete }),
+    makeRuntime:
+      options.makeRuntime ??
+      ((input) => makeLumeAcpRuntime(options.settings, options.environment, input)),
   };
 }
 
-const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (options: LumeAdapterV2Options) {
+export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
+  options: LumeAdapterV2Options,
+) {
   const adapter = yield* makeAcpAdapterV2({
     instanceId: options.instanceId,
     flavor: makeLumeAcpAdapterFlavor(options),
