@@ -295,6 +295,53 @@ describe("third-party license generation", () => {
     expect(manifest.entries.some((entry) => entry.name === "demo-dependency")).toBe(true);
   });
 
+  it("ships private lume workspaces listed in the lume source manifest without a notice", async () => {
+    const fixture = await createFixture();
+    const workspace = async (directory: string, packageJson: Record<string, unknown>) => {
+      const packageRoot = NodePath.join(fixture.root, directory);
+      await writeJson(NodePath.join(packageRoot, "package.json"), {
+        version: "0.0.0",
+        main: "index.js",
+        ...packageJson,
+      });
+      await NodeFSP.writeFile(NodePath.join(packageRoot, "index.js"), "", "utf8");
+      await NodeFSP.mkdir(NodePath.join(fixture.root, "node_modules", "@repo"), {
+        recursive: true,
+      });
+      await NodeFSP.symlink(
+        packageRoot,
+        NodePath.join(fixture.root, "node_modules", String(packageJson.name)),
+      );
+    };
+    await workspace("packages/lume-client", { name: "@repo/client", private: true });
+    await workspace("packages/lume-extra", { name: "@repo/extra", private: true });
+    await writeJson(NodePath.join(fixture.root, "packages/lume-source.json"), {
+      version: 1,
+      packages: ["@repo/client"],
+    });
+    await writeJson(fixture.appManifest, {
+      name: "fixture-app",
+      dependencies: { "demo-dependency": "1.2.3", "@repo/client": "workspace:*" },
+    });
+
+    const manifest = await generateThirdPartyLicenseManifest({
+      configFile: fixture.configFile,
+      packageManifests: [{ bundle: "web", path: fixture.appManifest }],
+    });
+    expect(manifest.entries.map((entry) => entry.name)).not.toContain("@repo/client");
+
+    await writeJson(fixture.appManifest, {
+      name: "fixture-app",
+      dependencies: { "demo-dependency": "1.2.3", "@repo/extra": "workspace:*" },
+    });
+    await expect(
+      generateThirdPartyLicenseManifest({
+        configFile: fixture.configFile,
+        packageManifests: [{ bundle: "web", path: fixture.appManifest }],
+      }),
+    ).rejects.toThrow("@repo/extra@0.0.0 does not declare a distributable license");
+  });
+
   it("fails when a production package has no distributable notice text", async () => {
     const fixture = await createFixture();
     await NodeFSP.rm(NodePath.join(fixture.dependencyRoot, "LICENSE"));
