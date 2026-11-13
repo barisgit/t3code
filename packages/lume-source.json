@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "commit": "5ae684b38683527f0dddfe9f2a8b8e276550780c",
+  "packages": [
+    "@repo/client",
+    "@repo/protocol",
+    "@repo/trace",
+    "@repo/uir"
+  ]
+}
