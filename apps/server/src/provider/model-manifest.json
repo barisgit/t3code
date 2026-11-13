@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-11-10T17:25:47Z",
+  "updatedAt": "2026-11-11T19:57:47Z",
   "compatibility": [
     {
       "driver": "codex",
@@ -115,6 +115,11 @@
         { "range": ">=0.0.13", "status": "supported" },
         { "range": "<0.0.13", "status": "unsupported" }
       ]
+    },
+    {
+      "driver": "lume",
+      "t3CodeRange": ">=0.0.46",
+      "ranges": [{ "range": ">=0.0.0", "status": "unknown" }]
     }
   ],
   "currentModels": {

@@ -17,6 +17,8 @@ import type {
 } from "@t3tools/provider-core/server/driver";
 import { KiroDriver, type KiroDriverEnv } from "@t3tools/provider-kiro/server";
 
+import { LumeDriver, type LumeDriverEnv } from "@t3tools/provider-lume/server";
+
 export type BuiltInDriversEnv =
   | AcpRegistryDriverEnv
   | AntigravityDriverEnv
@@ -25,6 +27,7 @@ export type BuiltInDriversEnv =
   | CursorDriverEnv
   | FxDriverEnv
   | GrokDriverEnv
+  | LumeDriverEnv
   | KiroDriverEnv
   | OpenCodeDriverEnv
   | PiDriverEnv
@@ -39,6 +42,7 @@ export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv
   OpenCodeDriver,
   AntigravityDriver,
   KiroDriver,
+  LumeDriver,
   PiDriver,
   MuseDriver,
   AcpRegistryDriver,

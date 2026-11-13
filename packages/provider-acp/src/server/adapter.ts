@@ -239,15 +239,19 @@ export interface AcpAdapterV2ExtensionContext {
  * with invalid params. `makeProviderFailure` shows its message to the user;
  * the agent's reply stays on `cause`.
  */
-class AcpModelSelectionError extends Schema.TaggedError<AcpModelSelectionError>()(
+export class AcpModelSelectionError extends Schema.TaggedError<AcpModelSelectionError>()(
   "AcpModelSelectionError",
   {
     model: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
     cause: Schema.Defect(),
   },
 ) {
   override get message(): string {
-    return `The agent did not accept the model "${this.model}". Choose another model for this provider, then retry.`;
+    return (
+      this.reason ??
+      `The agent did not accept the model "${this.model}". Choose another model for this provider, then retry.`
+    );
   }
 }
 
@@ -387,7 +391,7 @@ export interface AcpAdapterV2Flavor {
     readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
     readonly startResult: AcpSessionRuntime.AcpSessionRuntimeStartResult;
     readonly modelSelection: ModelSelection;
-  }) => Effect.Effect<string | undefined, EffectAcpErrors.AcpError>;
+  }) => Effect.Effect<string | undefined, EffectAcpErrors.AcpError | AcpModelSelectionError>;
   /**
    * Model-selection option ids `applyModelSelection` sets itself under a
    * native id, which the generic option loop then skips (Kiro's
@@ -7240,7 +7244,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           // raises the same code when the session's model option does not offer
           // it. Other failures, such as sign-in or a lost connection, keep their
           // own error.
-          const rejectedModel = (error: EffectAcpErrors.AcpError) =>
+          const rejectedModel = (error: EffectAcpErrors.AcpError | AcpModelSelectionError) =>
             error._tag === "AcpRequestError" && error.code === -32602
               ? new AcpModelSelectionError({ model: modelSelection.model, cause: error })
               : error;

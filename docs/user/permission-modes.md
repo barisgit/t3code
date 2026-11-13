@@ -57,4 +57,8 @@ approvals for actions that support them.
 Kiro offers only **Supervised** and **Full access**. In **Supervised** Kiro also asks you to
 review a turn's file changes. See [Kiro permissions](./providers-kiro.md#permission-modes).
 
+lume offers only **Full access** and never asks T3 Code for tool approvals. A thread using another
+mode or an approval/sandbox override is refused, not run as Supervised. See
+[lume permissions](./providers-lume.md#permissions).
+
 See the [provider guides](./install.md#providers) for setup and provider-specific limits.
