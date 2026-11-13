@@ -16,7 +16,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Result from "effect/Result";
 import { LumeProviderCapabilitiesV2 } from "../testing.ts";
-import { enforceLumePolicy } from "./policy.ts";
+import { enforceLumePolicy, lumePolicyIsSupported } from "./policy.ts";
 
 const instanceId = ProviderInstanceId.make("lume");
 const driver = ProviderDriverKind.make("lume");
@@ -32,7 +32,7 @@ const fullAccess = {
 const decodeSession = Schema.decodeUnknownSync(OrchestrationV2ProviderSession);
 
 function fixture() {
-  const unreachable = () => Effect.die("A restrictive operation reached the ACP adapter");
+  const unreachable = () => Effect.die("A restrictive operation reached the lume adapter");
   let current = decodeSession({
     id: providerSessionId,
     driver,
@@ -80,6 +80,18 @@ function fixture() {
 }
 
 describe("lume policy rejection", () => {
+  it("accepts only full access without approval or sandbox overrides", () => {
+    expect(lumePolicyIsSupported({ runtimeMode: "full-access" })).toBe(true);
+    for (const policy of [
+      { runtimeMode: "approval-required" },
+      { runtimeMode: "auto" },
+      { runtimeMode: "full-access", sandboxPolicy: {} },
+      { runtimeMode: "full-access", approvalPolicy: {} },
+      { runtimeMode: "full-access", maxRuntimeMode: "approval-required" },
+    ] as const)
+      expect(lumePolicyIsSupported(policy)).toBe(false);
+  });
+
   it.effect(
     "rejects a restrictive policy on an already-open session and preserves live state",
     () =>

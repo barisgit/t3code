@@ -15,8 +15,17 @@ export const LumeSettings = makeProviderSettingsSchema(
     commandPath: makeBinaryPathSetting("lu").pipe(
       Schema.annotateKey({
         title: "Executable path",
-        description: "Path to the lume CLI. Uses the host's existing lume configuration and login.",
+        description: "Path to the lume CLI. Uses your existing lume configuration and login.",
         providerSettingsForm: { placeholder: "lu", clearWhenEmpty: "omit" },
+      }),
+    ),
+    trustWorkspace: Schema.Boolean.pipe(
+      Schema.withDecodingDefault(Effect.succeed(false)),
+      Schema.annotateKey({
+        title: "Trust workspaces",
+        description:
+          "lume refuses to run in a workspace it does not trust; turn this on to trust every workspace T3 Code opens, with its configuration, extensions and MCP servers.",
+        providerSettingsForm: { control: "switch" },
       }),
     ),
     commandArgs: Schema.Array(Schema.String).pipe(
@@ -28,6 +37,6 @@ export const LumeSettings = makeProviderSettingsSchema(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
-  { order: ["commandPath"] },
+  { order: ["commandPath", "trustWorkspace"] },
 );
 export type LumeSettings = typeof LumeSettings.Type;

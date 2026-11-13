@@ -25,7 +25,7 @@ describe("lume availability probe", () => {
     `,
         });
         const status = yield* checkLumeProviderStatus(
-          decode({ enabled: true, commandPath, commandArgs: ["--trust-workspace"] }),
+          decode({ enabled: true, commandPath, commandArgs: ["--no-config"] }),
           { ...process.env, LUME_TEST: "configured" },
         );
         expect(status.installed).toBe(true);

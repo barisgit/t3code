@@ -5,7 +5,21 @@ import {
   type ProviderAdapterV2RuntimePolicy,
   type ProviderAdapterV2SessionRuntime,
 } from "@t3tools/provider-core/server/ProviderAdapter";
-import { lumePolicyIsSupported } from "./acpSupport.ts";
+import type { RuntimeMode } from "@t3tools/contracts";
+
+export function lumePolicyIsSupported(policy: {
+  readonly runtimeMode: RuntimeMode;
+  readonly approvalPolicy?: unknown;
+  readonly sandboxPolicy?: unknown;
+  readonly maxRuntimeMode?: RuntimeMode | undefined;
+}): boolean {
+  return (
+    policy.runtimeMode === "full-access" &&
+    policy.approvalPolicy === undefined &&
+    policy.sandboxPolicy === undefined &&
+    (policy.maxRuntimeMode === undefined || policy.maxRuntimeMode === "full-access")
+  );
+}
 
 const assertPolicy = (
   driver: ProviderAdapterV2["Service"]["driver"],

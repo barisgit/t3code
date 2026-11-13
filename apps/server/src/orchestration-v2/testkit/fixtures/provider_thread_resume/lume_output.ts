@@ -18,28 +18,26 @@ function field(value: unknown, key: string): unknown {
 }
 
 /**
- * After the idle release a fresh `trial-rooted lume acp` process must `session/load`
- * the first session, and the resumed model still sees the first exchange.
+ * After the idle release, fresh `lume protocol` bridges must launch the first Session as a resume,
+ * and the resumed model still sees the first exchange.
  */
 export function assertLumeProviderThreadResumeOutput(
   result: OrchestratorV2ScenarioResult,
   transcript: ProviderReplayTranscript,
 ) {
-  const requests = transcript.entries.flatMap((entry) =>
-    entry.type === "expect_outbound" && field(entry.frame, "kind") === "request"
-      ? [field(entry.frame, "method")]
+  const starts = transcript.entries.filter(
+    (entry) => entry.type === "expect_outbound" && field(entry.frame, "type") === "process_start",
+  );
+  assert.lengthOf(starts, 4, "the idle release must retire the first home and session bridges");
+  const launches = transcript.entries.flatMap((entry) =>
+    entry.type === "expect_outbound" && field(entry.frame, "op") === "app.launch"
+      ? [field(field(field(field(entry.frame, "input"), "launch"), "launch"), "session")]
       : [],
   );
-  assert.equal(
-    requests.filter((method) => method === "initialize").length,
-    2,
-    "the idle release must retire the first Lume process",
-  );
-  assert.deepEqual(
-    requests.filter((method) => method === "session/new" || method === "session/load"),
-    ["session/new", "session/load"],
-    "the respawned process must load the first session, not start another",
-  );
+  const resumes = launches.filter((session) => session !== undefined);
+  assert.isNotEmpty(resumes, "the respawned bridges must resume the first Session");
+  for (const session of resumes)
+    assert.deepEqual(session, { type: "resume", sessionId: "<client-id:1>", fork: false });
 
   assertBaseProjection({
     result,

@@ -1,6 +1,5 @@
 import { ProviderDriverKind } from "@t3tools/contracts";
 import type { LumeSettings } from "../settings.ts";
-import { createModelCapabilities } from "@t3tools/shared/model";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,9 +15,20 @@ import {
   spawnAndCollect,
   type ProviderProbeResult,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import type { SessionModelsResult } from "@repo/protocol";
+import { lumeCustomModelCapabilities, lumeProviderModels } from "./selection.ts";
 
-const CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
+export const lumeSnapshotModels = (
+  settings: LumeSettings,
+  catalog: SessionModelsResult | undefined,
+) =>
+  providerModelsFromSettings(
+    lumeProviderModels(catalog),
+    settings.customModels,
+    lumeCustomModelCapabilities(catalog),
+  );
 
+/** The models before a live Session reports its catalog; `checkProvider` opens no Session. */
 function snapshot(settings: LumeSettings, checkedAt: string, probe: ProviderProbeResult) {
   return buildServerProvider({
     driver: ProviderDriverKind.make("lume"),
@@ -31,11 +41,7 @@ function snapshot(settings: LumeSettings, checkedAt: string, probe: ProviderProb
     },
     enabled: settings.enabled,
     checkedAt,
-    models: providerModelsFromSettings(
-      [{ slug: "default", name: "lume default", isCustom: false, capabilities: CAPABILITIES }],
-      settings.customModels,
-      CAPABILITIES,
-    ),
+    models: lumeSnapshotModels(settings, undefined),
     probe,
   });
 }
@@ -96,7 +102,7 @@ export const checkLumeProviderStatus = Effect.fn("LumeProvider.checkStatus")(fun
     auth: { status: "unknown" },
     message:
       output.code === 0
-        ? "Uses the lume host's existing login. T3 Code cannot confirm sign-in or enforce tool approvals."
+        ? "Uses your existing lume login. Models appear once a session reports them. T3 Code cannot confirm sign-in or enforce tool approvals."
         : "lume CLI is installed but failed to run.",
   });
 });

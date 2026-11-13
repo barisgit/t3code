@@ -25,8 +25,9 @@
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {
+    "@repo/client": "workspace:*",
+    "@repo/protocol": "workspace:*",
     "@t3tools/contracts": "workspace:*",
-    "@t3tools/provider-acp": "workspace:*",
     "@t3tools/provider-core": "workspace:*",
     "@t3tools/shared": "workspace:*",
     "effect": "catalog:"
@@ -34,10 +35,8 @@
   "devDependencies": {
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
-    "@repo/client": "workspace:*",
     "@t3tools/provider-testing": "workspace:*",
     "@types/node": "catalog:",
-    "effect-acp": "workspace:*",
     "vite-plus": "catalog:"
   }
 }

@@ -11,7 +11,8 @@ vp run sync:lume-client /home/blaz/code/lume
 vp run sync:lume-client /home/blaz/code/lume spec/host-native-client-protocol
 vp i
 vp run build:lume-client
-vp test run packages/provider-lume/src/server/nativeClient.test.ts
+vp test run packages/provider-lume
+vp test run apps/server/src/orchestration-v2/testkit/LumeReplayFixtures.integration.test.ts
 ```
 
 The default source is `/home/blaz/code/lume`, and the default ref is the checkout's local
@@ -41,6 +42,39 @@ source tree has a T3 `effect-tsgo` typecheck task with bundler resolution.
 subpath does not make that helper Node-compatible. `@repo/client` uses the portable `@repo/trace`
 root; do not invoke the Bun-only helper from T3. Bun type declarations are build-time only.
 
-The provider's native-client test imports the built client and its testing exports, negotiates an
-in-memory connection, attaches a session, sends a message, and closes. The provider adapter itself
-continues to use ACP; this sync does not choose a native host bootstrap or transport.
+The provider adapter spawns `lume protocol` bridges and drives them through the built `@repo/client`.
+The lume replay fixtures run that client against recorded bridge frames, so a sync that changes the
+wire contract fails them; re-record them as below (`vp run record:lume-replay` runs the same script).
+
+## Re-record the lume replay fixtures
+
+The recorder drives a real lume checkout against a disposable root and never touches your own lume
+configuration, state or host. It creates a mode-0700 root under the temp directory, reads the
+`OPENROUTER_API_KEY=` line of `~/.env` (or `--env-file <path>`) and writes it to that root's
+credential vault. Run from `apps/server`:
+
+```sh
+T3_LUME_COMMAND=bun \
+T3_LUME_ARGS='["--no-env-file","/path/to/lume/apps/coding-agent/src/main.ts"]' \
+T3_LUME_CHECKOUT=/path/to/lume node scripts/record-lume-replay-fixture.ts --scenario simple
+```
+
+Scenarios that need lume settings, such as the background deadline, the failed turn's stall
+timeout or the compaction threshold, get them in the root's `settings.json` from `SCENARIO_SETTINGS`.
+The scrub replaces T3's runtime instructions wherever lume echoes them. It replays and asserts the
+scrubbed transcript before writing it, and refuses to write one that contains the key or a bearer
+token. On exit, even after a failure or interrupt, it removes the credential, runs
+`host stop --force` for the root's supervisor and removes the root once lume confirms the
+supervisor exited. If lume does not confirm it, the recorder fails and keeps the root, naming it
+and the command that stops its supervisor.
+
+## Default selection
+
+lume has no host operation that reads or restores a Session's initial selection, so
+`captureInitialSelection` and `restoreInitialSelection` in
+`packages/provider-lume/src/server/initialSelection.ts` stand in for it. When T3 opens a Session it
+captures the current preset/role pair, a model that overrides the pair's head, and the thinking
+level, before any T3 write. **Default** restores them through `session.choose` and fails with lume's
+reason instead of falling back. A Session T3 resumes or loads is captured as it runs at that moment,
+which can include selections T3 or another client made earlier. The host operation replaces both
+functions when lume ships it.

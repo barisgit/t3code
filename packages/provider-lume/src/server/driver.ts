@@ -4,8 +4,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import type { SessionModelsResult } from "@repo/protocol";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
   defaultProviderContinuationIdentity,
@@ -23,8 +27,12 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
-import { type LumeAdapterV2DriverEnv, LumeAdapterV2Driver } from "./adapter.ts";
-import { buildInitialLumeProviderSnapshot, checkLumeProviderStatus } from "./status.ts";
+import { type LumeAdapterV2DriverEnv, makeLumeAdapterV2 } from "./adapter.ts";
+import {
+  buildInitialLumeProviderSnapshot,
+  checkLumeProviderStatus,
+  lumeSnapshotModels,
+} from "./status.ts";
 
 const DRIVER_KIND = ProviderDriverKind.make("lume");
 const decodeLumeSettings = Schema.decodeSync(LumeSettings);
@@ -88,6 +96,7 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv> = {
       continuationGroupKey: continuationIdentity.continuationKey,
     });
     const effectiveConfig = { ...config, enabled } satisfies LumeSettings;
+    const catalog = yield* SubscriptionRef.make<SessionModelsResult | undefined>(undefined);
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<LumeSettings>>({
       resolveMaintenance: () => Effect.succeed(MAINTENANCE),
@@ -101,6 +110,13 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv> = {
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(SecureRandom.SecureRandom, crypto),
       ),
+      // Live Sessions report the catalog; the probe never opens one because that can start MCP.
+      enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
+        SubscriptionRef.changes(catalog).pipe(
+          Stream.runForEach((models) =>
+            publishSnapshot({ ...snapshot, models: lumeSnapshotModels(settings.provider, models) }),
+          ),
+        ),
     }).pipe(
       Effect.mapError(
         (cause) =>
@@ -113,13 +129,12 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv> = {
       ),
     );
 
-    const orchestrationAdapter = yield* LumeAdapterV2Driver.create({
+    const orchestrationAdapter = yield* makeLumeAdapterV2({
       instanceId,
-      displayName,
-      accentColor,
-      environment,
-      enabled,
-      config,
+      settings: effectiveConfig,
+      environment: processEnv,
+      catalog,
+      continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
     }).pipe(
       Effect.mapError(
         (cause) =>
