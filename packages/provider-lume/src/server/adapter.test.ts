@@ -1,170 +1,19 @@
 import { assert, describe, it } from "@effect/vitest";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { recordedAt } from "@repo/transcript/testing";
-import {
-  MessageId,
-  NodeId,
-  ProviderInstanceId,
-  ProviderSessionId,
-  RunAttemptId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
-import * as Queue from "effect/Queue";
-import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
-import { LumeSettings } from "../settings.ts";
-import { makeLumeAdapterV2 } from "./adapter.ts";
+import {
+  isTerminal,
+  itemOf,
+  layerTest,
+  open,
+  sendTurn,
+  type TurnItemEvent,
+} from "./adapterHarness.testkit.ts";
 import { lumeCheckout } from "./connection.ts";
 import { lumeInputText } from "./projection.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
-
-const layerTest = Layer.mergeAll(
-  NodeServices.layer,
-  IdAllocator.layer,
-  McpProviderSessions.layer,
-  TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
-);
-
-const INSTANCE_ID = ProviderInstanceId.make("lume");
-const THREAD_ID = ThreadId.make("thread-lume-test");
-const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-  runtimeMode: "full-access",
-  interactionMode: "default",
-  cwd: "/workspace",
-});
-const modelSelection = { instanceId: INSTANCE_ID, model: "default" };
-
-type Event = ProviderAdapter.ProviderAdapterV2Event;
-type TurnItemEvent = Extract<Event, { type: "turn_item.updated" }>;
-
-const isTerminal = (event: Event): event is Extract<Event, { type: "turn.terminal" }> =>
-  event.type === "turn.terminal";
-const isBound = (event: Event): event is Extract<Event, { type: "provider_turn.updated" }> =>
-  event.type === "provider_turn.updated" && event.providerTurn.nativeTurnRef !== null;
-const itemOf =
-  <T extends TurnItemEvent["turnItem"]["type"]>(type: T, status?: string) =>
-  (
-    event: Event,
-  ): event is TurnItemEvent & { turnItem: Extract<TurnItemEvent["turnItem"], { type: T }> } =>
-    event.type === "turn_item.updated" &&
-    event.turnItem.type === type &&
-    (status === undefined || event.turnItem.status === status);
-
-const open = Effect.fnUntraced(function* (
-  host: TestLumeHost,
-  existingProviderThread?: OrchestrationV2ProviderThread,
-) {
-  const adapter = yield* makeLumeAdapterV2({
-    instanceId: INSTANCE_ID,
-    settings,
-    environment: {},
-    connector: host.connector,
-  });
-  const runtime = yield* adapter.openSession({
-    threadId: THREAD_ID,
-    providerSessionId: ProviderSessionId.make(`provider-session-${host.opens.length + 1}`),
-    modelSelection,
-    runtimePolicy,
-  });
-  const emitted = yield* Queue.unbounded<Event>();
-  yield* runtime.events.pipe(
-    Stream.runForEach((event) => Queue.offer(emitted, event)),
-    Effect.forkScoped,
-  );
-  const takeEvent = <A extends Event>(predicate: (event: Event) => event is A) =>
-    Effect.gen(function* () {
-      while (true) {
-        const event = yield* Queue.take(emitted);
-        if (predicate(event)) return event;
-      }
-    });
-  /** Every event up to and including the first `predicate` accepts. */
-  const takeUntil = (predicate: (event: Event) => boolean) =>
-    Effect.gen(function* () {
-      const seen: Array<Event> = [];
-      while (true) {
-        const event = yield* Queue.take(emitted);
-        seen.push(event);
-        if (predicate(event)) return seen;
-      }
-    });
-  const providerThread = yield* runtime.ensureThread({
-    threadId: THREAD_ID,
-    modelSelection,
-    runtimePolicy,
-    ...(existingProviderThread === undefined ? {} : { existingProviderThread }),
-  });
-  return { runtime, takeEvent, takeUntil, providerThread };
-});
-
-type Opened = Effect.Success<ReturnType<typeof open>>;
-
-const appThread = Effect.fnUntraced(function* () {
-  const now = yield* DateTime.now;
-  return {
-    createdBy: "user",
-    creationSource: "web",
-    id: THREAD_ID,
-    projectId: "project:lume" as OrchestrationV2AppThread["projectId"],
-    title: "lume test thread",
-    providerInstanceId: INSTANCE_ID,
-    modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    activeProviderThreadId: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: THREAD_ID },
-    forkedFrom: null,
-    createdAt: now,
-    updatedAt: now,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    lastVisitedAt: null,
-    deletedAt: null,
-  } satisfies OrchestrationV2AppThread;
-});
-
-/** Starts a T3 turn and waits until lume admitted its input; returns the key it was sent under. */
-const sendTurn = Effect.fnUntraced(function* (host: TestLumeHost, opened: Opened, ordinal = 1) {
-  const runId = RunId.make(`run:lume:${ordinal}`);
-  yield* opened.runtime.startTurn({
-    appThread: yield* appThread(),
-    threadId: THREAD_ID,
-    runId,
-    runOrdinal: ordinal,
-    providerTurnOrdinal: ordinal,
-    attemptId: RunAttemptId.make(`run-attempt:${runId}:1`),
-    rootNodeId: NodeId.make(`node:${runId}:root`),
-    providerThread: opened.providerThread,
-    message: {
-      messageId: MessageId.make(`message:lume:${ordinal}`),
-      text: "Hello lume",
-      attachments: [],
-      createdBy: "user",
-      creationSource: "web",
-    },
-    modelSelection,
-    runtimePolicy,
-  });
-  const bound = yield* opened.takeEvent(isBound);
-  const sent = host.session().sends.at(-1)!;
-  return { key: sent.key, providerTurn: bound.providerTurn };
-});
 
 describe("LumeAdapterV2", () => {
   it.effect(

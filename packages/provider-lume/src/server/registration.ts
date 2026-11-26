@@ -131,10 +131,6 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
           Effect.logWarning("lume did not take T3 Code's MCP server", error.detail),
         ),
       );
-    const watch = context.link.link.session(sessionId).watch(transcript, transcriptView());
-    watch.subscribe(context.onChange);
-    watch.feed.subscribe(context.onChange);
-    attachment = { sessionId, watch };
 
     const createdAt = yield* DateTime.now;
     return yield* Effect.gen(function* () {
@@ -168,6 +164,11 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
             updatedAt: createdAt,
           };
       records.setThread(registered);
+      // Watching starts once the thread is known, so the first projection can place what it shows.
+      const watch = context.link.link.session(sessionId).watch(transcript, transcriptView());
+      watch.subscribe(context.onChange);
+      watch.feed.subscribe(context.onChange);
+      attachment = { sessionId, watch };
       yield* records.updateSession("ready");
       yield* records.publishSession();
       yield* context.emit({ type: "provider_thread.updated", driver, providerThread: registered });

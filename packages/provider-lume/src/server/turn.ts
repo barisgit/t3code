@@ -1,5 +1,13 @@
 import type { AgentSession } from "@repo/session-model";
-import type { LiveThinking, ReasoningPart, TextPart, ToolPart, TurnView } from "@repo/transcript";
+import type {
+  CompactionPart,
+  LinkedRunView,
+  LiveThinking,
+  ReasoningPart,
+  TextPart,
+  ToolPart,
+  TurnView,
+} from "@repo/transcript";
 import type {
   OrchestrationV2ExecutionNode,
   OrchestrationV2ProviderTurn,
@@ -16,13 +24,43 @@ import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresen
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { lumeShellCommand, lumeToolOutput, lumeToolStatus } from "./projection.ts";
 
-/** One T3 turn and the lume turn it shows: the input T3 sent under `sendKey`. */
+/** One lume run as a T3 turn shows it: a transcript turn's own run or a run linked to it. */
+export type LumeRun = Pick<
+  TurnView,
+  "item" | "parts" | "state" | "failure" | "endedAt" | "usage" | "thinking"
+> & { readonly kind?: TurnView["kind"]; readonly compaction?: TurnView["compaction"] };
+
+/**
+ * The run a T3 turn shows: the turn of the input T3 sent under `key`, a transcript turn T3 did
+ * not send (another client's prompt, a compaction), or a run that carried a released Call's late
+ * result back to the turn `turn`.
+ */
+export type LumeSource =
+  | { readonly kind: "sent"; readonly key: string }
+  | { readonly kind: "turn"; readonly item: string }
+  | { readonly kind: "linked"; readonly turn: string; readonly item: string };
+
+/** The run `source` names in transcript turn `view`, if it is that run's turn. */
+export function lumeRunOf(source: LumeSource, view: TurnView): LumeRun | undefined {
+  switch (source.kind) {
+    case "sent":
+      return view.key === source.key ? view : undefined;
+    case "turn":
+      return view.item === source.item ? view : undefined;
+    case "linked":
+      if (view.item !== source.turn) return undefined;
+      for (const linked of view.linked as Iterable<LinkedRunView>)
+        if (linked.item === source.item) return linked;
+      return undefined;
+  }
+}
+
+/** One T3 turn and the lume run it shows. */
 export interface LumeTurn {
   readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
-  /** T3's message id, which item identities derive from. */
+  /** Item identities derive from it: T3's message id, or the run a wake adopted. */
   readonly key: string;
-  /** The key T3 sent the input under, which the transcript's turn carries. */
-  readonly sendKey: string;
+  readonly source: LumeSource;
   readonly done: Deferred.Deferred<void>;
   readonly ordinals: Map<string, number>;
   readonly started: Map<string, DateTime.Utc>;
@@ -30,9 +68,14 @@ export interface LumeTurn {
   readonly shown: Map<string, unknown>;
   /** Items still running, with how to publish them settled. */
   readonly open: Map<string, (status: OrchestrationV2TurnItemStatus) => Effect.Effect<void>>;
+  /**
+   * The open tool items whose Calls the run released: they run on after the turn ends, so the
+   * T3 run stays open until they settle.
+   */
+  readonly background: Set<string>;
   submission: ReturnType<AgentSession["send"]> | undefined;
-  /** The transcript's turn as last projected. */
-  view: TurnView | undefined;
+  /** The run as last projected. */
+  view: LumeRun | undefined;
   providerTurn: OrchestrationV2ProviderTurn;
   nextOrdinal: number;
   interruptRequested: boolean;
@@ -45,6 +88,8 @@ export interface LumeItemContext {
   readonly emit: (event: ProviderAdapter.ProviderAdapterV2Event) => Effect.Effect<void>;
   /** The lume Session that item identities are scoped to. */
   readonly sessionId: () => string;
+  /** Shows a child Session a tool Call of the turn's run started. */
+  readonly startChild: (turn: LumeTurn, part: ToolPart, childId: string) => Effect.Effect<void>;
 }
 
 /**
@@ -202,8 +247,12 @@ export function makeLumeTurnItems(context: LumeItemContext) {
         }),
     );
 
-  const tool = (turn: LumeTurn, part: ToolPart) =>
-    publish(turn, `tool:${part.id}`, lumeToolStatus(part.status), (base, status, completedAt) =>
+  const tool = (turn: LumeTurn, part: ToolPart) => {
+    const key = `tool:${part.id}`;
+    const status = lumeToolStatus(part.status);
+    if (part.yielded === true && status === "running") turn.background.add(key);
+    else turn.background.delete(key);
+    return publish(turn, key, status, (base, status, completedAt) =>
       Effect.gen(function* () {
         yield* publishNode(turn, base, "tool_call", status, completedAt);
         const name = part.tool ?? "tool";
@@ -237,9 +286,31 @@ export function makeLumeTurnItems(context: LumeItemContext) {
         });
       }),
     );
+  };
+
+  const compactionItem = (
+    turn: LumeTurn,
+    key: string,
+    title: string | null,
+    tokens: { readonly beforeTokenCount?: number; readonly afterTokenCount?: number },
+  ) =>
+    publish(turn, key, "completed", (base, status, completedAt) =>
+      Effect.gen(function* () {
+        yield* publishNode(turn, base, "system", status, completedAt);
+        yield* emit({
+          type: "turn_item.updated",
+          driver,
+          turnItem: { ...base, status, title, completedAt, type: "compaction", driver, ...tokens },
+        });
+      }),
+    );
+
+  /** A context edit the run's compaction recorded. */
+  const compaction = (turn: LumeTurn, part: CompactionPart) =>
+    compactionItem(turn, `compaction:${part.id}`, part.name ?? null, {});
 
   /** Publishes what changed in `view` since the turn was last projected. */
-  const project = Effect.fnUntraced(function* (turn: LumeTurn, view: TurnView) {
+  const project = Effect.fnUntraced(function* (turn: LumeTurn, view: LumeRun) {
     const before = turn.view;
     turn.view = view;
     const changed =
@@ -259,12 +330,29 @@ export function makeLumeTurnItems(context: LumeItemContext) {
           break;
         case "tool":
           yield* tool(turn, part);
+          for (const child of part.children ?? []) yield* context.startChild(turn, part, child);
           break;
-        // Waits (questions and approvals), deliveries (agent reports), switches and compaction
-        // are not ported.
+        case "compaction":
+          yield* compaction(turn, part);
+          break;
+        // Waits are the questions module's; deliveries (agent reports) and switches are not
+        // shown.
       }
     }
     yield* projectThinking(turn, view.thinking ?? []);
+    // A compact request runs as a turn of its own, whose result says what it saved.
+    const result = view.compaction;
+    if (result !== undefined && turn.shown.get("compaction:result") !== result) {
+      turn.shown.set("compaction:result", result);
+      yield* compactionItem(
+        turn,
+        "compaction:result",
+        result.status === "compacted" ? null : "Nothing to compact",
+        result.status === "compacted"
+          ? { beforeTokenCount: result.tokensBefore, afterTokenCount: result.tokensAfter }
+          : {},
+      );
+    }
   });
 
   // Live thinking streams beside the parts; once recorded, its part keeps the same id and wins.
@@ -283,17 +371,31 @@ export function makeLumeTurnItems(context: LumeItemContext) {
     }
   });
 
-  /** Settles every item the turn leaves running when it ends with `status`. */
+  /**
+   * Settles every item the turn leaves running when it ends with `status`, except released Calls,
+   * which run on and settle from later projections.
+   */
   const settle = Effect.fnUntraced(function* (
     turn: LumeTurn,
     status: OrchestrationV2TurnItemStatus,
   ) {
-    const open = [...turn.open.values()];
-    turn.open.clear();
-    for (const send of open) yield* send(status);
+    const open = [...turn.open].filter(([key]) => !turn.background.has(key));
+    for (const [key, send] of open) {
+      turn.open.delete(key);
+      yield* send(status);
+    }
   });
 
-  return { nativeRef, project, settle };
+  /** Settles the released Calls too, once T3 can no longer follow them. */
+  const abandon = Effect.fnUntraced(function* (
+    turn: LumeTurn,
+    status: OrchestrationV2TurnItemStatus,
+  ) {
+    turn.background.clear();
+    yield* settle(turn, status);
+  });
+
+  return { nativeRef, baseItem, project, settle, abandon };
 }
 
 export type LumeTurnItems = ReturnType<typeof makeLumeTurnItems>;

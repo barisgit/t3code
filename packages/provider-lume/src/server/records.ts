@@ -10,14 +10,13 @@ import type { LumeItemContext } from "./turn.ts";
 
 export interface LumeRecordsContext extends Pick<LumeItemContext, "driver" | "emit"> {
   readonly session: OrchestrationV2ProviderSession;
+  /** Whether released Calls of ended turns still run, which keeps their T3 runs open. */
+  readonly pendingBackgroundWork: () => boolean;
 }
 
 /**
  * The provider session and thread T3 shows for one lume Session. Every helper runs for view
  * changes, so they stay untraced.
- *
- * Background work (released tool Calls, agents and their reports) is not ported, so nothing keeps
- * an ended turn pending.
  */
 export function makeLumeRecords(context: LumeRecordsContext) {
   const { driver, emit } = context;
@@ -48,7 +47,7 @@ export function makeLumeRecords(context: LumeRecordsContext) {
       type: "provider_thread.updated",
       driver,
       providerThread: thread,
-      pendingBackgroundWork: false,
+      pendingBackgroundWork: context.pendingBackgroundWork(),
     });
   });
 

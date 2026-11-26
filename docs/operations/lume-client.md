@@ -58,3 +58,19 @@ the thread's working directory; `lumeCheckout` in `src/server/connection.ts` nam
 adapter watches the Session with the `transcript` fold and projects its turns onto T3 turn items.
 Tests replace the stdio entry with an in-memory backend through the adapter's `connector` option
 (`src/server/lumeHost.testkit.ts`).
+
+The projection, by lume read:
+
+| lume                                                          | T3 Code                                                                                 |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| A transcript turn T3 sent (by its send key)                   | The T3 turn that sent it                                                                |
+| Another running turn, or a run linked to one by a late result | A `ProviderContinuationRequests` offer; the continuation turn adopts the run            |
+| A run that reaches `held`                                     | The turn fails; the next send calls `recover("cancel")` first, as lume's ACP route does |
+| A tool part with `yielded`                                    | Its tool item stays running past the turn's terminal                                    |
+| A wait part whose `wait.meta.kind` is `questions`             | A `user_input` runtime request; answers go to `complete`, a decline to `cancelCall`     |
+| A tool part's `children`                                      | A subagent with a child thread, from a `transcript` watch of each child                 |
+| A `compaction` part, or a compact turn's result               | A `compaction` item                                                                     |
+
+Waits of other schemas are logged once and not shown: lume's runtime policy asks no approvals, so
+the approval capabilities stay off. The picker catalogue comes from `host.list({ topics:
+["models"] })` and `roles.catalogue({})`, and a choice is applied with `sessions.select`.

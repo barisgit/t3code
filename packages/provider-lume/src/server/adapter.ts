@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
@@ -27,14 +28,24 @@ import {
   lumeStdioConnector,
   makeLumeLink,
 } from "./connection.ts";
-import { LUME_PROVIDER, lumeProtocolError } from "./errors.ts";
+import { LUME_PROVIDER, lumeCall, lumeProtocolError } from "./errors.ts";
 import { enforceLumePolicy } from "./policy.ts";
 import { lumeInputText } from "./projection.ts";
+import { makeLumeChildren } from "./children.ts";
 import { makeLumeRecords } from "./records.ts";
 import { makeLumeRegistration } from "./registration.ts";
+import {
+  type LumeCatalog,
+  type LumeSelect,
+  lumeSelect,
+  lumeSelectedModel,
+  readLumeCatalog,
+  sameLumeSelect,
+} from "./selection.ts";
 import { makeLumeStdio } from "./stdio.ts";
 import { makeLumeTurnItems } from "./turn.ts";
-import { makeLumeTurnRunner } from "./turnRunner.ts";
+import { type LumeContinuations, makeLumeTurnRunner } from "./turnRunner.ts";
+import { makeLumeWaits } from "./waits.ts";
 
 export const LumeProviderCapabilitiesV2 = {
   runtimePolicy: { enforcement: "native" },
@@ -92,13 +103,13 @@ export const LumeProviderCapabilitiesV2 = {
     emitsPlanUpdated: false,
     emitsTodoList: false,
     emitsProposedPlan: false,
-    supportsStructuredQuestions: false,
+    supportsStructuredQuestions: true,
     planDeltasHaveItemIds: false,
   },
   subagents: {
-    supportsSubagents: false,
+    supportsSubagents: true,
     exposesSubagentThreadIds: false,
-    emitsSubagentLifecycle: false,
+    emitsSubagentLifecycle: true,
     canWaitForSubagents: false,
     canCloseSubagents: false,
     canForkSubagentThread: false,
@@ -134,6 +145,10 @@ export interface LumeAdapterV2Options {
   readonly environment: NodeJS.ProcessEnv;
   /** Opens a connected Client for each link attempt; by default over a started `lu` stdio entry. */
   readonly connector?: LumeConnector;
+  /** Where the adapter publishes the host's picker catalogue each time a thread opens. */
+  readonly catalog?: SubscriptionRef.SubscriptionRef<LumeCatalog | undefined>;
+  /** Where runs T3 did not send are offered as continuations of their thread. */
+  readonly continuationRequests?: LumeContinuations;
 }
 
 type Inbox = { readonly type: "change" } | { readonly type: "lost"; readonly detail: string };
@@ -160,6 +175,15 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
   yield* Effect.addFinalizer(() =>
     link === undefined ? Effect.void : Effect.promise(() => link!.close()),
   );
+  let catalog: LumeCatalog | undefined;
+  /** Rereads the picker catalogue; a host without one keeps the picker as it was. */
+  const refreshCatalog = Effect.fnUntraced(function* (shared: LumeLink) {
+    const read = yield* lumeCall("catalog.read", async () =>
+      readLumeCatalog(await shared.client()),
+    );
+    catalog = read;
+    if (options.catalog) yield* SubscriptionRef.set(options.catalog, read);
+  });
 
   const adapter = ProviderAdapter.ProviderAdapterV2.of({
     instanceId: options.instanceId,
@@ -190,6 +214,10 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       let closed = false;
       // A change is read from the latest view, so one queued change covers every later one.
       let changeQueued = false;
+      // The selection T3 last applied to the Session; Default applies none.
+      let applied: LumeSelect | undefined;
+      // What the Session ran before T3's first choice, which Default restores.
+      let initial: LumeSelect | undefined;
 
       const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
         Queue.offer(events, event).pipe(Effect.asVoid);
@@ -202,6 +230,19 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       const items = makeLumeTurnItems({
         ...context,
         sessionId: () => registration.attachment?.sessionId ?? "none",
+        startChild: (turn, part, childId) => children.start(turn, part, childId),
+      });
+      const onChange = () => {
+        if (changeQueued || closed) return;
+        changeQueued = true;
+        Queue.offerUnsafe(inbox, { type: "change" });
+      };
+      const children = makeLumeChildren({
+        ...context,
+        items,
+        link: shared,
+        onChange,
+        settled: () => records.updateThread({}),
       });
       const records = makeLumeRecords({
         ...context,
@@ -217,6 +258,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
           updatedAt: now,
           lastError: null,
         } satisfies OrchestrationV2ProviderSession,
+        pendingBackgroundWork: () => runner.pendingBackgroundWork || children.running,
       });
       const registration = makeLumeRegistration({
         ...context,
@@ -228,20 +270,57 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         mcp: mcpSessions.read,
         records,
         turnActive: () => runner.active !== undefined,
-        onChange: () => {
-          if (changeQueued || closed) return;
-          changeQueued = true;
-          Queue.offerUnsafe(inbox, { type: "change" });
-        },
+        onChange,
         closed: () => closed,
+      });
+      const waits = makeLumeWaits({
+        ...context,
+        items,
+        providerSessionId: input.providerSessionId,
+        thread: () => records.thread,
       });
       const runner = makeLumeTurnRunner({
         ...context,
         scope,
+        threadId: input.threadId,
+        waits,
+        continuations: options.continuationRequests,
+        wakeMessageId: (wake) =>
+          idAllocator.derive.messageFromProviderItem({
+            driver: LUME_PROVIDER,
+            nativeItemId: `${options.instanceId}:${registration.attachment?.sessionId ?? "none"}:wake:${wake}`,
+          }),
         eventPermit,
         items,
         records,
         registration,
+        // Default restores what the Session ran before T3 first chose for it.
+        select: Effect.fnUntraced(function* (selection) {
+          const sessionId = registration.attachment?.sessionId;
+          const requested = lumeSelect(selection);
+          const wanted = requested ?? (applied === undefined ? undefined : initial);
+          if (sessionId !== undefined && wanted !== undefined && !sameLumeSelect(wanted, applied)) {
+            if (applied === undefined) {
+              const running = yield* lumeCall("session.running", async () =>
+                (await registration.session()).running(),
+              );
+              initial =
+                running === undefined
+                  ? undefined
+                  : {
+                      model: running.model,
+                      ...(running.thinking === undefined ? {} : { thinking: running.thinking }),
+                    };
+            }
+            yield* lumeCall("sessions.select", async () => {
+              const client = await shared.client();
+              await client.sessions.select({ session: sessionId, ...wanted });
+            });
+            applied = requested;
+          }
+          if (requested === undefined) return undefined;
+          return lumeSelectedModel(catalog, requested)?.ref ?? requested.model;
+        }),
         messageText: (message) =>
           providerMessageTextWithAttachmentPaths({
             text: message.text,
@@ -259,6 +338,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       });
 
       const fail = Effect.fn("LumeAdapterV2.fail")(function* (detail: string) {
+        yield* waits.expire();
+        yield* runner.abandon();
+        yield* children.close();
         const turn = runner.active;
         if (turn)
           return yield* runner.finish(
@@ -283,6 +365,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
             if (feed.state === "failed")
               return yield* fail(`lume stopped showing this session: ${feed.error.message}`);
             yield* runner.project(watch.view);
+            yield* children.project();
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Skipped a lume change T3 Code could not project", cause),
@@ -296,6 +379,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         Effect.gen(function* () {
           const turn = runner.active;
           if (turn) yield* runner.finish(turn, { status: "cancelled" }, "broken");
+          yield* waits.expire();
+          yield* runner.abandon();
+          yield* children.close();
           closed = true;
           offLink();
           yield* registration.close();
@@ -363,6 +449,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         events: Stream.fromQueue(events),
         ensureThread: (args) =>
           registration.register(args).pipe(
+            Effect.tap(() => refreshCatalog(shared).pipe(Effect.ignore, Effect.forkIn(scope))),
             commands.withPermits(1),
             Effect.mapError(
               (cause) =>
@@ -434,14 +521,17 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
                 }),
             ),
           ),
-        // Questions and approvals (waits answered with `complete`) are not ported.
+        // lume's runtime policy asks no approvals, so only questions reach T3 as requests.
         respondToRuntimeRequest: (args) =>
-          Effect.fail(
-            new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
-              driver: LUME_PROVIDER,
-              requestId: args.requestId,
-              cause: lumeProtocolError("This lume question is no longer open"),
-            }),
+          waits.respond(registration.session, args).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
+                  driver: LUME_PROVIDER,
+                  requestId: args.requestId,
+                  cause,
+                }),
+            ),
           ),
         rollbackThread: (args) =>
           Effect.fail(

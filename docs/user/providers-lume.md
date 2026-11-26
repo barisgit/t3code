@@ -33,9 +33,11 @@ to supervise tools. Rejecting a later operation does not stop work lume already 
 
 ## Models
 
-The model picker offers **lume default** and your custom models. **lume default** sends the message
-without a model, so lume runs the session's current selection. Any other model is sent with the
-message, and lume switches the session to it.
+The model picker offers **lume default**, the presets, roles and models your lume host lists (read
+when a thread opens), and your custom models. A model offers the thinking levels lume reports for
+it; a preset or role offers those of the model it starts with. T3 Code applies a choice to the
+session before the next message, and only when it changed. **lume default** restores what the
+session ran before T3 Code first chose for it.
 
 ## Session features
 
@@ -49,10 +51,21 @@ message, and lume switches the session to it.
   is; the turn fails only when lume cannot be reached again.
 - Token usage shows what lume recorded for each turn.
 - T3 Code offers its MCP tools to the session; lume owns tool execution.
+- Questions lume's `ask` tool opens appear as T3 Code question forms. Answering sends the answers
+  to lume; dismissing cancels the question. Questions still open after a restart reappear.
+- A tool call lume moves to the background keeps its card running after the turn ends, and the
+  thread shows pending work until it finishes.
+- Agents a tool starts appear as subagents with their own thread, prompt and result.
+- Compactions appear as compaction items.
+- Work lume starts without a T3 Code message (a background result arriving, an answered question,
+  another client's message or compaction) continues the thread as a new turn.
+- If lume holds a run for recovery (for example after lume restarted mid-turn), the turn fails
+  with that reason. Your next message cancels the held run and then runs; resume it from another
+  lume client instead if you need it.
 
-Questions, subagents, compaction items, and work lume starts without a T3 Code turn are not shown.
-Conversation rollback, forking, and the plan toggle are unavailable. Closing a thread detaches from
-its lume session without deleting its history or stopping lume.
+Approval requests and extension views are not shown. Conversation rollback, forking, and the plan
+toggle are unavailable. Closing a thread detaches from its lume session without deleting its
+history or stopping lume.
 
 Application text generation, including commit messages and pull request text, uses another provider.
 Updates and login are managed outside T3 Code.

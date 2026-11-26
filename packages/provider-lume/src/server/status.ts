@@ -15,28 +15,14 @@ import {
   spawnAndCollect,
   type ProviderProbeResult,
 } from "@t3tools/provider-core/server/snapshotProbe";
-import { createModelCapabilities } from "@t3tools/shared/model";
-import { LUME_DEFAULT_MODEL } from "./turnRunner.ts";
+import { type LumeCatalog, lumeCustomModelCapabilities, lumeProviderModels } from "./selection.ts";
 
-const NO_OPTIONS = createModelCapabilities({ optionDescriptors: [] });
-
-/**
- * Default, which keeps the model the Session runs, then the custom models T3 sends with a prompt.
- * lume's own models, presets and roles are not listed until selection is ported.
- */
-const lumeSnapshotModels = (settings: LumeSettings) =>
+/** Default, the host's presets, roles and models once a link read them, then the custom models. */
+export const lumeSnapshotModels = (settings: LumeSettings, catalog: LumeCatalog | undefined) =>
   providerModelsFromSettings(
-    [
-      {
-        slug: LUME_DEFAULT_MODEL,
-        name: "lume default",
-        isCustom: false,
-        isDefault: true,
-        capabilities: NO_OPTIONS,
-      },
-    ],
+    lumeProviderModels(catalog),
     settings.customModels,
-    NO_OPTIONS,
+    lumeCustomModelCapabilities(catalog),
   );
 
 /** The models T3 offers; `checkProvider` opens no Session. */
@@ -52,7 +38,7 @@ function snapshot(settings: LumeSettings, checkedAt: string, probe: ProviderProb
     },
     enabled: settings.enabled,
     checkedAt,
-    models: lumeSnapshotModels(settings),
+    models: lumeSnapshotModels(settings, undefined),
     probe,
   });
 }
