@@ -38,15 +38,16 @@ to supervise tools. Rejecting a later operation does not stop work lume already 
 ## Models
 
 The model picker offers **lume default**, the presets, roles and models your lume host lists (read
-when a thread opens), and your custom models. A model offers the thinking levels lume reports for
-it; a preset or role offers those of the model it starts with. T3 Code applies a choice to the
-session before the next message, and only when it changed. **lume default** restores what the
-session ran before T3 Code first chose for it.
+when a thread opens), and your custom models. Presets and roles are tagged as such. A model offers
+the thinking levels lume reports for it; a preset or role offers those of the model it starts
+with. T3 Code applies a choice to the session before the next message, and only when it changed.
+**lume default** restores what the session ran before T3 Code first chose for it.
 
 ## Session features
 
-- Streamed answers, live reasoning and tool calls, shown with T3 Code's built-in cards. Tool output
-  appears when the call finishes.
+- Streamed answers, live reasoning and tool calls. lume's `bash` shows as a command card, `edit`
+  and `write` as file changes with the text before and after, and `call_mcp` as the named server's
+  MCP tool; other tools show as generic tool cards. Tool output appears when the call finishes.
 - **Stop** withdraws a message lume has not started, and stops a running turn.
 - Messages sent while lume works are steered into the running turn.
 - Threads reopen the same lume session after T3 Code restarts.
@@ -56,7 +57,9 @@ session ran before T3 Code first chose for it.
 - Token usage shows what lume recorded for each turn.
 - T3 Code offers its MCP tools to the session; lume owns tool execution.
 - Questions lume's `ask` tool opens appear as T3 Code question forms. Answering sends the answers
-  to lume; dismissing cancels the question. Questions still open after a restart reappear.
+  to lume; dismissing cancels the question. After T3 Code restarts, a question lume still holds
+  can only be dismissed in T3 Code: lume keeps waiting, and the question returns once the thread
+  next connects to lume. Answer it to close it in lume.
 - A tool call lume moves to the background keeps its card running after the turn ends, and the
   thread shows pending work until it finishes.
 - Agents a tool starts appear as subagents with their own thread, prompt and result.

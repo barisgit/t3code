@@ -227,9 +227,10 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         idAllocator,
         emit,
       };
+      const sessionId = () => registration.attachment?.sessionId ?? "none";
       const items = makeLumeTurnItems({
         ...context,
-        sessionId: () => registration.attachment?.sessionId ?? "none",
+        sessionId,
         startChild: (turn, part, childId) => children.start(turn, part, childId),
       });
       const onChange = () => {
@@ -275,6 +276,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       });
       const waits = makeLumeWaits({
         ...context,
+        sessionId,
         items,
         providerSessionId: input.providerSessionId,
         thread: () => records.thread,

@@ -9,9 +9,9 @@ import type {
   OrchestrationV2UserInputQuestion,
   ProviderSessionId,
   ProviderUserInputAnswers,
-  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
+import { RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
@@ -155,7 +155,10 @@ interface PendingQuestion {
   turnItem: OrchestrationV2TurnItem;
 }
 
-interface LumeWaitsContext extends Pick<LumeItemContext, "driver" | "idAllocator" | "emit"> {
+interface LumeWaitsContext extends Pick<
+  LumeItemContext,
+  "driver" | "instanceId" | "idAllocator" | "emit" | "sessionId"
+> {
   readonly items: Pick<LumeTurnItems, "baseItem" | "nativeRef">;
   readonly providerSessionId: ProviderSessionId;
   readonly thread: () => OrchestrationV2ProviderThread | undefined;
@@ -179,6 +182,20 @@ export function makeLumeWaits(context: LumeWaitsContext) {
   const byCall = new Map<string, PendingQuestion>();
   const unshown = new Set<string>();
 
+  /**
+   * The request a wait is shown as, derived from its Call so that a T3 process that attaches to
+   * the Session again shows a still-open question as the same request, instead of a second one
+   * beside the copy T3 kept across its restart. Shaped like provider-core's allocated ids.
+   */
+  const requestIdOf = (part: WaitPart) =>
+    RuntimeRequestId.make(
+      ["runtime-request", "provider", driver, "native-request", requestIdentity(part)]
+        .map(encodeURIComponent)
+        .join(":"),
+    );
+  const requestIdentity = (part: WaitPart) =>
+    `${context.instanceId}:${context.sessionId()}:${part.id}`;
+
   const open = Effect.fnUntraced(function* (
     part: WaitPart,
     form: LumeQuestions,
@@ -186,9 +203,7 @@ export function makeLumeWaits(context: LumeWaitsContext) {
   ) {
     const thread = context.thread();
     if (!thread) return;
-    const requestId = yield* idAllocator.allocate
-      .runtimeRequest({ driver, nativeRequestId: part.id })
-      .pipe(Effect.mapError((cause) => lumeProtocolError("Cannot allocate a lume request", cause)));
+    const requestId = requestIdOf(part);
     const time = yield* DateTime.now;
     const nodeId = idAllocator.derive.approvalNode({ requestId });
     const { threadId, turn } = place;

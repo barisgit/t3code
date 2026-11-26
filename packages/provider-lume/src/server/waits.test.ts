@@ -102,4 +102,14 @@ describe("lume questions", () => {
       assert.deepEqual(session.completions, []);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
+
+  it.effect("shows a still-open question as the same request after T3 attaches again", () =>
+    Effect.gen(function* () {
+      const { host, opened, request } = yield* asked();
+      const again = yield* open(host, opened.providerThread);
+      const reshown = yield* again.takeEvent(requestIn("pending"));
+      assert.equal(reshown.runtimeRequest.id, request.id);
+      assert.equal(reshown.runtimeRequest.responseCapability.type, "live");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
 });
