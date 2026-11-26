@@ -26,7 +26,10 @@ const withCatalogue = () => {
     { ref: "openai/plain", provider: "openai", name: "Plain", thinking: [] },
   ];
   host.roles = {
-    roles: [{ id: "coder", name: "Coder", model: "anthropic/fast" }],
+    roles: [
+      { id: "coder", name: "Coder", model: "anthropic/fast" },
+      { id: "scout", name: "Scout", model: "anthropic/fast#low" },
+    ],
     presets: [{ id: "lean", name: "Lean", role: "coder", model: "openai/plain" }],
   };
   return host;
@@ -65,7 +68,7 @@ describe("lume model selection", () => {
       const models = lumeSnapshotModels(settings, Option.getOrUndefined(catalog));
       assert.deepEqual(
         models.map((model) => model.slug),
-        ["default", "preset:lean", "role:coder", "anthropic/fast", "openai/plain"],
+        ["default", "preset:lean", "role:coder", "role:scout", "anthropic/fast", "openai/plain"],
       );
       const thinking = (slug: string) =>
         models
@@ -75,6 +78,7 @@ describe("lume model selection", () => {
           );
       assert.deepEqual(thinking("anthropic/fast"), ["low", "high"]);
       assert.deepEqual(thinking("role:coder"), ["low", "high"]);
+      assert.deepEqual(thinking("role:scout"), ["low", "high"]);
       assert.deepEqual(thinking("preset:lean"), []);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );

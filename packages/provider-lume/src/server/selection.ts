@@ -71,9 +71,18 @@ const thinkingCapabilities = (levels: ReadonlyArray<string>): ModelCapabilities 
 
 const NO_OPTIONS = thinkingCapabilities([]);
 
-/** The thinking levels of the model a preset or role starts with, when the catalogue has it. */
-const levelsOf = (catalog: LumeCatalog, model: string | undefined) =>
-  catalog.models.find((entry) => entry.ref === model)?.thinking ?? [];
+/**
+ * The thinking levels of the model a preset or role starts with, when the catalogue has it. A
+ * role names a model spec, which may end in one of the model's levels (`provider/model#low`).
+ */
+const levelsOf = (catalog: LumeCatalog, spec: string | undefined) =>
+  catalog.models.find(
+    (entry) =>
+      spec === entry.ref ||
+      entry.thinking.some(
+        (level) => spec === `${entry.ref}#${level}` || spec === `${entry.ref}:${level}`,
+      ),
+  )?.thinking ?? [];
 
 /**
  * Picker entries: Default, the presets and parentless roles, then the models, each with the
