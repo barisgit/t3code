@@ -1,29 +1,3 @@
-import { assertLumeMessageSteeringOutput } from "./message_steering/lume_output.ts";
-import { assertLumeProviderThreadResumeOutput } from "./provider_thread_resume/lume_output.ts";
-import {
-  lumeBackgroundInput,
-  lumeCompactionInput,
-  lumeFailedTurnInput,
-  lumeFormDeclineInput,
-  lumeFormInput,
-  lumeModelSwitchInput,
-  lumeReasoningInput,
-  lumeSteerInput,
-  lumeSubagentInput,
-  lumeToolInput,
-} from "./lume/input.ts";
-import {
-  assertLumeCompactionOutput,
-  assertLumeFailedTurnOutput,
-  assertLumeBackgroundOutput,
-  assertLumeModelSwitchOutput,
-  assertLumeReasoningOutput,
-  assertLumeSteerOutput,
-  assertLumeSubagentOutput,
-  assertLumeToolOutput,
-  assertLumeFormDeclineOutput,
-  assertLumeFormOutput,
-} from "./lume/output.ts";
 import { ProviderDriverKind } from "@t3tools/contracts";
 
 import { claudeBackgroundSubagentAfterRootInput } from "./claude_background_subagent_after_root/input.ts";
@@ -274,7 +248,6 @@ import {
   FX_MODEL_SELECTION,
   GROK_MODEL_SELECTION,
   KIRO_MODEL_SELECTION,
-  LUME_MODEL_SELECTION,
   MUSE_MODEL_SELECTION,
   OPENCODE_MODEL_SELECTION,
   OPENCODE2_MODEL_SELECTION,
@@ -287,130 +260,6 @@ import {
 } from "./shared.ts";
 
 export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixture> = [
-  {
-    name: "lume_form",
-    buildInput: lumeFormInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./lume/lume_form_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        runContinuationWorker: true,
-        assertOutput: assertLumeFormOutput,
-      },
-    ],
-  },
-  {
-    name: "lume_form_decline",
-    buildInput: lumeFormDeclineInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./lume/lume_form_decline_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        runContinuationWorker: true,
-        assertOutput: assertLumeFormDeclineOutput,
-      },
-    ],
-  },
-  {
-    name: "lume_failed_turn",
-    buildInput: lumeFailedTurnInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./lume/lume_failed_turn_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        assertOutput: assertLumeFailedTurnOutput,
-      },
-    ],
-  },
-  {
-    name: "lume_compaction",
-    buildInput: lumeCompactionInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./lume/lume_compaction_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        assertOutput: assertLumeCompactionOutput,
-      },
-    ],
-  },
-  {
-    name: "lume_background",
-    buildInput: lumeBackgroundInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./lume/lume_background_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        runContinuationWorker: true,
-        assertOutput: assertLumeBackgroundOutput,
-      },
-    ],
-  },
-  {
-    name: "lume_model_switch",
-    buildInput: lumeModelSwitchInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./lume/lume_model_switch_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        assertOutput: assertLumeModelSwitchOutput,
-      },
-    ],
-  },
-  {
-    name: "lume_steer",
-    buildInput: lumeSteerInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./lume/lume_steer_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        assertOutput: assertLumeSteerOutput,
-      },
-    ],
-  },
-  {
-    name: "lume_subagent",
-    buildInput: lumeSubagentInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./lume/lume_subagent_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        runContinuationWorker: true,
-        assertOutput: assertLumeSubagentOutput,
-      },
-    ],
-  },
-  {
-    name: "lume_tool_call",
-    buildInput: lumeToolInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./lume/lume_tool_call_transcript.ndjson", import.meta.url),
-        modelSelection: { ...LUME_MODEL_SELECTION, options: [{ id: "thinking", value: "low" }] },
-        assertOutput: assertLumeToolOutput,
-      },
-    ],
-  },
-  {
-    name: "lume_reasoning",
-    buildInput: lumeReasoningInput,
-    providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./lume/lume_reasoning_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        assertOutput: assertLumeReasoningOutput,
-      },
-    ],
-  },
   {
     name: "claude_background_subagent_after_root",
     buildInput: claudeBackgroundSubagentAfterRootInput,
@@ -961,12 +810,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
     name: "simple",
     buildInput: simpleInput,
     providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./simple/lume_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        assertOutput: assertSimpleOutput,
-      },
       {
         driver: ProviderDriverKind.make("codex"),
         transcriptFile: new URL("./simple/codex_transcript.ndjson", import.meta.url),
@@ -1736,12 +1579,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
     buildInput: providerThreadResumeInput,
     providers: [
       {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./provider_thread_resume/lume_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        assertOutput: assertLumeProviderThreadResumeOutput,
-      },
-      {
         driver: ProviderDriverKind.make("pi"),
         transcriptFile: new URL("./provider_thread_resume/pi_transcript.ndjson", import.meta.url),
         modelSelection: PI_MODEL_SELECTION,
@@ -1785,12 +1622,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
     name: "queued_turn",
     buildInput: queuedTurnInput,
     providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./queued_turn/lume_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        assertOutput: assertQueuedTurnOutput,
-      },
       {
         driver: ProviderDriverKind.make("codex"),
         transcriptFile: new URL("./queued_turn/codex_transcript.ndjson", import.meta.url),
@@ -1937,13 +1768,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
     buildInput: messageSteeringInput,
     providers: [
       {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./message_steering/lume_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        runContinuationWorker: true,
-        assertOutput: assertLumeMessageSteeringOutput,
-      },
-      {
         driver: ProviderDriverKind.make("codex"),
         transcriptFile: new URL("./message_steering/codex_transcript.ndjson", import.meta.url),
         modelSelection: CODEX_MODEL_SELECTION,
@@ -1991,12 +1815,6 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
     name: "turn_interrupt",
     buildInput: turnInterruptInput,
     providers: [
-      {
-        driver: ProviderDriverKind.make("lume"),
-        transcriptFile: new URL("./turn_interrupt/lume_transcript.ndjson", import.meta.url),
-        modelSelection: LUME_MODEL_SELECTION,
-        assertOutput: assertTurnInterruptOutput,
-      },
       {
         driver: ProviderDriverKind.make("codex"),
         transcriptFile: new URL("./turn_interrupt/codex_transcript.ndjson", import.meta.url),
