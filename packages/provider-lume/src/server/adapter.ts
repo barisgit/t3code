@@ -151,7 +151,10 @@ export interface LumeAdapterV2Options {
   readonly continuationRequests?: LumeContinuations;
 }
 
-type Inbox = { readonly type: "change" } | { readonly type: "lost"; readonly detail: string };
+type Inbox =
+  | { readonly type: "change" }
+  | { readonly type: "open" }
+  | { readonly type: "lost"; readonly detail: string };
 
 export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
   options: LumeAdapterV2Options,
@@ -314,8 +317,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
                       ...(running.thinking === undefined ? {} : { thinking: running.thinking }),
                     };
             }
+            // The select names the Session on the Client its handle is open on.
             yield* lumeCall("sessions.select", async () => {
-              const client = await shared.client();
+              const { client } = await registration.opened();
               await client.sessions.select({ session: sessionId, ...wanted });
             });
             applied = requested;
@@ -333,10 +337,13 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       });
 
       // A link waiting out a retry resumes the watch on its own; only a refused one ends the turn.
+      // A link that opens on a new Client gets T3's MCP server for the Session again.
       const offLink = shared.link.link.subscribe(() => {
         const state = shared.link.link.view;
-        if (state.state === "failed" && !closed)
+        if (closed) return;
+        if (state.state === "failed")
           Queue.offerUnsafe(inbox, { type: "lost", detail: state.failure.message });
+        if (state.state === "open") Queue.offerUnsafe(inbox, { type: "open" });
       });
 
       const fail = Effect.fn("LumeAdapterV2.fail")(function* (detail: string) {
@@ -360,6 +367,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
             if (closed) return;
             if (entry.type === "lost")
               return yield* fail(`lume connection failed: ${entry.detail}`);
+            if (entry.type === "open") return yield* registration.reattach();
             changeQueued = false;
             const watch = registration.attachment?.watch;
             if (!watch) return;

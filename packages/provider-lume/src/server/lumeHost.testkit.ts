@@ -306,6 +306,9 @@ export class TestLumeHost {
   readonly sessions = new Map<string, TestLumeSession>();
   readonly opens: Array<AgentOpen> = [];
   readonly extensionCalls: Array<{ contract: string; operation: string; input: Json }> = [];
+  /** What an extension call answers: by default every MCP client server is served. */
+  extensionReply: Json = { servers: [] };
+  readonly #extensionCalled = new Feed();
   readonly selects: Array<SessionSelect> = [];
   /** The `models` host-data topic. */
   models: ReadonlyArray<CatalogueModel> = [];
@@ -372,7 +375,8 @@ export class TestLumeHost {
     ...this.#fake.extension,
     call: async (contract, operation, input) => {
       this.extensionCalls.push({ contract, operation, input });
-      return { value: { servers: [] } };
+      this.#extensionCalled.notify();
+      return { value: this.extensionReply };
     },
   };
 
@@ -396,6 +400,11 @@ export class TestLumeHost {
     this.#closeLatest = () => far.close();
     return connect(near, { token: "test", signal });
   };
+
+  /** Resolves once `count` extension calls arrived. */
+  async extensionCallsReach(count: number): Promise<void> {
+    while (this.extensionCalls.length < count) await this.#extensionCalled.next(undefined);
+  }
 
   /** Ends the latest connection from the host's side, as a host that went away would. */
   dropConnection(): Promise<void> {

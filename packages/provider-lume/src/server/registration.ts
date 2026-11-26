@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 import type * as Semaphore from "effect/Semaphore";
 
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -43,7 +44,8 @@ export interface LumeAttachment {
 
 /**
  * T3's thread MCP server as the Session's client servers. lume holds them in memory for the
- * Session, so every open supplies them; the header carries a bearer token, so keep it out of logs.
+ * Session's worker, so every new Client supplies them again; the header carries a bearer token, so
+ * keep it out of logs.
  */
 const lumeClientServers = (config: McpProviderSessionConfig) => ({
   servers: {
@@ -55,16 +57,32 @@ const lumeClientServers = (config: McpProviderSessionConfig) => ({
   },
 });
 
+const DETACH_TIMEOUT = "3 seconds";
+
+/** The servers lume left out of a `clientServers` answer, each with why. */
+const lumeServersLeftOut = (value: unknown): ReadonlyArray<string> => {
+  const servers = Predicate.isObject(value) ? (value as { servers?: unknown }).servers : undefined;
+  if (!Array.isArray(servers)) return [];
+  return servers.flatMap((server: unknown) =>
+    Predicate.isObject(server) && typeof (server as { reason?: unknown }).reason === "string"
+      ? [`${String((server as { id?: unknown }).id)}: ${(server as { reason: string }).reason}`]
+      : [],
+  );
+};
+
 /**
  * Binds the T3 thread to one lume Session: a new one in the project's checkout, or the one its
- * native thread ref names. The watch it opens is the reconnecting link's, so it resumes after a
- * lost connection on its own; Session handles do not follow the link, so `session()` opens one
- * again on the current Client.
+ * native thread ref names. Its watch follows the reconnecting link; handles do not, so every write
+ * goes through `opened()` on the current Client, and `reattach()` re-offers T3's MCP server.
  */
 export function makeLumeRegistration(context: LumeRegistrationContext) {
   const { driver, records } = context;
   let attachment: LumeAttachment | undefined;
   let handle: { readonly client: ConnectedClient; readonly session: AgentSession } | undefined;
+  /** The app thread whose MCP server the Session takes, once registered. */
+  let mcpThread: ThreadId | undefined;
+  /** The Client that last took T3's MCP server for the Session. */
+  let offeredOn: ConnectedClient | undefined;
 
   const threadRef = (sessionId: string) => ({
     driver,
@@ -72,15 +90,56 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
     strength: "strong" as const,
   });
 
-  /** The attached Session's handle on the link's current Client. */
-  const session = async (): Promise<AgentSession> => {
+  /**
+   * The attached Session's handle on the link's current Client, and that Client: a call naming
+   * the Session on the Client needs the handle open there.
+   */
+  const opened = async () => {
     if (!attachment) throw lumeProtocolError("This lume thread is not attached");
     const client = await context.link.client();
-    if (handle?.client === client) return handle.session;
-    const opened = await client.sessions.open({ id: attachment.sessionId });
-    handle = { client, session: opened };
-    return opened;
+    if (handle?.client === client) return handle;
+    const session = await client.sessions.open({ id: attachment.sessionId });
+    handle = { client, session };
+    return handle;
   };
+
+  const session = async (): Promise<AgentSession> => (await opened()).session;
+
+  /** Gives the Session T3's MCP server on `client`; the thread still runs without it. */
+  const offerMcp = Effect.fnUntraced(function* (
+    client: ConnectedClient,
+    sessionId: string,
+    threadId: ThreadId,
+  ) {
+    const mcp = yield* context.mcp(threadId);
+    if (mcp === undefined) return;
+    yield* lumeCall("mcp.clientServers", async () => {
+      const outcome = await client.extension.call("mcp", "clientServers", lumeClientServers(mcp), {
+        session: sessionId,
+      });
+      if ("failed" in outcome) throw new Error(outcome.failed.message);
+      const left = lumeServersLeftOut(outcome.value);
+      if (left.length > 0) throw new Error(`MCP servers left out: ${left.join("; ")}`);
+    }).pipe(
+      Effect.tap(() => Effect.sync(() => (offeredOn = client))),
+      // lume's own servers stay available without T3's tools.
+      Effect.catch((error) =>
+        Effect.logWarning("lume did not take T3 Code's MCP server", error.detail),
+      ),
+    );
+  });
+
+  /**
+   * After the link moved to a new Client, opens the Session's handle there and gives it T3's MCP
+   * server again: a replacement worker holds none of the earlier Client's offer.
+   */
+  const reattach = Effect.fn("LumeRegistration.reattach")(function* () {
+    const current = attachment;
+    if (current === undefined || mcpThread === undefined) return;
+    const { client } = yield* lumeCall("sessions.open", opened);
+    if (client === offeredOn) return;
+    yield* offerMcp(client, current.sessionId, mcpThread);
+  });
 
   const register = Effect.fn("LumeRegistration.register")(function* (
     args: ProviderAdapter.ProviderAdapterV2EnsureThreadInput,
@@ -106,31 +165,17 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
     if (attachment)
       return yield* lumeProtocolError("Open a new lume session to attach another thread");
 
-    const mcp = yield* context.mcp(args.threadId);
-    const opened = yield* lumeCall("sessions.open", async () => {
+    const first = yield* lumeCall("sessions.open", async () => {
       const client = await context.link.client();
       const session = await client.sessions.open(
         requestedId === undefined ? { checkout: lumeCheckout(context.cwd) } : { id: requestedId },
       );
       return { client, session };
     });
-    handle = opened;
-    const sessionId = opened.session.id;
-    if (mcp !== undefined)
-      yield* lumeCall("mcp.clientServers", async () => {
-        const outcome = await opened.client.extension.call(
-          "mcp",
-          "clientServers",
-          lumeClientServers(mcp),
-          { session: sessionId },
-        );
-        if ("failed" in outcome) throw new Error(outcome.failed.message);
-      }).pipe(
-        // The thread still runs without T3's tools; lume's own servers stay available.
-        Effect.catch((error) =>
-          Effect.logWarning("lume did not take T3 Code's MCP server", error.detail),
-        ),
-      );
+    handle = first;
+    const sessionId = first.session.id;
+    mcpThread = args.threadId;
+    yield* offerMcp(first.client, sessionId, args.threadId);
 
     const createdAt = yield* DateTime.now;
     return yield* Effect.gen(function* () {
@@ -184,7 +229,10 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
     candidate.providerInstanceId === context.instanceId &&
     candidate.nativeThreadRef?.nativeId === attachment.sessionId;
 
-  /** Stops watching and gives the handle back; lume's Session and its runs go on. */
+  /**
+   * Stops watching and gives the handle back; lume's Session and its runs go on. A host that does
+   * not answer the detach in time keeps the handle until its connection ends.
+   */
   const close = Effect.fn("LumeRegistration.close")(function* () {
     const current = attachment;
     const held = handle;
@@ -193,14 +241,16 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
     yield* Effect.promise(async () => {
       await current?.watch.close().catch(() => undefined);
       await held?.session.close().catch(() => undefined);
-    });
+    }).pipe(Effect.timeoutOption(DETACH_TIMEOUT));
   });
 
   return {
     get attachment() {
       return attachment;
     },
+    opened,
     session,
+    reattach,
     register,
     valid,
     close,

@@ -39,7 +39,7 @@ export const layerTest = Layer.mergeAll(
 );
 
 export const INSTANCE_ID = ProviderInstanceId.make("lume");
-const THREAD_ID = ThreadId.make("thread-lume-test");
+export const THREAD_ID = ThreadId.make("thread-lume-test");
 const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
 const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
   runtimeMode: "full-access",

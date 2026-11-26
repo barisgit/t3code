@@ -1,4 +1,3 @@
-import type { AgentSession } from "@repo/session-model";
 import type {
   CompactionPart,
   LinkedRunView,
@@ -73,7 +72,6 @@ export interface LumeTurn {
    * turn ends, so the T3 run stays open until they settle.
    */
   readonly background: Map<string, string>;
-  submission: ReturnType<AgentSession["send"]> | undefined;
   /** The run as last projected. */
   view: LumeRun | undefined;
   providerTurn: OrchestrationV2ProviderTurn;

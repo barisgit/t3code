@@ -377,7 +377,6 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       shown: new Map(),
       open: new Map(),
       background: new Map(),
-      submission: undefined,
       view: undefined,
       providerTurn: {
         id: idAllocator.derive.providerTurn({
@@ -440,7 +439,6 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       return session.send(message, { key: sendKey });
     }).pipe(Effect.tapError(failSend), Effect.option);
     if (submitted._tag === "None") return;
-    turn.submission = submitted.value;
     // Admission resolves once lume took the input; the turn's transcript changes arrive meanwhile.
     yield* lumeCall("session.send", () => submitted.value.accepted()).pipe(
       Effect.catch(failSend),
@@ -513,13 +511,17 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     )
       return yield* lumeProtocolError("This lume turn is no longer active");
     turn.interruptRequested = true;
-    const submission = turn.submission;
-    // A wake has no submission of T3's: it stops the run the Session is running.
-    if (!submission) {
-      if (turn.source.kind !== "sent")
-        yield* lumeCall("session.abort", async () => (await registration.session()).abort());
+    const source = turn.source;
+    // A wake has no input of T3's: it stops the run the Session is running.
+    if (source.kind !== "sent") {
+      yield* lumeCall("session.abort", async () => (await registration.session()).abort());
       return turn;
     }
+    // The input is observed again by its key on the current Client: a Submission from before a
+    // reconnect is gone with its connection.
+    const submission = yield* lumeCall("session.submission", async () =>
+      (await registration.session()).submission(source.key),
+    );
     const withdrawn = yield* lumeCall("session.withdraw", () => submission.withdraw());
     if (withdrawn === "withdrawn")
       yield* finish(turn, { status: "interrupted" }).pipe(context.eventPermit.withPermits(1));
