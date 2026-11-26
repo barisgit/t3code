@@ -26,7 +26,7 @@ describe("lume stdio entry", () => {
         });
         const stdio = yield* makeLumeStdio({
           command,
-          args: ["serve", "--stdio"],
+          args: ["wire"],
           cwd: directory,
           env: { PATH, LUME_TEST: "configured" },
         });
@@ -49,7 +49,7 @@ describe("lume stdio entry", () => {
         yield* received(1);
         const realDirectory = yield* fs.realPath(directory);
         assert.deepEqual(frames[0], {
-          args: ["serve", "--stdio"],
+          args: ["wire"],
           cwd: realDirectory,
           test: "configured",
           home: null,

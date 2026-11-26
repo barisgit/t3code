@@ -6,7 +6,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-const LUME_STDIO_ENTRY: ReadonlyArray<string> = ["serve", "--stdio"];
+const LUME_STDIO_ENTRY: ReadonlyArray<string> = ["wire"];
 
 export const LumeSettings = makeProviderSettingsSchema(
   {
@@ -21,8 +21,8 @@ export const LumeSettings = makeProviderSettingsSchema(
         providerSettingsForm: { placeholder: "lu", clearWhenEmpty: "omit" },
       }),
     ),
-    // The arguments that start lume's stdio entry, which serves the Session API on stdin and stdout.
-    // The entry's name is still open in lume; the default follows it once settled.
+    // The arguments that start lume's stdio entry, `lu wire`, which relays the host's Session
+    // protocol on stdin and stdout. It needs the host composition (`LUME_RUNTIME=host`).
     commandArgs: Schema.Array(Schema.String).pipe(
       Schema.withDecodingDefault(Effect.succeed(LUME_STDIO_ENTRY)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),

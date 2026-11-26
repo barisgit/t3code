@@ -10,9 +10,13 @@ enabling the provider.
 2. Open **Settings → Providers**, choose **Add provider → Show more → lume**, and enable it.
 3. If `lu` is not on the server's `PATH`, set **Executable path** to the installed executable or
    a quiet wrapper. A wrapper must pass standard input and output through unchanged.
+4. Under the provider's **Environment variables**, set `LUME_RUNTIME=host`. `lu wire` runs only on
+   lume's host composition; without it `lu` does not know the command and exits.
 
-T3 Code starts lume's stdio entry (`lu serve --stdio`) and keeps one connection per provider
-instance, reconnecting when it drops. Each thread opens a lume session in the thread's workspace.
+T3 Code starts lume's stdio entry (`lu wire`) and keeps one connection per provider instance,
+reconnecting when it drops. `lu wire` reaches the running lume host, starting one when none runs,
+and relays the Session protocol over standard input and output; sessions outlive the relay. Each
+thread opens a lume session in the thread's workspace.
 
 Use the provider's **Environment variables** for CLI process overrides. Configure model credentials
 through lume itself. T3 Code removes inherited API keys for lume's built-in model providers from
