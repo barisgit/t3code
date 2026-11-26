@@ -6,6 +6,7 @@ import type {
   TextPart,
   ToolPart,
   TurnView,
+  WaitPart,
 } from "@repo/transcript";
 import type {
   OrchestrationV2ExecutionNode,
@@ -88,6 +89,8 @@ export interface LumeItemContext {
   readonly sessionId: () => string;
   /** Shows a child Session a tool Call of the turn's run started. */
   readonly startChild: (turn: LumeTurn, part: ToolPart, childId: string) => Effect.Effect<void>;
+  /** Shows a wait of the turn's run, in its place among the run's parts. */
+  readonly wait: (turn: LumeTurn, part: WaitPart) => Effect.Effect<void>;
 }
 
 /**
@@ -280,8 +283,12 @@ export function makeLumeTurnItems(context: LumeItemContext) {
   const compaction = (turn: LumeTurn, part: CompactionPart) =>
     compactionItem(turn, `compaction:${part.id}`, part.name ?? null, {});
 
-  /** Publishes what changed in `view` since the turn was last projected. */
+  /**
+   * Publishes what changed in `view` since the turn was last projected, in transcript order: live
+   * thinking that stands before a text part comes before it.
+   */
   const project = Effect.fnUntraced(function* (turn: LumeTurn, view: LumeRun) {
+    const thinking = view.thinking ?? [];
     const before = turn.view;
     turn.view = view;
     const changed =
@@ -294,7 +301,12 @@ export function makeLumeTurnItems(context: LumeItemContext) {
       turn.shown.set(`${part.kind}:${part.id}`, part);
       switch (part.kind) {
         case "text":
-          if (part.text !== "") yield* text(turn, part);
+          if (part.text === "") break;
+          yield* projectThinking(
+            turn,
+            thinking.filter((live) => live.text === part.id && live.after !== true),
+          );
+          yield* text(turn, part);
           break;
         case "reasoning":
           if (part.text !== "") yield* reasoning(turn, part, false);
@@ -306,11 +318,13 @@ export function makeLumeTurnItems(context: LumeItemContext) {
         case "compaction":
           yield* compaction(turn, part);
           break;
-        // Waits are the questions module's; deliveries (agent reports) and switches are not
-        // shown.
+        case "wait":
+          yield* context.wait(turn, part);
+          break;
+        // Deliveries (agent reports) and switches are not shown.
       }
     }
-    yield* projectThinking(turn, view.thinking ?? []);
+    yield* projectThinking(turn, thinking);
     // A compact request runs as a turn of its own, whose result says what it saved.
     const result = view.compaction;
     if (result !== undefined && turn.shown.get("compaction:result") !== result) {

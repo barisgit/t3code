@@ -65,6 +65,9 @@ const userMessage = Effect.fnUntraced(function* (text: string, instructions?: st
   return message;
 });
 
+/** Run states whose run started: a wake shows them. */
+const STARTED: ReadonlySet<LumeRun["state"]> = new Set(["running", "done", "failed"]);
+
 const terminalItemStatus = (status: LumeTurnOutcome["status"]) =>
   status === "completed" ? "completed" : status === "failed" ? "failed" : "interrupted";
 
@@ -248,24 +251,37 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     return [...(lingering.get(view.item) ?? [])][0];
   };
 
-  /** Offers the runs of `view` no T3 turn shows that started running, as wakes. */
-  const offerWakes = Effect.fnUntraced(function* (view: TurnView) {
-    if (
-      view.state === "running" &&
-      !sent.has(view.key) &&
-      (active === undefined || lumeRunOf(active.source, view) === undefined)
-    )
+  /**
+   * Offers the runs of `view` no T3 turn shows that started, as wakes: running ones, and ones
+   * that started and ended while the link was down. Runs that had ended before the first
+   * projection are history, which `history` marks offered instead.
+   */
+  const offerWakes = Effect.fnUntraced(function* (view: TurnView, history: boolean) {
+    const shown = (run: LumeRun) => active !== undefined && lumeRunOf(active.source, view) === run;
+    const wake = (id: string, run: LumeRun) => {
+      if (history && run.state !== "running") offered.add(id);
+      return STARTED.has(run.state) && !shown(run);
+    };
+    if (wake(`turn:${view.item}`, view) && !sent.has(view.key))
       yield* offer(`turn:${view.item}`, { kind: "turn", item: view.item });
     for (const linked of view.linked) {
-      if (linked.state !== "running") continue;
-      const source = { kind: "linked", turn: view.item, item: linked.item } as const;
-      if (active !== undefined && lumeRunOf(active.source, view) === linked) continue;
-      yield* offer(`linked:${view.item}:${linked.item}`, source);
+      const id = `linked:${view.item}:${linked.item}`;
+      if (wake(id, linked))
+        yield* offer(id, { kind: "linked", turn: view.item, item: linked.item });
     }
   });
 
-  /** The parts of every run of `view` that changed since `before`. */
-  function* changedParts(before: TurnView | undefined, view: TurnView): Generator<TurnPart> {
+  /** Whether a T3 turn shows `run` of transcript turn `view`, and so places its waits itself. */
+  const shows = (view: TurnView, run: LumeRun) =>
+    [...(active === undefined ? [] : [active]), ...(lingering.get(view.item) ?? [])].some(
+      (turn) => lumeRunOf(turn.source, view) === run,
+    );
+
+  /** The parts of every run of `view` that changed since `before`, with their run. */
+  function* changedParts(
+    before: TurnView | undefined,
+    view: TurnView,
+  ): Generator<readonly [LumeRun, TurnPart]> {
     const runs = (turn: TurnView) => [turn, ...turn.linked];
     const previous = before === undefined ? [] : runs(before);
     for (const [at, run] of runs(view).entries()) {
@@ -277,14 +293,15 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
           : run.parts.changes(prior.parts);
       for (const index of changed) {
         const part = run.parts.at(index);
-        if (part !== undefined) yield part;
+        if (part !== undefined) yield [run, part];
       }
     }
   }
 
   /**
    * Projects a changed transcript: the active turn and the released Calls of ended ones, the
-   * questions any run asks, and the runs no T3 turn shows, as wakes.
+   * questions any run asks, and the runs no T3 turn shows, as wakes. The first projection is of the
+   * caught-up history.
    */
   const project = Effect.fnUntraced(function* (view: TranscriptView) {
     const previous = turns;
@@ -297,11 +314,12 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       const turnView = view.turns.at(index);
       if (turnView === undefined) continue;
       const before = previous?.at(index);
-      for (const part of changedParts(
+      // A run no T3 turn shows has its waits placed here; a shown run places them in order.
+      for (const [run, part] of changedParts(
         before?.item === turnView.item ? before : undefined,
         turnView,
       ))
-        if (part.kind === "wait")
+        if (part.kind === "wait" && !shows(turnView, run))
           yield* context.waits.apply(part, {
             threadId: records.thread?.appThreadId ?? active?.input.threadId ?? context.threadId,
             turn: placeOf(turnView),
@@ -310,8 +328,11 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       const turn = active;
       const run = turn === undefined ? undefined : lumeRunOf(turn.source, turnView);
       if (turn !== undefined && run !== undefined) yield* follow(turn, run, view);
-      yield* offerWakes(turnView);
+      yield* offerWakes(turnView, previous === undefined);
     }
+    // The Session's own status while a turn runs: `waiting` while its run awaits a wait.
+    if (active !== undefined && (view.status === "running" || view.status === "waiting"))
+      yield* records.updateSession(view.status);
   });
 
   /** The run `source` names in the transcript as it stands now. */

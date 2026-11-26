@@ -217,6 +217,8 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       let closed = false;
       // A change is read from the latest view, so one queued change covers every later one.
       let changeQueued = false;
+      // Whether the Session's watch caught up once.
+      let caughtUp = false;
       // The selection T3 last applied to the Session; Default applies none.
       let applied: LumeSelect | undefined;
       // What the Session ran before T3's first choice, which Default restores.
@@ -235,6 +237,8 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         ...context,
         sessionId,
         startChild: (turn, part, childId) => children.start(turn, part, childId),
+        wait: (turn, part) =>
+          waits.apply(part, { threadId: records.thread?.appThreadId ?? turn.input.threadId, turn }),
       });
       const onChange = () => {
         if (changeQueued || closed) return;
@@ -374,6 +378,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
             const feed = watch.feed.view;
             if (feed.state === "failed")
               return yield* fail(`lume stopped showing this session: ${feed.error.message}`);
+            // The first projection is of the caught-up history, which tells old runs from new.
+            if (feed.state !== "live" && !caughtUp) return;
+            caughtUp = true;
             yield* runner.project(watch.view);
             yield* children.project();
           }).pipe(
