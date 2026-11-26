@@ -72,21 +72,26 @@ const thinkingCapabilities = (levels: ReadonlyArray<string>): ModelCapabilities 
 const NO_OPTIONS = thinkingCapabilities([]);
 
 /**
- * The thinking levels of the model a preset or role starts with, when the catalogue has it. A
- * role names a model spec, which may end in one of the model's levels (`provider/model#low`).
+ * The catalogue model a spec names. A role or preset names a model spec, which may end in one of
+ * the model's thinking levels (`provider/model#low`).
  */
-const levelsOf = (catalog: LumeCatalog, spec: string | undefined) =>
-  catalog.models.find(
+const catalogueModelOf = (catalog: LumeCatalog | undefined, spec: string | undefined) =>
+  catalog?.models.find(
     (entry) =>
       spec === entry.ref ||
       entry.thinking.some(
         (level) => spec === `${entry.ref}#${level}` || spec === `${entry.ref}:${level}`,
       ),
-  )?.thinking ?? [];
+  );
+
+/** The thinking levels of the model a preset or role starts with, when the catalogue has it. */
+const levelsOf = (catalog: LumeCatalog, spec: string | undefined) =>
+  catalogueModelOf(catalog, spec)?.thinking ?? [];
 
 /**
  * Picker entries: Default, the presets and parentless roles, then the models, each with the
- * thinking levels of the model it runs.
+ * thinking levels of the model it runs. The picker has no sections, so each entry's tag (the
+ * row's muted `subProvider` text) says what it is: a preset, a role, or a model's provider.
  */
 export function lumeProviderModels(catalog: LumeCatalog | undefined): Array<ServerProviderModel> {
   const entries: Array<ServerProviderModel> = [
@@ -103,6 +108,7 @@ export function lumeProviderModels(catalog: LumeCatalog | undefined): Array<Serv
     entries.push({
       slug: `${PRESET_PREFIX}${preset.id}`,
       name: preset.name,
+      subProvider: "preset",
       isCustom: false,
       capabilities: thinkingCapabilities(levelsOf(catalog, preset.model)),
     });
@@ -110,6 +116,7 @@ export function lumeProviderModels(catalog: LumeCatalog | undefined): Array<Serv
     entries.push({
       slug: `${ROLE_PREFIX}${role.id}`,
       name: role.name,
+      subProvider: "role",
       isCustom: false,
       capabilities: thinkingCapabilities(levelsOf(catalog, role.model)),
     });
@@ -155,10 +162,10 @@ export function lumeSelectedModel(
   catalog: LumeCatalog | undefined,
   select: LumeSelect,
 ): CatalogueModel | undefined {
-  const ref =
+  const spec =
     select.model ??
     (select.preset === undefined
       ? catalog?.roles.find((role) => role.id === select.role)?.model
       : catalog?.presets.find((preset) => preset.id === select.preset)?.model);
-  return catalog?.models.find((model) => model.ref === ref);
+  return catalogueModelOf(catalog, spec);
 }

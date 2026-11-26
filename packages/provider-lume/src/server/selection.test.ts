@@ -80,6 +80,10 @@ describe("lume model selection", () => {
       assert.deepEqual(thinking("role:coder"), ["low", "high"]);
       assert.deepEqual(thinking("role:scout"), ["low", "high"]);
       assert.deepEqual(thinking("preset:lean"), []);
+      assert.deepEqual(
+        models.map((model) => model.subProvider),
+        [undefined, "preset", "role", "role", "anthropic", "openai"],
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -95,11 +99,14 @@ describe("lume model selection", () => {
       yield* turn(host, opened, 3, "role:coder");
       yield* turn(host, opened, 4, "default");
       yield* turn(host, opened, 5, "default");
+      const scout = yield* turn(host, opened, 6, "role:scout");
+      assert.equal(scout.model, "anthropic/fast", "a role's model spec may name a level");
 
       assert.deepEqual(host.selects, [
         { session: "session-1", model: "anthropic/fast", thinking: "high" },
         { session: "session-1", role: "coder" },
         { session: "session-1", model: "openai/plain" },
+        { session: "session-1", role: "scout" },
       ]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
