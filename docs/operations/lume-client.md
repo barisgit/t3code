@@ -77,4 +77,5 @@ The projection, by lume read:
 
 Waits of other schemas are logged once and not shown: lume's runtime policy asks no approvals, so
 the approval capabilities stay off. The picker catalogue comes from `host.list({ topics:
-["models"] })` and `roles.catalogue({})`, and a choice is applied with `sessions.select`.
+["models"] })`, `roles.catalogue({})` for the presets, and `roles.catalogue({ preset })` for each
+preset's roles, listed as `role:<preset>/<role>`; a choice is applied with `sessions.select`.

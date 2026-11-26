@@ -182,9 +182,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
   );
   let catalog: LumeCatalog | undefined;
   /** Rereads the picker catalogue; a host without one keeps the picker as it was. */
-  const refreshCatalog = Effect.fnUntraced(function* (shared: LumeLink, preset?: string) {
+  const refreshCatalog = Effect.fnUntraced(function* (shared: LumeLink) {
     const read = yield* lumeCall("catalog.read", async () =>
-      readLumeCatalog(await shared.client(), preset),
+      readLumeCatalog(await shared.client()),
     );
     catalog = read;
     if (options.catalog) yield* SubscriptionRef.set(options.catalog, read);
@@ -483,13 +483,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         events: Stream.fromQueue(events),
         ensureThread: (args) =>
           registration.register(args).pipe(
-            // Roles list as they resolve under the preset the Session last recorded.
-            Effect.tap(() =>
-              refreshCatalog(shared, registration.attachment?.watch.view.selected?.preset).pipe(
-                Effect.ignore,
-                Effect.forkIn(scope),
-              ),
-            ),
+            Effect.tap(() => refreshCatalog(shared).pipe(Effect.ignore, Effect.forkIn(scope))),
             commands.withPermits(1),
             Effect.mapError(
               (cause) =>

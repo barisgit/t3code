@@ -39,10 +39,12 @@ to supervise tools. Rejecting a later operation does not stop work lume already 
 ## Models
 
 The model picker offers **lume default**, the presets, roles and models your lume host lists (read
-when a thread opens), and your custom models. Presets and roles are tagged as such. A model offers
+when a thread opens), and your custom models. Presets are tagged as such; each role is listed once
+per preset and tagged with it (`work role`), and choosing it applies that preset too. A model offers
 the thinking levels lume reports for it; a preset or role offers those of the model it starts
 with. T3 Code applies a choice to the session before the next message, and only when it changed.
-**lume default** restores what the session ran before T3 Code first chose for it.
+**lume default** restores what the session ran before T3 Code first chose for it, except that a
+session that ran without a preset keeps the preset chosen since: lume cannot clear a preset yet.
 
 ## Session features
 

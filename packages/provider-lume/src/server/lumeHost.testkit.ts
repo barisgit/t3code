@@ -402,8 +402,14 @@ export class TestLumeHost {
     },
   };
 
+  /** The preset each role catalogue read named. */
+  readonly catalogueReads: Array<string | undefined> = [];
+
   readonly #roles: NonNullable<Backend["roles"]> = {
-    catalogue: async () => this.roles,
+    catalogue: async (options) => {
+      this.catalogueReads.push(options?.preset);
+      return this.roles;
+    },
   };
 
   readonly #extension: Backend["extension"] = {

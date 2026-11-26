@@ -15,15 +15,17 @@ const THINKING_OPTION = "thinking";
 const PRESET_PREFIX = "preset:";
 const ROLE_PREFIX = "role:";
 
+/** A parentless role as it resolves under `preset`, or with no preset when the host has none. */
+export type LumeRoleChoice = RoleChoice & { readonly preset?: string };
+
 /**
- * What a picker lists from the host: its models, then its presets and parentless roles, the roles
- * as they resolve under `preset` when the catalogue was read under one.
+ * What a picker lists from the host, the same for every thread: its models, its presets, and each
+ * preset's parentless roles.
  */
 export interface LumeCatalog {
   readonly models: ReadonlyArray<CatalogueModel>;
   readonly presets: ReadonlyArray<PresetChoice>;
-  readonly roles: ReadonlyArray<RoleChoice>;
-  readonly preset?: string;
+  readonly roles: ReadonlyArray<LumeRoleChoice>;
 }
 
 /** The parts of `sessions.select` a picker entry chooses; the Session is added when applied. */
@@ -33,13 +35,10 @@ const MODELS_PAGES = 20;
 
 /**
  * Reads the host's model catalogue (the `models` host-data topic) and its role catalogue under
- * `preset`. A host without either lists none of it, so the picker keeps Default and the custom
+ * each preset. A host without either lists none of it, so the picker keeps Default and the custom
  * models.
  */
-export async function readLumeCatalog(
-  client: ConnectedClient,
-  preset?: string,
-): Promise<LumeCatalog> {
+export async function readLumeCatalog(client: ConnectedClient): Promise<LumeCatalog> {
   const models: Array<CatalogueModel> = [];
   let page: string | undefined;
   try {
@@ -58,15 +57,18 @@ export async function readLumeCatalog(
   } catch {
     // A host that publishes no models leaves the picker to Default and the custom models.
   }
-  const roles = await client.roles
-    .catalogue(preset === undefined ? {} : { preset })
-    .catch(() => ({ roles: [], presets: [] }));
-  return {
-    models,
-    presets: roles.presets,
-    roles: roles.roles,
-    ...(preset === undefined ? {} : { preset }),
-  };
+  const catalogue = (preset?: string) =>
+    client.roles
+      .catalogue(preset === undefined ? {} : { preset })
+      .catch(() => ({ roles: [], presets: [] }));
+  const { presets, roles } = await catalogue();
+  if (presets.length === 0) return { models, presets, roles };
+  const underPresets = await Promise.all(
+    presets.map(async ({ id: preset }) =>
+      (await catalogue(preset)).roles.map((role) => ({ ...role, preset })),
+    ),
+  );
+  return { models, presets, roles: underPresets.flat() };
 }
 
 const thinkingCapabilities = (levels: ReadonlyArray<string>): ModelCapabilities =>
@@ -127,13 +129,12 @@ export function lumeProviderModels(catalog: LumeCatalog | undefined): Array<Serv
       isCustom: false,
       capabilities: thinkingCapabilities(levelsOf(catalog, preset.model)),
     });
-  // A role's slug keeps the preset it was listed under, so choosing it applies that preset too.
-  const listedUnder = catalog.preset === undefined ? "" : `${catalog.preset}/`;
+  // A role's slug names its preset, so choosing it applies that preset too.
   for (const role of catalog.roles)
     entries.push({
-      slug: `${ROLE_PREFIX}${listedUnder}${role.id}`,
+      slug: `${ROLE_PREFIX}${role.preset === undefined ? "" : `${role.preset}/`}${role.id}`,
       name: role.name,
-      subProvider: "role",
+      subProvider: role.preset === undefined ? "role" : `${role.preset} role`,
       isCustom: false,
       capabilities: thinkingCapabilities(levelsOf(catalog, role.model)),
     });
@@ -200,6 +201,7 @@ export function lumeSelectedModel(
     select.model ??
     (select.role === undefined
       ? catalog?.presets.find((preset) => preset.id === select.preset)?.model
-      : catalog?.roles.find((role) => role.id === select.role)?.model);
+      : catalog?.roles.find((role) => role.id === select.role && role.preset === select.preset)
+          ?.model);
   return catalogueModelOf(catalog, spec);
 }
