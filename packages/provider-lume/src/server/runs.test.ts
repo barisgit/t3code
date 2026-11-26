@@ -177,4 +177,34 @@ describe("lume runs", () => {
         assert.equal(done.turnItem.result, "42 files");
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
+
+  it.effect("names each child of a tool that starts several after its own entry of the input", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened, 1);
+      const session = host.session();
+      const item = session.start(key);
+      host.add("child-1");
+      host.add("child-2");
+      session.write((log) =>
+        log.tool(item, "t1", "agent", {
+          run: [
+            { role: "explorer", label: "surveyor", task: "Count the files" },
+            { role: "reviewer", task: "Review the notes" },
+          ],
+        }),
+      );
+      session.bear(item, "t1", "child-1");
+      session.bear(item, "t1", "child-2");
+      const isCreated = (event: Event): event is Extract<Event, { type: "app_thread.created" }> =>
+        event.type === "app_thread.created";
+      const first = yield* opened.takeEvent(isCreated);
+      const second = yield* opened.takeEvent(isCreated);
+      assert.deepEqual(
+        [first.appThread.title, second.appThread.title],
+        ["surveyor", "Review the notes"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
 });

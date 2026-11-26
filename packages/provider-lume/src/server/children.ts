@@ -57,13 +57,27 @@ interface LumeChildContext extends Pick<
 }
 
 /** The prompt a tool that starts an agent was given, from its input's usual fields. */
-const toolPrompt = (input: unknown) => {
+const stringOf = (input: unknown, keys: ReadonlyArray<string>) => {
   if (!Predicate.isObject(input)) return "";
-  for (const key of ["prompt", "task", "objective", "message"]) {
+  for (const key of keys) {
     const value = (input as Record<string, unknown>)[key];
     if (typeof value === "string" && value.trim() !== "") return value.trim();
   }
   return "";
+};
+
+/**
+ * What the tool Call `part` asked of child `childId`: a tool that starts several agents takes one
+ * entry of `run` per child, in the order it starts them; otherwise the input itself.
+ */
+const childRequest = (part: ToolPart, childId: string) => {
+  const input = part.input;
+  const run = Predicate.isObject(input) ? (input as Record<string, unknown>)["run"] : undefined;
+  const entry = Array.isArray(run) ? run[(part.children ?? []).indexOf(childId)] : input;
+  return {
+    prompt: stringOf(entry, ["prompt", "task", "objective", "message"]),
+    label: stringOf(entry, ["label"]),
+  };
 };
 
 const TERMINAL = {
@@ -235,11 +249,11 @@ export function makeLumeChildren(context: LumeChildContext) {
       nativeThreadId: childId,
     });
     const key = `tool:${part.id}:child:${childId}`;
-    const prompt = toolPrompt(part.input);
+    const { prompt, label } = childRequest(part, childId);
     const title = subagentThreadTitle({
       parentTitle: turn.input.appThread.title,
       prompt,
-      title: null,
+      title: label === "" ? null : label,
       ordinal: children.size + 1,
     });
     const appThread = makeSubagentChildThread({
