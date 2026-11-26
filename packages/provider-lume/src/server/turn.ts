@@ -20,9 +20,9 @@ import type * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { lumeShellCommand, lumeToolOutput, lumeToolStatus } from "./projection.ts";
+import { lumeToolStatus } from "./projection.ts";
+import { lumeToolItem } from "./tools.ts";
 
 /** One lume run as a T3 turn shows it: a transcript turn's own run or a run linked to it. */
 export type LumeRun = Pick<
@@ -255,35 +255,8 @@ export function makeLumeTurnItems(context: LumeItemContext) {
     return publish(turn, key, status, (base, status, completedAt) =>
       Effect.gen(function* () {
         yield* publishNode(turn, base, "tool_call", status, completedAt);
-        const name = part.tool ?? "tool";
-        const output = lumeToolOutput(part);
-        const shared = { ...base, status, title: name, completedAt };
-        // lume declares tool facts (`ToolFactsOf`) T3 could read (`ToolFactsOf`) instead of its name.
-        if (name === "bash") {
-          yield* emit({
-            type: "turn_item.updated",
-            driver,
-            turnItem: {
-              ...shared,
-              type: "command_execution",
-              input: lumeShellCommand(part.input),
-              ...(output === undefined ? {} : { output }),
-            },
-          });
-          return;
-        }
-        yield* emit({
-          type: "turn_item.updated",
-          driver,
-          turnItem: {
-            ...shared,
-            type: "dynamic_tool",
-            ...mcpToolPresentation({ toolName: name }),
-            toolName: name,
-            input: part.input ?? {},
-            ...(output === undefined ? {} : { output }),
-          },
-        });
+        const fields = { ...base, status, title: part.tool ?? "tool", completedAt };
+        yield* emit({ type: "turn_item.updated", driver, turnItem: lumeToolItem(part, fields) });
       }),
     );
   };
