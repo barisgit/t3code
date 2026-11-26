@@ -1,5 +1,3 @@
-import * as NodeOS from "node:os";
-
 import {
   type ConnectedClient,
   ConnectError,
@@ -7,7 +5,6 @@ import {
   createClient,
   type ReconnectingClient,
 } from "@repo/session-client";
-import type { SessionCheckout } from "@repo/session-model";
 import type { Connection } from "@repo/wire";
 
 import { lumeProtocolError } from "./errors.ts";
@@ -43,18 +40,6 @@ export const lumeStdioConnector =
       );
     }
   };
-
-/**
- * Where a new thread's Session works: the T3 project folder on the host's own machine.
- *
- * How T3 should learn the target is open in lume. lume names its own machine's target by the
- * host name record it mints from the machine's short name, which this mirrors for the usual case;
- * a renamed machine or a remote target needs the host to report it.
- */
-export function lumeCheckout(folder: string): SessionCheckout {
-  const short = (NodeOS.hostname().split(".")[0] ?? "").toLowerCase().replace(/[^a-z0-9-]/g, "-");
-  return { target: /^[a-z0-9]/.test(short) ? short : `host${short}`, folder };
-}
 
 /** One reconnecting link to lume for the adapter, and the Client it currently runs on. */
 export interface LumeLink {

@@ -13,7 +13,7 @@ import type * as Semaphore from "effect/Semaphore";
 
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
-import { lumeCheckout, type LumeLink } from "./connection.ts";
+import type { LumeLink } from "./connection.ts";
 import { lumeCall, lumeProtocolError } from "./errors.ts";
 import type { LumeRecords } from "./records.ts";
 import type { LumeItemContext } from "./turn.ts";
@@ -24,7 +24,7 @@ export interface LumeRegistrationContext extends Pick<
 > {
   readonly providerSessionId: ProviderSessionId;
   readonly initialNativeThreadId: string | null | undefined;
-  /** The T3 project folder a new Session's checkout names. */
+  /** The T3 project folder a new Session's checkout names, on the host's own machine. */
   readonly cwd: string;
   readonly eventPermit: Semaphore.Semaphore;
   readonly link: LumeLink;
@@ -173,7 +173,7 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
     const first = yield* lumeCall("sessions.open", async () => {
       const client = await context.link.client();
       const session = await client.sessions.open(
-        requestedId === undefined ? { checkout: lumeCheckout(context.cwd) } : { id: requestedId },
+        requestedId === undefined ? { checkout: { folder: context.cwd } } : { id: requestedId },
       );
       return { client, session };
     });

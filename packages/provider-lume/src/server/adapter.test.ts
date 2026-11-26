@@ -11,7 +11,6 @@ import {
   sendTurn,
   type TurnItemEvent,
 } from "./adapterHarness.testkit.ts";
-import { lumeCheckout } from "./connection.ts";
 import { lumeInputText } from "./projection.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
 
@@ -22,7 +21,7 @@ describe("LumeAdapterV2", () => {
       Effect.gen(function* () {
         const host = new TestLumeHost();
         const first = yield* open(host);
-        assert.deepEqual(host.opens, [{ checkout: lumeCheckout("/workspace") }]);
+        assert.deepEqual(host.opens, [{ checkout: { folder: "/workspace" } }]);
         assert.equal(first.providerThread.nativeThreadRef?.nativeId, "session-1");
 
         const resumed = yield* open(host, first.providerThread);

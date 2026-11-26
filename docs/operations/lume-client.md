@@ -57,9 +57,9 @@ Closing a connection ends stdin and waits 3 seconds for the entry to exit; the s
 exited. lume's host supervisor runs detached from the entry and stays up.
 The newest 2 KB of stderr appear only in the "lume is unreachable" error, never in logs.
 
-A thread maps to one lume Session, opened with the checkout `{ target, folder }` where `folder` is
-the thread's working directory; `lumeCheckout` in `src/server/connection.ts` names the target. The
-adapter watches the Session with the `transcript` fold and projects its turns onto T3 turn items.
+A thread maps to one lume Session, opened with the checkout `{ folder }`, the thread's working
+directory; with no `target` lume opens it on the host's own machine. The provider reads no live
+Session catalog, which would still need a full checkout. The adapter watches the Session with the `transcript` fold and projects its turns onto T3 turn items.
 Tests replace the stdio entry with an in-memory backend through the adapter's `connector` option
 (`src/server/lumeHost.testkit.ts`).
 

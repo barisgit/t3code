@@ -16,7 +16,7 @@ import {
   sendTurn,
   THREAD_ID,
 } from "./adapterHarness.testkit.ts";
-import { lumeCheckout, makeLumeLink } from "./connection.ts";
+import { makeLumeLink } from "./connection.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
 
 /** Drops the connection and waits until the Session's transcript reaches T3 on the next one. */
@@ -165,7 +165,7 @@ describe("lume writes after a reconnect", () => {
       const next = yield* Effect.promise(() => link.client());
       assert.notStrictEqual(next, first);
       const session = yield* Effect.promise(() =>
-        next.sessions.open({ checkout: lumeCheckout("/workspace") }),
+        next.sessions.open({ checkout: { folder: "/workspace" } }),
       );
       assert.equal(session.id, "session-1");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),

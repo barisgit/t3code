@@ -12,7 +12,7 @@ import {
   type Delivery,
   type EventsOptions,
   type Session,
-  type SessionCheckout,
+  type NamedCheckout,
   type SessionEvent,
   type SessionInfo,
   type Submission,
@@ -88,9 +88,9 @@ export class TestLumeSession {
   readonly #asked = new Map<string, { readonly item: string; readonly call: string }>();
 
   readonly id: string;
-  readonly checkout: SessionCheckout | undefined;
+  readonly checkout: NamedCheckout | undefined;
 
-  constructor(id: string, checkout: SessionCheckout | undefined) {
+  constructor(id: string, checkout: NamedCheckout | undefined) {
     this.id = id;
     this.checkout = checkout;
   }
