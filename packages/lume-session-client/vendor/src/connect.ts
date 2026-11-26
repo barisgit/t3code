@@ -197,8 +197,8 @@ class RemoteClient
 		};
 		this.media = {
 			read: async (query) =>
-				new Uint8Array(
-					Buffer.from(await call(link, { op: "media.read", args: [query] }), "base64"),
+				Uint8Array.from(atob(await call(link, { op: "media.read", args: [query] })), (character) =>
+					character.charCodeAt(0),
 				),
 		};
 		this.extensions = {

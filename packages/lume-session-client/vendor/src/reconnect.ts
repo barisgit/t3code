@@ -45,7 +45,11 @@ export interface ReconnectingClient<C extends Client = Client> {
 	 * open, so what the Session needs once, whatever reads it, belongs to the scope.
 	 */
 	session(id: string): SessionScope;
-	/** The Sessions `query` matches as a scope of this client: the same scope while it has a watch. */
+	/**
+	 * The Sessions `query` matches as a scope of this client: the same scope while it has a watch.
+	 * A checkout without a string target is a `TypeError`: a change is matched by the key the
+	 * checkout lowers to, which needs the target.
+	 */
 	sessions(query?: CatalogQuery): SessionsScope;
 	/**
 	 * Closes every watch and catalog and the link, ending any wait for a retry at once; returns once
@@ -208,6 +212,10 @@ class Reconnecting<C extends Client> implements ReconnectingClient<C> {
 	}
 
 	sessions(query: CatalogQuery = {}): SessionsScope {
+		// The type requires the target; a caller without types could still leave it out and get a
+		// catalog that silently matches no change.
+		if (query.checkout !== undefined && typeof query.checkout.target !== "string")
+			throw new TypeError("A catalog's checkout names its target, the host's full id of it.");
 		const key = catalogKey(query);
 		const cataloged = this.#catalogs.get(key);
 		if (cataloged !== undefined) return cataloged.scope;

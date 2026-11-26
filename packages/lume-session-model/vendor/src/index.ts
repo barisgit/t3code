@@ -142,6 +142,7 @@ export {
 	type MediaQuery,
 	MediaReadError,
 	type MediaReadRefusal,
+	type NamedCheckout,
 	noMedia,
 	type RuleCondition,
 	type RuleLiteral,

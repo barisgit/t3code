@@ -128,6 +128,20 @@ export interface SessionCheckout {
 }
 
 /**
+ * A checkout as a client names it on an open or a list: without `target`, on the host's own
+ * machine, which the host fills in, so a client need not know the host's name. What a host
+ * records and lists is a `SessionCheckout`.
+ */
+export interface NamedCheckout {
+	/**
+	 * The host's own machine without it. An open also takes a unique alias of a target; a list
+	 * takes the target's full id only, as a key holds it.
+	 */
+	readonly target?: string;
+	readonly folder: string;
+}
+
+/**
  * Which Sessions `sessions.list` gives, in `order`, after `cursor`, at most `limit` (`SESSION_LIST_DEFAULT_LIMIT`
  * unless given).
  */
@@ -143,8 +157,9 @@ export interface SessionQuery {
 	/**
 	 * The Sessions a host keyed with this checkout's target and folder (the roots and forks it
 	 * opened there), as `workspace` lists its own; it takes no `workspace`, `parent` or `root`.
+	 * Without a target it is the host's own machine's.
 	 */
-	readonly checkout?: SessionCheckout;
+	readonly checkout?: NamedCheckout;
 	readonly status?: SessionStatus;
 	/** `id` unless given. */
 	readonly order?: SessionOrder;
@@ -313,8 +328,8 @@ const QUERY_FIELDS: Readonly<Record<keyof SessionQuery, true>> = {
 
 /**
  * `query` with its `limit` filled in, or a `TypeError` naming what is wrong: a field it does not
- * have, an id, workspace or cursor that is not a string, a checkout that is not a target and a
- * folder, a workspace or checkout beside another of them, a `parent` or `root`, a status or order
+ * have, an id, workspace or cursor that is not a string, a checkout that is not a folder and maybe
+ * a target, a workspace or checkout beside another of them, a `parent` or `root`, a status or order
  * that is none, a recent cursor that
  * is no position, a limit outside 1 to `SESSION_LIST_MAX_LIMIT`. Every `Client` checks a list's query
  * with it, so in process and over the wire refuse alike.
@@ -358,7 +373,7 @@ export function checkedSessionQuery(query: unknown): SessionQuery & { readonly l
  * one key a host lists from its own range, so a list reads at most one of them and no family
  * filter beside it.
  */
-function checkedPlace(fields: Readonly<Record<string, unknown>>): SessionCheckout | undefined {
+function checkedPlace(fields: Readonly<Record<string, unknown>>): NamedCheckout | undefined {
 	const { workspace, checkout, parent, root } = fields;
 	if (workspace !== undefined && typeof workspace !== "string")
 		throw new TypeError("A list's workspace is a string.");
@@ -374,12 +389,14 @@ function checkedPlace(fields: Readonly<Record<string, unknown>>): SessionCheckou
 	const { target, folder, ...rest } = fieldsOf ? (checkout as Record<string, unknown>) : {};
 	if (
 		!fieldsOf ||
-		typeof target !== "string" ||
+		(target !== undefined && typeof target !== "string") ||
 		typeof folder !== "string" ||
 		Object.keys(rest).length > 0
 	)
-		throw new TypeError("A list's checkout is an object of a target and a folder, each a string.");
-	return { target, folder };
+		throw new TypeError(
+			"A list's checkout is an object of a folder and maybe a target, each a string.",
+		);
+	return target === undefined ? { folder } : { target, folder };
 }
 
 const utf8 = new TextEncoder();

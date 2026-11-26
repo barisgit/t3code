@@ -5,6 +5,7 @@ import {
 	compareRows,
 	cursorAfter,
 	type SessionChange,
+	type SessionCheckout,
 	type SessionInfo,
 	type SessionOrder,
 	type SessionQuery,
@@ -17,9 +18,12 @@ import { asError, isTransient, unlessAborted } from "./retry";
 /**
  * Which Sessions a catalog holds. In recent order, `limit` is the initial retained window and
  * page size, expanded only by `loadMore`. In id order it lists the complete query. The default
- * limit is `DEFAULT_CLIENT_LIMITS.catalogRows`.
+ * limit is `DEFAULT_CLIENT_LIMITS.catalogRows`. Its checkout names its target: a change is matched
+ * by the key the checkout lowers to, which only the host's own name completes.
  */
-export type CatalogQuery = Omit<SessionQuery, "cursor">;
+export type CatalogQuery = Omit<SessionQuery, "cursor" | "checkout"> & {
+	readonly checkout?: SessionCheckout;
+};
 
 /** What a catalog reads of a client: the paged list and the change feed. */
 export type CatalogReads = Pick<Client["sessions"], "list" | "changes">;

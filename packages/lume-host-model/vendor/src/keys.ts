@@ -30,10 +30,11 @@ export function sessionKeys(main: Checkout): readonly [SessionKey, SessionKey] {
 
 /**
  * The key a list's `workspace` or `checkout` lowers to, or none when it gives neither. The query
- * is a checked one (`checkedSessionQuery`), which gives at most one of them.
+ * is a checked one (`checkedSessionQuery`), which gives at most one of them, and its checkout
+ * names its target: only the host knows its own machine's name.
  */
 export function queryKey(
-	query: Pick<SessionQuery, "workspace" | "checkout">,
+	query: Pick<SessionQuery, "workspace"> & { readonly checkout?: SessionCheckout | undefined },
 ): SessionKey | undefined {
 	if (query.workspace !== undefined) return workspaceKey(query.workspace);
 	return query.checkout === undefined ? undefined : checkoutKey(query.checkout);

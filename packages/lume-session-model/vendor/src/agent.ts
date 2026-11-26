@@ -1,6 +1,6 @@
 import type { Json, JsonObject, Message, Turn } from "@repo/data";
 import { type CallKind, isCallKind } from "./calls";
-import type { SessionCheckout } from "./reads";
+import type { NamedCheckout } from "./reads";
 import type { Session } from "./session";
 
 /**
@@ -175,10 +175,11 @@ export interface AgentOpen {
 	readonly start?: Json;
 	/**
 	 * Where a new root's files are: the main checkout it records and its tools run in. A host
-	 * resolves its workspace on that target and without it uses its own default; a reopen keeps the
-	 * one recorded, a child keeps its parent's and refuses one, and a side serving no host refuses it.
+	 * resolves its workspace on that target, its own machine when it names none, and without a
+	 * checkout uses its own default; a reopen keeps the one recorded, a child keeps its parent's and
+	 * refuses one, and a side serving no host refuses it.
 	 */
-	readonly checkout?: SessionCheckout;
+	readonly checkout?: NamedCheckout;
 }
 /** Starts or opens a Session of recorded code by name; `send` its input to run it. An agent harness is refused: `{ agent }` opens it. */
 export interface HarnessOpen {
@@ -187,7 +188,7 @@ export interface HarnessOpen {
 	readonly parent?: string;
 	readonly with?: Json;
 	/** As `AgentOpen`'s `checkout`. */
-	readonly checkout?: SessionCheckout;
+	readonly checkout?: NamedCheckout;
 }
 
 /**
