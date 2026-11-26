@@ -16,6 +16,7 @@ import {
   sendTurn,
   THREAD_ID,
 } from "./adapterHarness.testkit.ts";
+import { lumeCheckout, makeLumeLink } from "./connection.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
 
 /** Drops the connection and waits until the Session's transcript reaches T3 on the next one. */
@@ -109,4 +110,30 @@ describe("lume writes after a reconnect", () => {
       Effect.provide(Layer.merge(layerTest, Logger.layer([logger], { mergeWithExisting: false }))),
     );
   });
+
+  it.effect("hands out a working Client after the connection ended with no Session watched", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const link = makeLumeLink(host.connector, () => "");
+      yield* Effect.addFinalizer(() => Effect.promise(() => link.close()));
+      const first = yield* Effect.promise(() => link.client());
+      // The link notices the ended connection with no watch on it, and connects again.
+      const left = new Promise<void>((done) => {
+        const off = link.link.link.subscribe(() => {
+          if (link.link.link.view.state === "open") return;
+          off();
+          done();
+        });
+      });
+      yield* Effect.promise(() => host.dropConnection());
+      yield* Effect.promise(() => left);
+
+      const next = yield* Effect.promise(() => link.client());
+      assert.notStrictEqual(next, first);
+      const session = yield* Effect.promise(() =>
+        next.sessions.open({ checkout: lumeCheckout("/workspace") }),
+      );
+      assert.equal(session.id, "session-1");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
 });

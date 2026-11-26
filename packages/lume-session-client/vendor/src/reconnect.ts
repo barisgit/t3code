@@ -323,7 +323,7 @@ class Reconnecting<C extends Client> implements ReconnectingClient<C> {
 		}
 	}
 
-	/** Puts every watch on `client` and holds the link until one loses its stream or the client closes. */
+	/** Puts every watch on `client` and holds the link until one loses its stream or its connection ends. */
 	async #serve(client: C): Promise<void> {
 		this.#generation += 1;
 		const current: Current<C> = {
@@ -334,7 +334,11 @@ class Reconnecting<C extends Client> implements ReconnectingClient<C> {
 		this.#current = current;
 		this.#link.move("open", { state: "open" });
 		for (const feed of [...this.#watches.keys()]) this.#attach(feed);
-		await current.lost.promise;
+		// A connection that ended takes the link down with no watch to notice it.
+		const { ended } = client as { readonly ended?: Promise<unknown> };
+		await Promise.race(
+			ended === undefined ? [current.lost.promise] : [current.lost.promise, ended],
+		);
 		this.#current = undefined;
 		// The streams on it end as lost and resume on the next link; a lost client may fail to close.
 		await client.close().catch(() => undefined);
