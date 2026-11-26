@@ -9,6 +9,7 @@ import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -365,35 +366,51 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         yield* records.updateSession("error", detail);
       });
 
+      // Reattaching waits on lume outside the projection permit, so projecting and detaching go
+      // on meanwhile; the next open or the close cancels it.
+      let reattaching: Fiber.Fiber<void> | undefined;
+      const reattach = Effect.gen(function* () {
+        if (closed) return;
+        if (reattaching) yield* Fiber.interrupt(reattaching);
+        reattaching = yield* registration.reattach().pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not attach the lume Session on its new Client", cause),
+          ),
+          Effect.forkIn(scope),
+        );
+      });
+
       yield* Stream.fromQueue(inbox).pipe(
         Stream.runForEach((entry) =>
-          Effect.gen(function* () {
-            if (closed) return;
-            if (entry.type === "lost")
-              return yield* fail(`lume connection failed: ${entry.detail}`);
-            if (entry.type === "open") return yield* registration.reattach();
-            changeQueued = false;
-            const watch = registration.attachment?.watch;
-            if (!watch) return;
-            const feed = watch.feed.view;
-            if (feed.state === "failed")
-              return yield* fail(`lume stopped showing this session: ${feed.error.message}`);
-            // The first projection is of the caught-up history, which tells old runs from new.
-            if (feed.state !== "live" && !caughtUp) return;
-            caughtUp = true;
-            yield* runner.project(watch.view);
-            yield* children.project();
-          }).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Skipped a lume change T3 Code could not project", cause),
-            ),
-            eventPermit.withPermits(1),
-          ),
+          entry.type === "open"
+            ? reattach
+            : Effect.gen(function* () {
+                if (closed) return;
+                if (entry.type === "lost")
+                  return yield* fail(`lume connection failed: ${entry.detail}`);
+                changeQueued = false;
+                const watch = registration.attachment?.watch;
+                if (!watch) return;
+                const feed = watch.feed.view;
+                if (feed.state === "failed")
+                  return yield* fail(`lume stopped showing this session: ${feed.error.message}`);
+                // The first projection is of the caught-up history, which tells old runs from new.
+                if (feed.state !== "live" && !caughtUp) return;
+                caughtUp = true;
+                yield* runner.project(watch.view);
+                yield* children.project();
+              }).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Skipped a lume change T3 Code could not project", cause),
+                ),
+                eventPermit.withPermits(1),
+              ),
         ),
         Effect.forkIn(scope),
       );
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
+          if (reattaching) yield* Fiber.interrupt(reattaching);
           const turn = runner.active;
           if (turn) yield* runner.finish(turn, { status: "cancelled" }, "broken");
           yield* waits.expire();

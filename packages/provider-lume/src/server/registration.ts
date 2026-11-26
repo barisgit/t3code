@@ -58,6 +58,8 @@ const lumeClientServers = (config: McpProviderSessionConfig) => ({
 });
 
 const DETACH_TIMEOUT = "3 seconds";
+/** How long a reattach waits on lume to open the handle and take T3's MCP server. */
+const REATTACH_TIMEOUT = "10 seconds";
 
 /** The servers lume left out of a `clientServers` answer, each with why. */
 const lumeServersLeftOut = (value: unknown): ReadonlyArray<string> => {
@@ -136,9 +138,12 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
   const reattach = Effect.fn("LumeRegistration.reattach")(function* () {
     const current = attachment;
     if (current === undefined || mcpThread === undefined) return;
-    const { client } = yield* lumeCall("sessions.open", opened);
-    if (client === offeredOn) return;
-    yield* offerMcp(client, current.sessionId, mcpThread);
+    const thread = mcpThread;
+    yield* Effect.gen(function* () {
+      const { client } = yield* lumeCall("sessions.open", opened);
+      if (client === offeredOn) return;
+      yield* offerMcp(client, current.sessionId, thread);
+    }).pipe(Effect.timeoutOption(REATTACH_TIMEOUT));
   });
 
   const register = Effect.fn("LumeRegistration.register")(function* (

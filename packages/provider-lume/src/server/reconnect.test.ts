@@ -111,6 +111,20 @@ describe("lume writes after a reconnect", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("projects and closes while lume has not answered the MCP re-offer", () =>
+    Effect.gen(function* () {
+      yield* offerMcp();
+      const host = new TestLumeHost();
+      yield* Effect.gen(function* () {
+        const opened = yield* open(host);
+        host.extensionHold = new Promise<void>(() => undefined);
+        const { key } = yield* sendTurn(host, opened);
+        yield* reconnect(host, opened, host.session().start(key));
+        yield* Effect.promise(() => host.extensionCallsReach(2));
+      }).pipe(Effect.scoped);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("warns when lume leaves T3's MCP server out", () => {
     const warnings: Array<string> = [];
     const logger = Logger.make(({ message }) => {

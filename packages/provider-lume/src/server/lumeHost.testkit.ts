@@ -341,6 +341,8 @@ export class TestLumeHost {
   readonly extensionCalls: Array<{ contract: string; operation: string; input: Json }> = [];
   /** What an extension call answers: by default every MCP client server is served. */
   extensionReply: Json = { servers: [] };
+  /** Set by a test: extension calls answer once it resolves. */
+  extensionHold: Promise<void> | undefined;
   readonly #extensionCalled = new Feed();
   readonly selects: Array<SessionSelect> = [];
   /** The `models` host-data topic. */
@@ -409,6 +411,7 @@ export class TestLumeHost {
     call: async (contract, operation, input) => {
       this.extensionCalls.push({ contract, operation, input });
       this.#extensionCalled.notify();
+      await this.extensionHold;
       return { value: this.extensionReply };
     },
   };
