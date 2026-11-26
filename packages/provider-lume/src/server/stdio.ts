@@ -10,9 +10,10 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
-
-/** The `lu` stdio entry T3 starts, with the instance's filtered environment. */
+/**
+ * The `lu` stdio entry T3 starts, with the instance's filtered environment. The entry relays the
+ * host composition's Session protocol, so it always runs with `LUME_RUNTIME=host`.
+ */
 export interface LumeCommand {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
@@ -20,17 +21,16 @@ export interface LumeCommand {
   readonly env: NodeJS.ProcessEnv;
 }
 
-// The entry ends on stdin EOF; signals are only for one that hangs.
+// The entry ends on stdin EOF; signals are only for one that hangs or leaves processes behind.
 const EXIT_GRACE = "3 seconds";
 const TERMINATION_GRACE = "1 second";
 /** The newest stderr kept to explain a failed start; it may hold paths, so it is never logged. */
 const STDERR_TAIL_CHARS = 2048;
 
 /**
- * Starts `command` once per call of `open`, each process in its own child of the caller's scope,
- * and frames its stdio with the wire's `streamConnection`. Closing the connection ends stdin, gives
- * the process a grace to exit, then signals its process group; closing the caller's scope reaps
- * every process still running.
+ * Starts `command` per `open` in a child of the caller's scope and frames its stdio. Closing the
+ * connection ends stdin, gives a grace to exit, then the spawner kills what is left of its process
+ * group, even after the leader exited; closing the caller's scope reaps every process.
  */
 export const makeLumeStdio = Effect.fn("LumeStdio.make")(function* (command: LumeCommand) {
   const parent = yield* Effect.scope;
@@ -42,55 +42,33 @@ export const makeLumeStdio = Effect.fn("LumeStdio.make")(function* (command: Lum
   const spawn = Effect.fn("LumeStdio.spawn")(function* (scope: Scope.Scope) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const platform = yield* HostProcess.Platform;
-    const resolved = yield* resolveSpawnCommand(command.command, [...command.args], {
-      env: command.env,
-    });
+    const env = { ...command.env, LUME_RUNTIME: "host" };
+    const resolved = yield* resolveSpawnCommand(command.command, [...command.args], { env });
     const child = yield* spawner
       .spawn(
         ChildProcess.make(resolved.command, resolved.args, {
           cwd: command.cwd,
-          env: command.env,
+          env,
           extendEnv: false,
           shell: resolved.shell,
           detached: platform !== "win32",
+          forceKillAfter: TERMINATION_GRACE,
         }),
       )
       .pipe(Scope.provide(scope));
-
-    let exited = false;
-    const signal = (value: NodeJS.Signals | 0): boolean => {
-      try {
-        if (platform === "win32") process.kill(Number(child.pid), value);
-        else signalProcessGroup(Number(child.pid), value);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const hasExited = () => exited || !signal(0);
     const outgoing = yield* Queue.unbounded<Uint8Array, Cause.Done>();
 
-    // Finalizers run in reverse: end stdin first, then give the process time to exit on its own.
+    // Finalizers run in reverse, before the spawner's release: end stdin first, then give the
+    // process time to exit on its own.
     yield* Scope.addFinalizer(
       scope,
-      Effect.gen(function* () {
-        if (hasExited()) return;
-        yield* child.exitCode.pipe(Effect.timeoutOption(EXIT_GRACE), Effect.ignore);
-        if (hasExited() || !signal("SIGTERM")) return;
-        yield* Effect.sleep(TERMINATION_GRACE);
-        if (!hasExited()) signal("SIGKILL");
-      }).pipe(Effect.uninterruptible),
+      child.exitCode.pipe(Effect.timeoutOption(EXIT_GRACE), Effect.ignore, Effect.uninterruptible),
     );
     yield* Scope.addFinalizer(
       scope,
       Effect.sync(() => Queue.endUnsafe(outgoing)),
     );
 
-    yield* child.exitCode.pipe(
-      Effect.tap(() => Effect.sync(() => (exited = true))),
-      Effect.ignore,
-      Effect.forkIn(scope),
-    );
     yield* Stream.fromQueue(outgoing).pipe(
       Stream.run(child.stdin),
       Effect.ignore,
@@ -135,7 +113,9 @@ export const makeLumeStdio = Effect.fn("LumeStdio.make")(function* (command: Lum
         const connection = yield* spawn(scope).pipe(
           Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
         );
-        const reap = () => run(Scope.close(scope, Exit.void));
+        // The process's own end and T3's close both reap; each waits for the same release.
+        let reaping: Promise<void> | undefined;
+        const reap = () => (reaping ??= run(Scope.close(scope, Exit.void)));
         connection.onClose(() => {
           reap().catch(() => undefined);
         });

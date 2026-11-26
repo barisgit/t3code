@@ -22,7 +22,7 @@ export const LumeSettings = makeProviderSettingsSchema(
       }),
     ),
     // The arguments that start lume's stdio entry, `lu wire`, which relays the host's Session
-    // protocol on stdin and stdout. It needs the host composition (`LUME_RUNTIME=host`).
+    // protocol on stdin and stdout; the launch sets the host composition (`LUME_RUNTIME=host`) it needs.
     commandArgs: Schema.Array(Schema.String).pipe(
       Schema.withDecodingDefault(Effect.succeed(LUME_STDIO_ENTRY)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),

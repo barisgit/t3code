@@ -2,6 +2,7 @@ import * as NodeOS from "node:os";
 
 import {
   type ConnectedClient,
+  ConnectError,
   connect,
   createClient,
   type ReconnectingClient,
@@ -17,11 +18,31 @@ import { lumeProtocolError } from "./errors.ts";
  */
 export type LumeConnector = (signal: AbortSignal) => Promise<ConnectedClient>;
 
-/** The connector over a freshly started stdio entry per attempt. */
+/** How long a started entry has to answer `hello`: a cold start brings the host up first. */
+const HELLO_TIMEOUT_MS = 30_000;
+
+/**
+ * The connector over a freshly started stdio entry per attempt. An entry that does not answer
+ * `hello` in time is closed with its process; the link retries it like an unreachable host.
+ */
 export const lumeStdioConnector =
-  (open: () => Promise<Connection>): LumeConnector =>
-  async (signal) =>
-    connect(await open(), { token: "stdio", signal });
+  (open: () => Promise<Connection>, helloTimeoutMs = HELLO_TIMEOUT_MS): LumeConnector =>
+  async (signal) => {
+    const timeout = AbortSignal.timeout(helloTimeoutMs);
+    try {
+      // A failed `connect` closes the connection it was given, which reaps the process.
+      return await connect(await open(), {
+        token: "stdio",
+        signal: AbortSignal.any([signal, timeout]),
+      });
+    } catch (error) {
+      if (!timeout.aborted || signal.aborted) throw error;
+      throw new ConnectError(
+        "unreachable",
+        `lume did not answer within ${helloTimeoutMs / 1000} seconds`,
+      );
+    }
+  };
 
 /**
  * Where a new thread's Session works: the T3 project folder on the host's own machine.

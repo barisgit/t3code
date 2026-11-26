@@ -47,10 +47,14 @@ resolution. It uses `tsc` rather than T3's usual `tsrs`, which reports a false i
 ## How the provider reaches lume
 
 The adapter keeps one reconnecting `createClient` link per provider instance. Each connection
-attempt starts the configured executable with `commandArgs` (default `serve --stdio`) in the
-server's working directory and the instance's filtered environment, and frames its stdio with
-`@repo/wire`'s `streamConnection` (`packages/provider-lume/src/server/stdio.ts`). Closing the
-connection ends stdin, waits 3 seconds, then sends `SIGTERM` and `SIGKILL` to its process group.
+attempt starts the configured executable with `commandArgs` (default `wire`, so `lu wire`) in the
+server's working directory and the instance's filtered environment with `LUME_RUNTIME=host`, which
+the wire relay needs, and frames its stdio with `@repo/wire`'s `streamConnection`
+(`packages/provider-lume/src/server/stdio.ts`). An entry that does not answer `hello` within 30
+seconds is closed and retried as unreachable; one that refuses the protocol version fails the link.
+Closing a connection ends stdin and waits 3 seconds for the entry to exit; the spawner then sends
+`SIGTERM` to its process group and `SIGKILL` 1 second later, even when the entry itself already
+exited. lume's host supervisor runs detached from the entry and stays up.
 The newest 2 KB of stderr appear only in the "lume is unreachable" error, never in logs.
 
 A thread maps to one lume Session, opened with the checkout `{ target, folder }` where `folder` is
