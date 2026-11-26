@@ -15,6 +15,7 @@ import {
   sendTurn,
 } from "./adapterHarness.testkit.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
+import { lumeProviderModels, lumeSelect } from "./selection.ts";
 import { lumeSnapshotModels } from "./status.ts";
 
 const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
@@ -105,9 +106,55 @@ describe("lume model selection", () => {
       assert.deepEqual(host.selects, [
         { session: "session-1", model: "anthropic/fast", thinking: "high" },
         { session: "session-1", role: "coder" },
-        { session: "session-1", model: "openai/plain" },
+        { session: "session-1", model: "openai/plain", role: "agent" },
         { session: "session-1", role: "scout" },
       ]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
+
+  it.effect("Default restores the whole selection the Session recorded", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      const opened = yield* open(host);
+      const resolved = {
+        v: 1,
+        model: "openai/plain",
+        thinking: "low",
+        preset: "lean",
+        role: "coder",
+      };
+      host.session().write((log) => log.noteSwitch({ preset: "lean", resolved }));
+      yield* turn(host, opened, 1, "default");
+
+      yield* turn(host, opened, 2, "anthropic/fast");
+      yield* turn(host, opened, 3, "default");
+      assert.deepEqual(host.selects.at(-1), {
+        session: "session-1",
+        model: "openai/plain",
+        thinking: "low",
+        preset: "lean",
+        role: "coder",
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it("keeps the preset a role was listed under when it is chosen", () => {
+    const catalog = {
+      models: [],
+      presets: [],
+      roles: [{ id: "coder", name: "Coder" }],
+      preset: "lean",
+    };
+    assert.deepEqual(
+      lumeProviderModels(catalog).map((model) => model.slug),
+      ["default", "role:lean/coder"],
+    );
+    assert.deepEqual(lumeSelect({ instanceId: INSTANCE_ID, model: "role:lean/coder" }), {
+      preset: "lean",
+      role: "coder",
+    });
+    assert.deepEqual(lumeSelect({ instanceId: INSTANCE_ID, model: "role:coder" }), {
+      role: "coder",
+    });
+  });
 });

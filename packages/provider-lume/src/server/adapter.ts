@@ -37,6 +37,7 @@ import { makeLumeRegistration } from "./registration.ts";
 import {
   type LumeCatalog,
   type LumeSelect,
+  lumeRecordedSelect,
   lumeSelect,
   lumeSelectedModel,
   readLumeCatalog,
@@ -180,9 +181,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
   );
   let catalog: LumeCatalog | undefined;
   /** Rereads the picker catalogue; a host without one keeps the picker as it was. */
-  const refreshCatalog = Effect.fnUntraced(function* (shared: LumeLink) {
+  const refreshCatalog = Effect.fnUntraced(function* (shared: LumeLink, preset?: string) {
     const read = yield* lumeCall("catalog.read", async () =>
-      readLumeCatalog(await shared.client()),
+      readLumeCatalog(await shared.client(), preset),
     );
     catalog = read;
     if (options.catalog) yield* SubscriptionRef.set(options.catalog, read);
@@ -309,17 +310,16 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
           const requested = lumeSelect(selection);
           const wanted = requested ?? (applied === undefined ? undefined : initial);
           if (sessionId !== undefined && wanted !== undefined && !sameLumeSelect(wanted, applied)) {
+            // The whole selection the Session recorded, else what it runs: model, level, role
+            // and preset.
             if (applied === undefined) {
-              const running = yield* lumeCall("session.running", async () =>
-                (await registration.session()).running(),
-              );
-              initial =
-                running === undefined
-                  ? undefined
-                  : {
-                      model: running.model,
-                      ...(running.thinking === undefined ? {} : { thinking: running.thinking }),
-                    };
+              const recorded = registration.attachment?.watch.view.selected;
+              const running =
+                recorded ??
+                (yield* lumeCall("session.running", async () =>
+                  (await registration.session()).running(),
+                ));
+              initial = running === undefined ? undefined : lumeRecordedSelect(running);
             }
             // The select names the Session on the Client its handle is open on.
             yield* lumeCall("sessions.select", async () => {
@@ -466,7 +466,13 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         events: Stream.fromQueue(events),
         ensureThread: (args) =>
           registration.register(args).pipe(
-            Effect.tap(() => refreshCatalog(shared).pipe(Effect.ignore, Effect.forkIn(scope))),
+            // Roles list as they resolve under the preset the Session last recorded.
+            Effect.tap(() =>
+              refreshCatalog(shared, registration.attachment?.watch.view.selected?.preset).pipe(
+                Effect.ignore,
+                Effect.forkIn(scope),
+              ),
+            ),
             commands.withPermits(1),
             Effect.mapError(
               (cause) =>

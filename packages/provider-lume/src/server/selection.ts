@@ -15,11 +15,15 @@ const THINKING_OPTION = "thinking";
 const PRESET_PREFIX = "preset:";
 const ROLE_PREFIX = "role:";
 
-/** What a picker lists from the host: its models, then its presets and parentless roles. */
+/**
+ * What a picker lists from the host: its models, then its presets and parentless roles, the roles
+ * as they resolve under `preset` when the catalogue was read under one.
+ */
 export interface LumeCatalog {
   readonly models: ReadonlyArray<CatalogueModel>;
   readonly presets: ReadonlyArray<PresetChoice>;
   readonly roles: ReadonlyArray<RoleChoice>;
+  readonly preset?: string;
 }
 
 /** The parts of `sessions.select` a picker entry chooses; the Session is added when applied. */
@@ -28,10 +32,14 @@ export type LumeSelect = Omit<SessionSelect, "session">;
 const MODELS_PAGES = 20;
 
 /**
- * Reads the host's model catalogue (the `models` host-data topic) and its role catalogue. A host
- * without either lists none of it, so the picker keeps Default and the custom models.
+ * Reads the host's model catalogue (the `models` host-data topic) and its role catalogue under
+ * `preset`. A host without either lists none of it, so the picker keeps Default and the custom
+ * models.
  */
-export async function readLumeCatalog(client: ConnectedClient): Promise<LumeCatalog> {
+export async function readLumeCatalog(
+  client: ConnectedClient,
+  preset?: string,
+): Promise<LumeCatalog> {
   const models: Array<CatalogueModel> = [];
   let page: string | undefined;
   try {
@@ -50,8 +58,15 @@ export async function readLumeCatalog(client: ConnectedClient): Promise<LumeCata
   } catch {
     // A host that publishes no models leaves the picker to Default and the custom models.
   }
-  const roles = await client.roles.catalogue({}).catch(() => ({ roles: [], presets: [] }));
-  return { models, presets: roles.presets, roles: roles.roles };
+  const roles = await client.roles
+    .catalogue(preset === undefined ? {} : { preset })
+    .catch(() => ({ roles: [], presets: [] }));
+  return {
+    models,
+    presets: roles.presets,
+    roles: roles.roles,
+    ...(preset === undefined ? {} : { preset }),
+  };
 }
 
 const thinkingCapabilities = (levels: ReadonlyArray<string>): ModelCapabilities =>
@@ -112,9 +127,11 @@ export function lumeProviderModels(catalog: LumeCatalog | undefined): Array<Serv
       isCustom: false,
       capabilities: thinkingCapabilities(levelsOf(catalog, preset.model)),
     });
+  // A role's slug keeps the preset it was listed under, so choosing it applies that preset too.
+  const listedUnder = catalog.preset === undefined ? "" : `${catalog.preset}/`;
   for (const role of catalog.roles)
     entries.push({
-      slug: `${ROLE_PREFIX}${role.id}`,
+      slug: `${ROLE_PREFIX}${listedUnder}${role.id}`,
       name: role.name,
       subProvider: "role",
       isCustom: false,
@@ -139,7 +156,8 @@ export function lumeCustomModelCapabilities(catalog: LumeCatalog | undefined): M
 
 /**
  * What `selection` asks lume to run, or undefined for Default, which keeps the Session's own
- * selection. A slug that names no preset or role is a model reference (`provider/model`).
+ * selection. A role slug may name the preset it was listed under (`role:<preset>/<role>`); a slug
+ * that names no preset or role is a model reference (`provider/model`).
  */
 export function lumeSelect(selection: ModelSelection): LumeSelect | undefined {
   const thinking = getModelSelectionStringOptionValue(selection, THINKING_OPTION);
@@ -147,9 +165,25 @@ export function lumeSelect(selection: ModelSelection): LumeSelect | undefined {
   const slug = selection.model;
   if (slug === LUME_DEFAULT_MODEL) return undefined;
   if (slug.startsWith(PRESET_PREFIX)) return { preset: slug.slice(PRESET_PREFIX.length), ...level };
-  if (slug.startsWith(ROLE_PREFIX)) return { role: slug.slice(ROLE_PREFIX.length), ...level };
+  if (slug.startsWith(ROLE_PREFIX)) {
+    const choice = slug.slice(ROLE_PREFIX.length);
+    const at = choice.indexOf("/");
+    return at === -1
+      ? { role: choice, ...level }
+      : { preset: choice.slice(0, at), role: choice.slice(at + 1), ...level };
+  }
   return { model: slug, ...level };
 }
+
+/** A recorded or running selection as the choice that restores it. */
+export const lumeRecordedSelect = (
+  selection: Pick<LumeSelect, "thinking" | "preset" | "role"> & { readonly model: string },
+): LumeSelect => ({
+  model: selection.model,
+  ...(selection.thinking === undefined ? {} : { thinking: selection.thinking }),
+  ...(selection.preset === undefined ? {} : { preset: selection.preset }),
+  ...(selection.role === undefined ? {} : { role: selection.role }),
+});
 
 export const sameLumeSelect = (left: LumeSelect | undefined, right: LumeSelect | undefined) =>
   left?.model === right?.model &&
@@ -164,8 +198,8 @@ export function lumeSelectedModel(
 ): CatalogueModel | undefined {
   const spec =
     select.model ??
-    (select.preset === undefined
-      ? catalog?.roles.find((role) => role.id === select.role)?.model
-      : catalog?.presets.find((preset) => preset.id === select.preset)?.model);
+    (select.role === undefined
+      ? catalog?.presets.find((preset) => preset.id === select.preset)?.model
+      : catalog?.roles.find((role) => role.id === select.role)?.model);
   return catalogueModelOf(catalog, spec);
 }
