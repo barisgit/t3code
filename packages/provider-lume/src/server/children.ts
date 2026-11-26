@@ -35,6 +35,8 @@ interface LumeChild {
   readonly title: string;
   readonly startedAt: DateTime.Utc;
   readonly watch: SessionWatch<TranscriptView>;
+  /** Whether its watch was given back, once it settled or its feed failed. */
+  released: boolean;
   /** The child's transcript as last projected. */
   view: TranscriptView | undefined;
   prompt: string;
@@ -282,6 +284,7 @@ export function makeLumeChildren(context: LumeChildContext) {
       title,
       startedAt: time,
       watch,
+      released: false,
       view: undefined,
       prompt,
       promptShown: false,
@@ -294,11 +297,31 @@ export function makeLumeChildren(context: LumeChildContext) {
     yield* publish(child);
     yield* context.settled();
     watch.subscribe(context.onChange);
+    watch.feed.subscribe(context.onChange);
     yield* project(child);
   });
 
-  /** Brings a child up to its transcript: its prompt, then its status and result. */
+  /** Stops following a child: T3 shows it as it last stood. */
+  const release = (child: LumeChild) => {
+    child.released = true;
+    return Effect.promise(() => child.watch.close().catch(() => undefined));
+  };
+
+  /**
+   * Brings a child up to its transcript: its prompt, then its status and result. A settled child,
+   * or one whose feed failed, is released.
+   */
   const project = Effect.fnUntraced(function* (child: LumeChild) {
+    if (child.released) return;
+    const feed = child.watch.feed.view;
+    if (feed.state === "failed") {
+      child.status = "failed";
+      child.result = feed.error.message;
+      child.completedAt = yield* DateTime.now;
+      yield* publish(child);
+      yield* context.settled();
+      return yield* release(child);
+    }
     const view = child.watch.view;
     if (view === child.view) return;
     child.view = view;
@@ -324,6 +347,7 @@ export function makeLumeChildren(context: LumeChildContext) {
     }
     if (changed) yield* publish(child);
     if (moved) yield* context.settled();
+    if (child.status !== "running") yield* release(child);
   });
 
   /** Projects every child whose transcript changed. */
@@ -339,7 +363,7 @@ export function makeLumeChildren(context: LumeChildContext) {
         child.completedAt = yield* DateTime.now;
         yield* publish(child);
       }
-      yield* Effect.promise(() => child.watch.close().catch(() => undefined));
+      if (!child.released) yield* release(child);
     }
     children.clear();
   });

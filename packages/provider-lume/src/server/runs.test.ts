@@ -175,6 +175,8 @@ describe("lume runs", () => {
         const done = yield* opened.takeEvent(itemOf("subagent", "completed"));
         assert.equal(done.turnItem.id, started.turnItem.id);
         assert.equal(done.turnItem.result, "42 files");
+        // A settled child is no longer followed.
+        yield* Effect.promise(() => child.unread());
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -205,6 +207,23 @@ describe("lume runs", () => {
         [first.appThread.title, second.appThread.title],
         ["surveyor", "Review the notes"],
       );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("ends a subagent whose transcript lume refuses to show, and stops following it", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened, 1);
+      const session = host.session();
+      const item = session.start(key);
+      session.write((log) => log.tool(item, "t1", "agent", { prompt: "Count the files" }));
+      // The host holds no Session for this child, so its watch is refused.
+      session.bear(item, "t1", "child-missing");
+      const failed = yield* opened.takeEvent(itemOf("subagent", "failed"));
+      assert.equal(failed.turnItem.prompt, "Count the files");
+      const thread = yield* opened.takeEvent(isThread);
+      assert.equal(thread.pendingBackgroundWork, false);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });

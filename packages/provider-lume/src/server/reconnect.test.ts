@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -105,8 +106,7 @@ describe("lume writes after a reconnect", () => {
       );
     }).pipe(
       Effect.scoped,
-      Effect.provide(layerTest),
-      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+      Effect.provide(Layer.merge(layerTest, Logger.layer([logger], { mergeWithExisting: false }))),
     );
   });
 });

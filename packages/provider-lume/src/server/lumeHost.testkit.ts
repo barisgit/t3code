@@ -68,6 +68,9 @@ export class TestLumeSession {
   readonly sends: Array<TestSend> = [];
   readonly aborted: Array<string> = [];
   readonly #feed = new Feed();
+  readonly #readersMoved = new Feed();
+  /** The `events()` readers following the log now. */
+  readers = 0;
   readonly #abort = Promise.withResolvers<string>();
   /** The key of the first input whose run a reader aborted. */
   readonly firstAbort = this.#abort.promise;
@@ -192,6 +195,28 @@ export class TestLumeSession {
     const { after, signal } = options;
     // Live events reach only readers present when they are sent.
     const joined = this.log.events.length;
+    this.readers += 1;
+    this.#readersMoved.notify();
+    try {
+      yield* this.#read(after, types, live, signal, joined);
+    } finally {
+      this.readers -= 1;
+      this.#readersMoved.notify();
+    }
+  }
+
+  /** Resolves once no reader follows the log. */
+  async unread(): Promise<void> {
+    while (this.readers > 0) await this.#readersMoved.next(undefined);
+  }
+
+  async *#read(
+    after: string | undefined,
+    types: ReturnType<typeof checkedEvents>["types"],
+    live: ReturnType<typeof checkedEvents>["live"],
+    signal: AbortSignal | undefined,
+    joined: number,
+  ): AsyncGenerator<SessionEvent> {
     let position = 0;
     let caughtUp = false;
     // The signal's abort wakes `#feed.next`, so each pass rereads it.
