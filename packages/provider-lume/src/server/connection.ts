@@ -1,228 +1,76 @@
-import { Client, type SessionAttachment } from "@repo/client";
+import * as NodeOS from "node:os";
+
 import {
-  peerSupports,
-  type ObservedSessionEvent,
-  type SessionEntry,
-  type SessionModelsResult,
-} from "@repo/protocol";
-import type { ThreadId } from "@t3tools/contracts";
-import type * as Context from "effect/Context";
-import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Scope from "effect/Scope";
-import * as SubscriptionRef from "effect/SubscriptionRef";
-import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+  type ConnectedClient,
+  connect,
+  createClient,
+  type ReconnectingClient,
+} from "@repo/session-client";
+import type { SessionCheckout } from "@repo/session-model";
+import type { Connection } from "@repo/wire";
 
-import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
-import type { LumeSettings } from "../settings.ts";
-import { makeLumeRouteOpener } from "./bridge.ts";
-import { lumeCall, lumeProtocolError } from "./errors.ts";
-import { captureInitialSelection } from "./initialSelection.ts";
-import {
-  lumeBridgeCommand,
-  lumeLaunchDocument,
-  lumeMcpInputs,
-  type LumeSessionRef,
-} from "./launch.ts";
-import type { LumeSelection } from "./selection.ts";
-
-const CLIENT_INFO = { name: "t3-code", version: "0.0.0" };
-// Detaching is a courtesy: the bridges end on stdin EOF whether or not lume answered it.
-const CLOSE_TIMEOUT = "5 seconds";
-
-/** The lume Session one T3 thread runs on, with its live attachment. */
-export interface LumeConnection {
-  readonly scope: Scope.Closeable;
-  readonly client: Client;
-  readonly attachment: SessionAttachment;
-  readonly session: LumeSessionRef;
-  readonly choices: boolean;
-  readonly initial: LumeSelection | undefined;
-  /** What lume reported when T3 attached, before any event T3 observed. */
-  readonly liveState: SessionAttachment["state"]["liveState"];
-  /** Delivers the events held since the attach, then every later one as it arrives. */
-  readonly release: () => void;
-  applied: LumeSelection;
-  catalog: SessionModelsResult | undefined;
-}
-
-export interface LumeConnectorContext {
-  readonly settings: LumeSettings;
-  readonly cwd: string;
-  readonly environment: NodeJS.ProcessEnv;
-  readonly spawner: Context.Context<ChildProcessSpawner.ChildProcessSpawner>;
-  readonly mcpSessions: McpProviderSessions.McpProviderSessions["Service"];
-  /** The latest catalog a live Session reported, which the provider snapshot publishes. */
-  readonly catalog: SubscriptionRef.SubscriptionRef<SessionModelsResult | undefined> | undefined;
-  readonly onEvent: (sessionId: string, event: ObservedSessionEvent) => void;
-  readonly onChildAttached: (sessionId: string, entries: ReadonlyArray<SessionEntry>) => void;
-  /** Called once a connection T3 did not close is gone. */
-  readonly onLost: (detail: string) => void;
-}
-
-const ensureReady = Effect.fn("LumeConnection.ensureReady")(function* (
-  client: Client,
-  id: string,
-): Effect.fn.Return<LumeSessionRef, ReturnType<typeof lumeProtocolError>> {
-  const launched = client.launched;
-  if (launched?.type === "refused") return yield* lumeProtocolError(launched.message);
-  const ensured = yield* lumeCall("app.ensureSession", () => client.ensureSession({ id }));
-  switch (ensured.status) {
-    case "ready":
-      return { sessionId: ensured.sessionId, familyRootSessionId: ensured.familyRootSessionId };
-    case "missing_model":
-      return yield* lumeProtocolError("lume has no model to run. Choose one in lume first.");
-    case "sign_in_required":
-      return yield* lumeProtocolError(
-        `lume needs a sign-in to ${ensured.target} to run ${ensured.model}. Sign in with lume first.`,
-      );
-    case "trust_required":
-      return yield* lumeProtocolError(
-        "lume does not trust this workspace. Trust it in lume, or turn on Trust workspaces in this lume instance's settings.",
-      );
-    case "session_not_found":
-      return yield* lumeProtocolError("lume no longer has this session.");
-    case "workspace_mismatch":
-      return yield* lumeProtocolError("This lume session belongs to another workspace.");
-    case "no_session":
-      return yield* lumeProtocolError("lume did not open a session for this workspace.");
-  }
-});
+import { lumeProtocolError } from "./errors.ts";
 
 /**
- * Opens lume clients for one T3 provider session. Each connection lives in its own child of the
- * caller's scope: closing it detaches and reaps that client's bridges, and never stops lume's
- * Sessions or host.
+ * Opens one connected lume Client: the seam the adapter's reconnecting link calls for every
+ * attempt. T3 starts the `lu` stdio entry; tests connect to a backend in memory.
  */
-export const makeLumeConnector = Effect.fn("makeLumeConnector")(function* (
-  context: LumeConnectorContext,
-) {
-  const parent = yield* Effect.scope;
+export type LumeConnector = (signal: AbortSignal) => Promise<ConnectedClient>;
 
-  const connectIn = Effect.fn("LumeConnection.connectIn")(function* (
-    scope: Scope.Closeable,
-    threadId: ThreadId,
-    resume: LumeSessionRef | undefined,
-  ) {
-    const open = yield* makeLumeRouteOpener(scope, (route) =>
-      lumeBridgeCommand({
-        settings: context.settings,
-        cwd: context.cwd,
-        environment: context.environment,
-        route,
+/** The connector over a freshly started stdio entry per attempt. */
+export const lumeStdioConnector =
+  (open: () => Promise<Connection>): LumeConnector =>
+  async (signal) =>
+    connect(await open(), { token: "stdio", signal });
+
+/**
+ * Where a new thread's Session works: the T3 project folder on the host's own machine.
+ *
+ * How T3 should learn the target is open in lume. lume names its own machine's target by the
+ * host name record it mints from the machine's short name, which this mirrors for the usual case;
+ * a renamed machine or a remote target needs the host to report it.
+ */
+export function lumeCheckout(folder: string): SessionCheckout {
+  const short = (NodeOS.hostname().split(".")[0] ?? "").toLowerCase().replace(/[^a-z0-9-]/g, "-");
+  return { target: /^[a-z0-9]/.test(short) ? short : `host${short}`, folder };
+}
+
+/** One reconnecting link to lume for the adapter, and the Client it currently runs on. */
+export interface LumeLink {
+  readonly link: ReconnectingClient<ConnectedClient>;
+  /** The connected Client, or a protocol error when the link is failing to connect. */
+  readonly client: () => Promise<ConnectedClient>;
+  readonly close: () => Promise<void>;
+}
+
+export function makeLumeLink(connector: LumeConnector, diagnostic: () => string): LumeLink {
+  const link = createClient<ConnectedClient>({ connect: (signal) => connector(signal) });
+  const failure = (message: string) => {
+    const detail = diagnostic();
+    return lumeProtocolError(
+      detail === ""
+        ? `lume is unreachable: ${message}`
+        : `lume is unreachable: ${message}\n${detail}`,
+    );
+  };
+  return {
+    link,
+    // A link that is waiting out a retry would hold a T3 command until lume comes back; T3
+    // shows the failure instead and the user retries.
+    client: () =>
+      new Promise<ConnectedClient>((resolve, reject) => {
+        const check = () => {
+          const state = link.link.view;
+          if (state.state !== "waiting" && state.state !== "failed") return false;
+          reject(failure(state.failure.message));
+          return true;
+        };
+        if (check()) return;
+        const unsubscribe = link.link.subscribe(() => {
+          if (check()) unsubscribe();
+        });
+        link.client().then(resolve, reject).finally(unsubscribe);
       }),
-    ).pipe(Effect.provideContext(context.spawner));
-    const launch = lumeLaunchDocument({
-      cwd: context.cwd,
-      environment: context.environment,
-      trustWorkspace: context.settings.trustWorkspace,
-      resume,
-    });
-    const client = yield* lumeCall("connect", async () =>
-      Client.connect(await open({ type: "home" }), {
-        client: CLIENT_INFO,
-        launch,
-        open,
-        deferCatalogHistory: true,
-      }),
-    );
-    // A bridge that never answers the detach must not keep the route scopes, closed next, open.
-    let closing = false;
-    yield* Scope.addFinalizer(
-      scope,
-      Effect.sync(() => {
-        closing = true;
-      }).pipe(
-        Effect.andThen(lumeCall("close", () => client.close())),
-        Effect.timeoutOption(CLOSE_TIMEOUT),
-        Effect.ignore,
-      ),
-    );
-    const lost = (reason: string | undefined) => {
-      if (!closing)
-        context.onLost(reason ? `lume connection lost: ${reason}` : "lume connection lost");
-    };
-    client.onConnectionLost(lost);
-
-    const ref = yield* ensureReady(client, resume?.sessionId ?? (yield* randomUuidV4));
-    const mcp = yield* context.mcpSessions.read(threadId);
-    // Events are held until the caller has seeded from the snapshot they follow.
-    let held: Array<ObservedSessionEvent> | undefined = [];
-    const { attachment, liveState } = yield* lumeCall("session.attach", async () => {
-      const attached = await client.attach(ref.sessionId, {
-        familyRootSessionId: ref.familyRootSessionId,
-        renderers: [],
-        streamAppends: true,
-        ...(mcp === undefined ? {} : { extensionInputs: lumeMcpInputs(mcp) }),
-      });
-      // The Session's own route can end while the home route lives on.
-      attached.onChange((state) => {
-        if (state.status === "detached") lost("its Session's bridge closed");
-      });
-      attached.observeEvents((envelope) => {
-        if (held) held.push(envelope.event);
-        else context.onEvent(ref.sessionId, envelope.event);
-      });
-      return { attachment: attached, liveState: attached.state.liveState };
-    });
-    const choices = peerSupports(client.hello, "sessionChoices");
-    const catalog = choices
-      ? yield* lumeCall("session.models", () => attachment.models())
-      : undefined;
-    if (catalog !== undefined && context.catalog)
-      yield* SubscriptionRef.set(context.catalog, catalog);
-    const initial = catalog === undefined ? undefined : captureInitialSelection(catalog);
-    return {
-      scope,
-      client,
-      attachment,
-      session: ref,
-      choices,
-      initial,
-      liveState,
-      release: () => {
-        for (const event of held ?? []) context.onEvent(ref.sessionId, event);
-        held = undefined;
-      },
-      applied: initial ?? {},
-      catalog,
-    } satisfies LumeConnection;
-  });
-
-  /** Attaches to the Session `resume` names, or a new one, holding its events until `release`. */
-  const connect = Effect.fn("LumeConnection.connect")(function* (
-    threadId: ThreadId,
-    resume: LumeSessionRef | undefined,
-  ) {
-    const scope = yield* Scope.fork(parent);
-    return yield* connectIn(scope, threadId, resume).pipe(
-      Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
-    );
-  });
-
-  /** Children run on the family's route; each gets an attachment of its own. */
-  const observeChild = (conn: LumeConnection, childId: string) =>
-    lumeCall("session.attach", async () => {
-      const attachment = await conn.client.attach(childId, {
-        familyRootSessionId: conn.session.familyRootSessionId,
-        renderers: [],
-        streamAppends: true,
-      });
-      attachment.observeEvents((envelope) => context.onEvent(childId, envelope.event));
-      context.onChildAttached(
-        childId,
-        [...attachment.state.transcript].map((entry) => entry.entry),
-      );
-    }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Could not observe a lume executor child", error.detail),
-      ),
-      Effect.forkIn(parent),
-      Effect.asVoid,
-    );
-
-  return { connect, observeChild };
-});
-
-export type LumeConnector = Effect.Success<ReturnType<typeof makeLumeConnector>>;
+    close: () => link.close(),
+  };
+}

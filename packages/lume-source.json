@@ -1,10 +1,13 @@
 {
   "version": 1,
-  "commit": "5ae684b38683527f0dddfe9f2a8b8e276550780c",
+  "commit": "46ef0ece1d951cc9d696d556498921c6b87b5000",
   "packages": [
-    "@repo/client",
-    "@repo/protocol",
-    "@repo/trace",
-    "@repo/uir"
+    "@repo/data",
+    "@repo/fold",
+    "@repo/host-model",
+    "@repo/session-client",
+    "@repo/session-model",
+    "@repo/transcript",
+    "@repo/wire"
   ]
 }

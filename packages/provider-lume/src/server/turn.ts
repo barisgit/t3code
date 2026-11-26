@@ -1,4 +1,5 @@
-import type { ObservedSessionEvent } from "@repo/protocol";
+import type { AgentSession } from "@repo/session-model";
+import type { LiveThinking, ReasoningPart, TextPart, ToolPart, TurnView } from "@repo/transcript";
 import type {
   OrchestrationV2ExecutionNode,
   OrchestrationV2ProviderTurn,
@@ -11,58 +12,31 @@ import type * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { lumeStepContextTokens, type LumeTurnOutcome } from "./projection.ts";
+import { lumeShellCommand, lumeToolOutput, lumeToolStatus } from "./projection.ts";
 
-export interface StreamedPart {
-  readonly key: string;
-  readonly kind: "text" | "reasoning";
-  readonly responseId: string;
-  text: string;
-  done: boolean;
-}
-
-export interface ToolCall {
-  readonly key: string;
-  readonly toolCallId: string;
-  readonly toolName: string;
-  input: unknown;
-  output: string | undefined;
-  status: OrchestrationV2TurnItemStatus;
-  completedAt: DateTime.Utc | null;
-}
-
-/** One T3 turn and the lume turns whose output it shows. */
+/** One T3 turn and the lume turn it shows: the input T3 sent under `sendKey`. */
 export interface LumeTurn {
   readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
-  /** Stable across replays: T3's message id for a sent turn, lume's turn id for an adopted one. */
+  /** T3's message id, which item identities derive from. */
   readonly key: string;
-  readonly inputId: string | undefined;
-  readonly bound: Deferred.Deferred<string>;
+  /** The key T3 sent the input under, which the transcript's turn carries. */
+  readonly sendKey: string;
   readonly done: Deferred.Deferred<void>;
-  readonly joined: Set<string>;
   readonly ordinals: Map<string, number>;
   readonly started: Map<string, DateTime.Utc>;
-  readonly parts: Map<string, StreamedPart>;
-  readonly dirty: Set<string>;
-  readonly tools: Map<string, ToolCall>;
+  /** What each item was last published from, by item key: an unchanged source is not repeated. */
+  readonly shown: Map<string, unknown>;
+  /** Items still running, with how to publish them settled. */
+  readonly open: Map<string, (status: OrchestrationV2TurnItemStatus) => Effect.Effect<void>>;
+  submission: ReturnType<AgentSession["send"]> | undefined;
+  /** The transcript's turn as last projected. */
+  view: TurnView | undefined;
   providerTurn: OrchestrationV2ProviderTurn;
-  nativeId: string | undefined;
   nextOrdinal: number;
-  flushScheduled: boolean;
   interruptRequested: boolean;
-  compaction: { readonly key: string; summary: string | undefined } | undefined;
-  contextTokens: number | undefined;
-  hasSubagents: boolean;
 }
-
-export const owns = (turn: LumeTurn, turnId: string) =>
-  turn.nativeId === turnId || turn.joined.has(turnId);
-
-export const terminalStatus = (
-  outcome: LumeTurnOutcome["status"],
-): OrchestrationV2TurnItemStatus =>
-  outcome === "completed" ? "completed" : outcome === "failed" ? "failed" : "interrupted";
 
 export interface LumeItemContext {
   readonly driver: ProviderDriverKind;
@@ -71,13 +45,12 @@ export interface LumeItemContext {
   readonly emit: (event: ProviderAdapter.ProviderAdapterV2Event) => Effect.Effect<void>;
   /** The lume Session that item identities are scoped to. */
   readonly sessionId: () => string;
-  /** Publishes the turn's dirty parts soon; step and turn ends publish them at once. */
-  readonly scheduleFlush: (turn: LumeTurn) => Effect.Effect<void>;
 }
 
 /**
- * Turn items for what one turn streams: assistant text, reasoning and compaction, each placed by
- * where it began. Every helper runs for streamed frames, so they stay untraced.
+ * Turn items for what one transcript turn shows: assistant text, reasoning (live while it streams,
+ * then recorded under the same id) and tool calls, each placed where it first appeared. They run
+ * for every view change, so they stay untraced.
  */
 export function makeLumeTurnItems(context: LumeItemContext) {
   const { driver, idAllocator, emit } = context;
@@ -133,210 +106,194 @@ export function makeLumeTurnItems(context: LumeItemContext) {
       },
     });
 
-  const publishPart = Effect.fnUntraced(function* (
+  /** Publishes one item; a running one is kept to settle with its turn. */
+  const publish = Effect.fnUntraced(function* (
     turn: LumeTurn,
-    part: StreamedPart,
-    terminal?: OrchestrationV2TurnItemStatus,
+    key: string,
+    status: OrchestrationV2TurnItemStatus,
+    write: (
+      base: ReturnType<typeof baseItem>,
+      status: OrchestrationV2TurnItemStatus,
+      completedAt: DateTime.Utc | null,
+    ) => Effect.Effect<void>,
   ) {
-    const time = yield* DateTime.now;
-    const base = baseItem(turn, part.key, time);
-    const status = terminal ?? (part.done ? "completed" : "running");
-    const streaming = status === "running";
-    const completedAt = streaming ? null : time;
-    yield* publishNode(
-      turn,
-      base,
-      part.kind === "text" ? "assistant_message" : "reasoning",
-      status,
-      completedAt,
-    );
-    if (part.kind === "reasoning") {
-      yield* emit({
-        type: "turn_item.updated",
-        driver,
-        turnItem: {
-          ...base,
-          status,
-          title: null,
-          completedAt,
-          type: "reasoning",
-          text: part.text,
-          streaming,
-        },
-      });
-      return;
-    }
+    const send = Effect.fnUntraced(function* (next: OrchestrationV2TurnItemStatus) {
+      const time = yield* DateTime.now;
+      const base = baseItem(turn, key, time);
+      const completedAt = next === "running" ? null : time;
+      yield* write(base, next, completedAt);
+    });
+    if (status === "running") turn.open.set(key, send);
+    else turn.open.delete(key);
+    yield* send(status);
+  });
+
+  const text = (turn: LumeTurn, part: TextPart) => {
+    const key = `text:${part.id}`;
     const messageId = idAllocator.derive.messageFromProviderItem({
       driver,
-      nativeItemId: itemIdentity(turn, part.key),
+      nativeItemId: itemIdentity(turn, key),
     });
-    yield* emit({
-      type: "message.updated",
-      driver,
-      message: {
-        id: messageId,
-        threadId: turn.input.threadId,
-        runId: turn.input.runId,
-        nodeId: base.nodeId,
-        role: "assistant",
-        text: part.text,
-        attachments: [],
-        streaming,
-        createdBy: "agent",
-        creationSource: "provider",
-        createdAt: base.startedAt,
-        updatedAt: time,
-      },
-    });
-    yield* emit({
-      type: "turn_item.updated",
-      driver,
-      turnItem: {
-        ...base,
-        status,
-        title: null,
-        completedAt,
-        type: "assistant_message",
-        messageId,
-        text: part.text,
-        streaming,
-      },
-    });
-  });
-
-  const flushParts = Effect.fnUntraced(function* (turn: LumeTurn) {
-    for (const key of turn.dirty) {
-      const part = turn.parts.get(key);
-      if (part) yield* publishPart(turn, part);
-    }
-    turn.dirty.clear();
-  });
-
-  const updatePart = Effect.fnUntraced(function* (
-    turn: LumeTurn,
-    kind: StreamedPart["kind"],
-    source: { readonly responseId: string; readonly contentIndex: number },
-    apply: (text: string) => string,
-  ) {
-    const key = `${source.responseId}:${kind}:${source.contentIndex}`;
-    // The item's place is where it began streaming, whenever it is first published.
-    if (!turn.parts.has(key)) baseItem(turn, key, yield* DateTime.now);
-    const part = turn.parts.get(key) ?? {
+    return publish(
+      turn,
       key,
-      kind,
-      responseId: source.responseId,
-      text: "",
-      done: false,
-    };
-    part.text = apply(part.text);
-    turn.parts.set(key, part);
-    turn.dirty.add(key);
-    if (turn.flushScheduled) return;
-    turn.flushScheduled = true;
-    yield* context.scheduleFlush(turn);
+      part.streaming ? "running" : "completed",
+      (base, status, completedAt) =>
+        Effect.gen(function* () {
+          const streaming = status === "running";
+          yield* publishNode(turn, base, "assistant_message", status, completedAt);
+          yield* emit({
+            type: "message.updated",
+            driver,
+            message: {
+              id: messageId,
+              threadId: turn.input.threadId,
+              runId: turn.input.runId,
+              nodeId: base.nodeId,
+              role: "assistant",
+              text: part.text,
+              attachments: [],
+              streaming,
+              createdBy: "agent",
+              creationSource: "provider",
+              createdAt: base.startedAt,
+              updatedAt: base.updatedAt,
+            },
+          });
+          yield* emit({
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              ...base,
+              status,
+              title: null,
+              completedAt,
+              type: "assistant_message",
+              messageId,
+              text: part.text,
+              streaming,
+            },
+          });
+        }),
+    );
+  };
+
+  const reasoning = (turn: LumeTurn, part: ReasoningPart, live: boolean) =>
+    publish(
+      turn,
+      `reasoning:${part.id}`,
+      live ? "running" : "completed",
+      (base, status, completedAt) =>
+        Effect.gen(function* () {
+          yield* publishNode(turn, base, "reasoning", status, completedAt);
+          yield* emit({
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              ...base,
+              status,
+              title: null,
+              completedAt,
+              type: "reasoning",
+              text: part.text,
+              streaming: status === "running",
+            },
+          });
+        }),
+    );
+
+  const tool = (turn: LumeTurn, part: ToolPart) =>
+    publish(turn, `tool:${part.id}`, lumeToolStatus(part.status), (base, status, completedAt) =>
+      Effect.gen(function* () {
+        yield* publishNode(turn, base, "tool_call", status, completedAt);
+        const name = part.tool ?? "tool";
+        const output = lumeToolOutput(part);
+        const shared = { ...base, status, title: name, completedAt };
+        // lume declares tool facts (`ToolFactsOf`) T3 could read (`ToolFactsOf`) instead of its name.
+        if (name === "bash") {
+          yield* emit({
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              ...shared,
+              type: "command_execution",
+              input: lumeShellCommand(part.input),
+              ...(output === undefined ? {} : { output }),
+            },
+          });
+          return;
+        }
+        yield* emit({
+          type: "turn_item.updated",
+          driver,
+          turnItem: {
+            ...shared,
+            type: "dynamic_tool",
+            ...mcpToolPresentation({ toolName: name }),
+            toolName: name,
+            input: part.input ?? {},
+            ...(output === undefined ? {} : { output }),
+          },
+        });
+      }),
+    );
+
+  /** Publishes what changed in `view` since the turn was last projected. */
+  const project = Effect.fnUntraced(function* (turn: LumeTurn, view: TurnView) {
+    const before = turn.view;
+    turn.view = view;
+    const changed =
+      before === undefined
+        ? Array.from({ length: view.parts.length }, (_, index) => index)
+        : [...view.parts.changes(before.parts)];
+    for (const index of changed) {
+      const part = view.parts.at(index);
+      if (part === undefined || turn.shown.get(`${part.kind}:${part.id}`) === part) continue;
+      turn.shown.set(`${part.kind}:${part.id}`, part);
+      switch (part.kind) {
+        case "text":
+          if (part.text !== "") yield* text(turn, part);
+          break;
+        case "reasoning":
+          if (part.text !== "") yield* reasoning(turn, part, false);
+          break;
+        case "tool":
+          yield* tool(turn, part);
+          break;
+        // Waits (questions and approvals), deliveries (agent reports), switches and compaction
+        // are not ported.
+      }
+    }
+    yield* projectThinking(turn, view.thinking ?? []);
   });
 
-  const publishCompaction = Effect.fnUntraced(function* (
+  // Live thinking streams beside the parts; once recorded, its part keeps the same id and wins.
+  const projectThinking = Effect.fnUntraced(function* (
     turn: LumeTurn,
-    status: OrchestrationV2TurnItemStatus,
+    thinking: ReadonlyArray<LiveThinking>,
   ) {
-    const compaction = turn.compaction;
-    if (!compaction) return;
-    if (status !== "running") turn.compaction = undefined;
-    const time = yield* DateTime.now;
-    const base = baseItem(turn, compaction.key, time);
-    const completedAt = status === "running" ? null : time;
-    yield* publishNode(turn, base, "system", status, completedAt);
-    yield* emit({
-      type: "turn_item.updated",
-      driver,
-      turnItem: {
-        ...base,
-        status,
-        title: null,
-        completedAt,
-        type: "compaction",
-        driver,
-        ...(compaction.summary === undefined ? {} : { summary: compaction.summary }),
-      },
-    });
+    for (const live of thinking) {
+      const key = `reasoning:${live.part.id}`;
+      if (turn.shown.has(key) && !(turn.shown.get(key) as { live?: true }).live) continue;
+      const shown = turn.shown.get(key) as { readonly text?: string } | undefined;
+      const text = live.part.text;
+      if (text === "" || shown?.text === text) continue;
+      turn.shown.set(key, { live: true, text });
+      yield* reasoning(turn, live.part, true);
+    }
   });
 
-  /** Settles everything the turn streamed when it ends with `status`. */
+  /** Settles every item the turn leaves running when it ends with `status`. */
   const settle = Effect.fnUntraced(function* (
     turn: LumeTurn,
     status: OrchestrationV2TurnItemStatus,
   ) {
-    turn.flushScheduled = false;
-    for (const part of turn.parts.values()) {
-      if (part.done && !turn.dirty.has(part.key)) continue;
-      const wasDone = part.done;
-      part.done = true;
-      yield* publishPart(turn, part, wasDone ? "completed" : status);
-    }
-    turn.dirty.clear();
-    if (turn.compaction) yield* publishCompaction(turn, status);
+    const open = [...turn.open.values()];
+    turn.open.clear();
+    for (const send of open) yield* send(status);
   });
 
-  /** Applies a streamed-content event; false when the event is not one. */
-  const apply = Effect.fnUntraced(function* (turn: LumeTurn, event: ObservedSessionEvent) {
-    switch (event.type) {
-      case "assistant_text_update":
-      case "assistant_reasoning_update":
-        yield* updatePart(
-          turn,
-          event.type === "assistant_text_update" ? "text" : "reasoning",
-          event,
-          () => event.textSnapshot,
-        );
-        return true;
-      case "assistant_text_append":
-      case "assistant_reasoning_append":
-        yield* updatePart(
-          turn,
-          event.type === "assistant_text_append" ? "text" : "reasoning",
-          event,
-          (text) => text.slice(0, event.offset) + event.text,
-        );
-        return true;
-      case "step_end": {
-        for (const part of turn.parts.values())
-          if (part.responseId === event.responseId && !part.done) {
-            part.done = true;
-            turn.dirty.add(part.key);
-          }
-        yield* flushParts(turn);
-        const contextTokens = lumeStepContextTokens(event.usage);
-        if (contextTokens !== undefined) turn.contextTokens = contextTokens;
-        return true;
-      }
-      case "compaction_start":
-        turn.compaction = {
-          key: `compaction:${event.entryId ?? turn.nextOrdinal}`,
-          summary: undefined,
-        };
-        yield* publishCompaction(turn, "running");
-        return true;
-      case "compaction_summary_update":
-        if (!turn.compaction) return true;
-        turn.compaction.summary = event.summary.text;
-        yield* publishCompaction(turn, "running");
-        return true;
-      case "compaction_end":
-        yield* publishCompaction(
-          turn,
-          event.outcome === "completed"
-            ? "completed"
-            : event.outcome === "aborted"
-              ? "interrupted"
-              : "failed",
-        );
-        return true;
-    }
-    return false;
-  });
-
-  return { nativeRef, baseItem, publishNode, flushParts, settle, apply };
+  return { nativeRef, project, settle };
 }
 
 export type LumeTurnItems = ReturnType<typeof makeLumeTurnItems>;

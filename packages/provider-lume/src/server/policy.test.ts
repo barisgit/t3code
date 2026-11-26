@@ -15,7 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Result from "effect/Result";
-import { LumeProviderCapabilitiesV2 } from "../testing.ts";
+import { LumeProviderCapabilitiesV2 } from "./adapter.ts";
 import { enforceLumePolicy, lumePolicyIsSupported } from "./policy.ts";
 
 const instanceId = ProviderInstanceId.make("lume");

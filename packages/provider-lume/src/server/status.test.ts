@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { LumeSettings } from "../settings.ts";
-import { checkLumeProviderStatus } from "../testing.ts";
+import { checkLumeProviderStatus } from "./status.ts";
 
 const decode = Schema.decodeUnknownSync(LumeSettings);
 

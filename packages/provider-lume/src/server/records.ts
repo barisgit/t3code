@@ -1,7 +1,6 @@
 import type {
   OrchestrationV2ProviderSession,
   OrchestrationV2ProviderThread,
-  ProviderTurnId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -11,23 +10,19 @@ import type { LumeItemContext } from "./turn.ts";
 
 export interface LumeRecordsContext extends Pick<LumeItemContext, "driver" | "emit"> {
   readonly session: OrchestrationV2ProviderSession;
-  readonly pendingTasks: () => NonNullable<OrchestrationV2ProviderThread["pendingBackgroundTasks"]>;
-  /** Background calls or executor children lume still runs. */
-  readonly backgroundRunning: () => boolean;
-  readonly wakeCount: () => number;
 }
 
 /**
- * The provider session and thread T3 shows for one lume Session, and the background work that
- * keeps them: a held wake, a background call or a running executor child. Every helper runs for
- * streamed frames, so they stay untraced.
+ * The provider session and thread T3 shows for one lume Session. Every helper runs for view
+ * changes, so they stay untraced.
+ *
+ * Background work (released tool Calls, agents and their reports) is not ported, so nothing keeps
+ * an ended turn pending.
  */
 export function makeLumeRecords(context: LumeRecordsContext) {
   const { driver, emit } = context;
   let session = context.session;
   let thread: OrchestrationV2ProviderThread | undefined;
-  const backgroundTurns = new Set<ProviderTurnId>();
-  const hasPendingWork = () => context.wakeCount() > 0 || context.backgroundRunning();
 
   const publishSession = () =>
     emit({ type: "provider_session.updated", driver, providerSession: session });
@@ -53,24 +48,8 @@ export function makeLumeRecords(context: LumeRecordsContext) {
       type: "provider_thread.updated",
       driver,
       providerThread: thread,
-      pendingBackgroundWork: hasPendingWork(),
+      pendingBackgroundWork: false,
     });
-  });
-
-  /** Publishes the live background tasks, and releases the turns they held once none runs. */
-  const syncBackground = Effect.fnUntraced(function* () {
-    yield* updateThread({ pendingBackgroundTasks: context.pendingTasks() });
-    if (context.backgroundRunning()) return;
-    for (const providerTurnId of backgroundTurns)
-      yield* emit({ type: "background_work.updated", driver, providerTurnId, pending: false });
-    backgroundTurns.clear();
-  });
-
-  /** Keeps an ended turn pending while background work it started still runs. */
-  const holdTurn = Effect.fnUntraced(function* (providerTurnId: ProviderTurnId) {
-    if (!context.backgroundRunning()) return;
-    backgroundTurns.add(providerTurnId);
-    yield* emit({ type: "background_work.updated", driver, providerTurnId, pending: true });
   });
 
   return {
@@ -86,12 +65,9 @@ export function makeLumeRecords(context: LumeRecordsContext) {
     setThread: (next: OrchestrationV2ProviderThread) => {
       thread = next;
     },
-    hasPendingWork,
     publishSession,
     updateSession,
     updateThread,
-    syncBackground,
-    holdTurn,
   };
 }
 

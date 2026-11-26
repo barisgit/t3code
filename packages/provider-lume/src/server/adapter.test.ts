@@ -1,8 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { ObservedItem, ObservedSessionEvent } from "@repo/protocol";
+import { recordedAt } from "@repo/transcript/testing";
 import {
-  EnvironmentId,
   MessageId,
   NodeId,
   ProviderInstanceId,
@@ -15,25 +14,21 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
-import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { LumeSettings } from "../settings.ts";
 import { makeLumeAdapterV2 } from "./adapter.ts";
-import { makeFakeLume, type FakeLumeOptions } from "./fakeLume.testkit.ts";
+import { lumeCheckout } from "./connection.ts";
+import { lumeInputText } from "./projection.ts";
+import { TestLumeHost } from "./lumeHost.testkit.ts";
 
 const layerTest = Layer.mergeAll(
   NodeServices.layer,
@@ -44,46 +39,46 @@ const layerTest = Layer.mergeAll(
 
 const INSTANCE_ID = ProviderInstanceId.make("lume");
 const THREAD_ID = ThreadId.make("thread-lume-test");
-const SESSION_ID = ProviderSessionId.make("provider-session-lume-test");
-const settings = Schema.decodeSync(LumeSettings)({
-  enabled: true,
-  commandPath: "lume",
-  trustWorkspace: true,
-});
+const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
 const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
 });
 const modelSelection = { instanceId: INSTANCE_ID, model: "default" };
-const usage = { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 };
-const timing = { startedAt: 0, completedAt: 1, durationMs: 1 };
 
 type Event = ProviderAdapter.ProviderAdapterV2Event;
-type ContinuationRequest = ProviderContinuationRequests.ProviderContinuationRequest;
+type TurnItemEvent = Extract<Event, { type: "turn_item.updated" }>;
 
-const open = Effect.fnUntraced(function* (fakeOptions: FakeLumeOptions = {}) {
-  const fake = yield* makeFakeLume(fakeOptions);
-  const continuations = yield* Queue.unbounded<ContinuationRequest>();
+const isTerminal = (event: Event): event is Extract<Event, { type: "turn.terminal" }> =>
+  event.type === "turn.terminal";
+const isBound = (event: Event): event is Extract<Event, { type: "provider_turn.updated" }> =>
+  event.type === "provider_turn.updated" && event.providerTurn.nativeTurnRef !== null;
+const itemOf =
+  <T extends TurnItemEvent["turnItem"]["type"]>(type: T, status?: string) =>
+  (
+    event: Event,
+  ): event is TurnItemEvent & { turnItem: Extract<TurnItemEvent["turnItem"], { type: T }> } =>
+    event.type === "turn_item.updated" &&
+    event.turnItem.type === type &&
+    (status === undefined || event.turnItem.status === status);
+
+const open = Effect.fnUntraced(function* (
+  host: TestLumeHost,
+  existingProviderThread?: OrchestrationV2ProviderThread,
+) {
   const adapter = yield* makeLumeAdapterV2({
     instanceId: INSTANCE_ID,
     settings,
     environment: {},
-    continuationRequests: { offer: (request) => Queue.offer(continuations, request) },
-  }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fake.spawner));
-  const scope = yield* Scope.make();
-  yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
-  const runtime = yield* adapter
-    .openSession({
-      threadId: THREAD_ID,
-      providerSessionId: SESSION_ID,
-      modelSelection,
-      runtimePolicy,
-    })
-    .pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fake.spawner),
-      Scope.provide(scope),
-    );
+    connector: host.connector,
+  });
+  const runtime = yield* adapter.openSession({
+    threadId: THREAD_ID,
+    providerSessionId: ProviderSessionId.make(`provider-session-${host.opens.length + 1}`),
+    modelSelection,
+    runtimePolicy,
+  });
   const emitted = yield* Queue.unbounded<Event>();
   yield* runtime.events.pipe(
     Stream.runForEach((event) => Queue.offer(emitted, event)),
@@ -110,9 +105,12 @@ const open = Effect.fnUntraced(function* (fakeOptions: FakeLumeOptions = {}) {
     threadId: THREAD_ID,
     modelSelection,
     runtimePolicy,
+    ...(existingProviderThread === undefined ? {} : { existingProviderThread }),
   });
-  return { fake, runtime, scope, takeEvent, takeUntil, continuations, providerThread };
+  return { runtime, takeEvent, takeUntil, providerThread };
 });
+
+type Opened = Effect.Success<ReturnType<typeof open>>;
 
 const appThread = Effect.fnUntraced(function* () {
   const now = yield* DateTime.now;
@@ -141,14 +139,10 @@ const appThread = Effect.fnUntraced(function* () {
   } satisfies OrchestrationV2AppThread;
 });
 
-const startTurn = Effect.fnUntraced(function* (
-  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
-  providerThread: OrchestrationV2ProviderThread,
-  ordinal: number,
-  continuation?: ContinuationRequest,
-) {
+/** Starts a T3 turn and waits until lume admitted its input; returns the key it was sent under. */
+const sendTurn = Effect.fnUntraced(function* (host: TestLumeHost, opened: Opened, ordinal = 1) {
   const runId = RunId.make(`run:lume:${ordinal}`);
-  yield* runtime.startTurn({
+  yield* opened.runtime.startTurn({
     appThread: yield* appThread(),
     threadId: THREAD_ID,
     runId,
@@ -156,514 +150,148 @@ const startTurn = Effect.fnUntraced(function* (
     providerTurnOrdinal: ordinal,
     attemptId: RunAttemptId.make(`run-attempt:${runId}:1`),
     rootNodeId: NodeId.make(`node:${runId}:root`),
-    providerThread,
+    providerThread: opened.providerThread,
     message: {
-      messageId: continuation?.messageId ?? MessageId.make(`message:lume:${ordinal}`),
-      text: continuation === undefined ? "Hello lume" : "",
+      messageId: MessageId.make(`message:lume:${ordinal}`),
+      text: "Hello lume",
       attachments: [],
-      createdBy: continuation === undefined ? "user" : "agent",
-      creationSource: continuation === undefined ? "web" : "provider",
+      createdBy: "user",
+      creationSource: "web",
     },
     modelSelection,
     runtimePolicy,
   });
-});
-
-const lifecycle = (
-  turnId: string,
-  state: "queued" | "running" | "waiting" | "done",
-  pendingEntryIds?: ReadonlyArray<string>,
-): ObservedSessionEvent => ({
-  type: "turn_lifecycle",
-  lifecycle: {
-    turnId,
-    state,
-    running: state === "running" ? 1 : 0,
-    inputs: { v: 1, wakeEntryIds: [], ...(pendingEntryIds ? { pendingEntryIds } : {}) },
-  },
-});
-const part = (responseId: string, size: number, revision = 1) => ({
-  stepIndex: 0,
-  responseId,
-  contentIndex: 0,
-  revision,
-  bounds: { bytesSeen: size, retainedBytes: size, omittedBytes: 0 },
-});
-const text = (responseId: string, textSnapshot: string): ObservedSessionEvent => ({
-  type: "assistant_text_update",
-  ...part(responseId, textSnapshot.length),
-  textSnapshot,
-});
-const runningAtAttach = (extra: Record<string, unknown>) => ({
-  liveState: {
-    state: "busy",
-    turnLifecycle: { turnId: "t1", state: "running", running: 1 },
-    ...extra,
-  },
-});
-const question: ObservedItem = {
-  id: "q1",
-  title: "Setup",
-  opener: { extensionId: "attention" },
-  blocking: false,
-  openedAt: "2026-01-01T00:00:00.000Z",
-  state: "open",
-  answers: [],
-  blocks: [{ kind: "input", header: "Go", prompt: "Proceed?", field: { type: "confirm" } }],
-};
-const turnEnd = (extra: Partial<Extract<ObservedSessionEvent, { type: "turn_end" }>> = {}) =>
-  ({
-    type: "turn_end",
-    stopCause: "completed",
-    finalText: "",
-    usage,
-    costUsd: 0,
-    timing,
-    overflow: false,
-    ...extra,
-  }) satisfies ObservedSessionEvent;
-/** A whole turn lume ran on its own, as a background wake does. */
-const wakeTurn = (turnId: string, reply: string): ReadonlyArray<ObservedSessionEvent> => [
-  lifecycle(turnId, "queued"),
-  lifecycle(turnId, "running"),
-  text(`${turnId}-response`, reply),
-  turnEnd({ finalText: reply }),
-  lifecycle(turnId, "done"),
-];
-
-const pendingWork = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) =>
-  runtime.hasPendingBackgroundWork ?? Effect.succeed(false);
-const isTerminal = (event: Event): event is Extract<Event, { type: "turn.terminal" }> =>
-  event.type === "turn.terminal";
-const isMessage = (event: Event): event is Extract<Event, { type: "message.updated" }> =>
-  event.type === "message.updated" && !event.message.streaming;
-const isTool = (
-  event: Event,
-): event is Extract<Event, { type: "turn_item.updated" }> & {
-  readonly turnItem: { readonly type: "command_execution" };
-} => event.type === "turn_item.updated" && event.turnItem.type === "command_execution";
-const isRequest = (event: Event): event is Extract<Event, { type: "runtime_request.updated" }> =>
-  event.type === "runtime_request.updated";
-const isCompaction = (
-  event: Event,
-): event is Extract<Event, { type: "turn_item.updated" }> & {
-  readonly turnItem: { readonly type: "compaction" };
-} => event.type === "turn_item.updated" && event.turnItem.type === "compaction";
-const isSessionError = (event: Event) =>
-  event.type === "provider_session.updated" && event.providerSession.status === "error";
-const isBackgroundUpdate = (
-  event: Event,
-): event is Extract<Event, { type: "provider_thread.updated" }> =>
-  event.type === "provider_thread.updated" &&
-  event.providerThread.pendingBackgroundTasks !== undefined;
-
-/** Sends a T3 turn and has lume admit it as `turnId`. */
-const sendTurn = Effect.fnUntraced(function* (
-  opened: Effect.Success<ReturnType<typeof open>>,
-  turnId: string,
-) {
-  yield* startTurn(opened.runtime, opened.providerThread, 1);
-  const send = yield* opened.fake.takeRequest("session.send");
-  yield* opened.fake.emit(
-    {
-      type: "pending_inputs_changed",
-      inputs: [
-        {
-          id: "pending-1",
-          delivery: "queue",
-          inputId: String(send.input["inputId"]),
-          preview: "Hello lume",
-        },
-      ],
-    },
-    lifecycle(turnId, "queued", ["pending-1"]),
-    lifecycle(turnId, "running", ["pending-1"]),
-  );
-});
-
-const adopt = Effect.fnUntraced(function* (
-  opened: Effect.Success<ReturnType<typeof open>>,
-  request: ContinuationRequest,
-  ordinal: number,
-) {
-  const dispatched = yield* (request.dispatchIfCurrent ?? Effect.asSome)(Effect.void);
-  assert.isTrue(Option.isSome(dispatched), "the wake must still be current");
-  yield* startTurn(opened.runtime, opened.providerThread, ordinal, request);
+  const bound = yield* opened.takeEvent(isBound);
+  const sent = host.session().sends.at(-1)!;
+  return { key: sent.key, providerTurn: bound.providerTurn };
 });
 
 describe("LumeAdapterV2", () => {
-  it.effect("keeps every unclaimed wake for the continuation that adopts it", () =>
-    Effect.gen(function* () {
-      const opened = yield* open();
-      yield* opened.fake.emit(...wakeTurn("t1", "first wake"), ...wakeTurn("t2", "second wake"));
-      const first = yield* Queue.take(opened.continuations);
-      const second = yield* Queue.take(opened.continuations);
+  it.effect(
+    "opens a new Session in the project's checkout and reopens the one a thread names",
+    () =>
+      Effect.gen(function* () {
+        const host = new TestLumeHost();
+        const first = yield* open(host);
+        assert.deepEqual(host.opens, [{ checkout: lumeCheckout("/workspace") }]);
+        assert.equal(first.providerThread.nativeThreadRef?.nativeId, "session-1");
 
-      yield* adopt(opened, first, 1);
-      assert.equal((yield* opened.takeEvent(isMessage)).message.text, "first wake");
-      assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
-      yield* adopt(opened, second, 2);
-      assert.equal((yield* opened.takeEvent(isMessage)).message.text, "second wake");
-      assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+        const resumed = yield* open(host, first.providerThread);
+        assert.deepEqual(host.opens.at(-1), { id: "session-1" });
+        assert.equal(resumed.providerThread.id, first.providerThread.id);
+        assert.equal(host.sessions.size, 1);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("tears the bridges down when lume never answers the close", () =>
+  it.effect("shows a prompt's live thinking, text and tool call, then ends the turn", () =>
     Effect.gen(function* () {
-      const opened = yield* open();
-      yield* opened.fake.hang;
-      const closing = yield* Scope.close(opened.scope, Exit.void).pipe(Effect.forkScoped);
-      yield* TestClock.adjust("1 minute");
-      yield* Fiber.join(closing);
-      yield* opened.fake.allStdinClosed;
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened);
+      const session = host.session();
+      assert.equal(lumeInputText(session.sends[0]!.input), "Hello lume");
 
-  it.effect("adopts a turn already running when T3 attaches, with its early output", () =>
-    Effect.gen(function* () {
-      const opened = yield* open({
-        liveState: { state: "busy", turnLifecycle: { turnId: "t1", state: "running", running: 1 } },
-        onModels: [text("t1-response", "early output")],
+      const item = session.start(key);
+      session.write((log) => {
+        log.stepIntent(item, "c1");
+        log.reasoning(item, "c1", 0, "Weighing it", { startedAt: recordedAt(3) });
       });
-      const wake = yield* Queue.take(opened.continuations);
-      yield* opened.fake.emit(turnEnd(), lifecycle("t1", "done"));
-      yield* adopt(opened, wake, 1);
-      assert.equal((yield* opened.takeEvent(isMessage)).message.text, "early output");
-      assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
+      const thinking = yield* opened.takeEvent(itemOf("reasoning", "running"));
+      assert.equal(thinking.turnItem.text, "Weighing it");
 
-  it.effect("keeps the session busy for a background call running before T3 attached", () =>
-    Effect.gen(function* () {
-      const opened = yield* open({
-        liveState: {
-          backgroundCalls: [{ callId: "c9", toolName: "bash", service: true, startedAt: 0 }],
-        },
+      session.write((log) => {
+        log.batch(item, "c1", 0, "Hi");
+        log.stepDone(item, "c1", "Hi there", 0, { reasoning: "Weighing it" });
+        log.tool(item, "t1", "bash", { command: "ls" });
+        log.settle(item, "t1", { status: "done", value: { exitCode: 0 }, text: "file.txt" });
+        log.end(item);
       });
-      assert.isTrue(yield* pendingWork(opened.runtime));
-      const seeded = yield* opened.takeEvent(isBackgroundUpdate);
-      assert.deepEqual(
-        seeded.providerThread.pendingBackgroundTasks?.map((task) => task.taskId),
-        ["c9"],
+      const events = yield* opened.takeUntil(isTerminal);
+
+      const items = events.filter(
+        (event): event is TurnItemEvent => event.type === "turn_item.updated",
       );
-      yield* opened.fake.emit({
-        type: "call_end",
-        callId: "c9",
-        toolCallId: "tool-9",
-        toolName: "bash",
-        status: "completed",
-      });
-      const update = yield* opened.takeEvent(isBackgroundUpdate);
-      assert.deepEqual(update.providerThread.pendingBackgroundTasks, []);
-      assert.isFalse(yield* pendingWork(opened.runtime));
+      const last = (type: TurnItemEvent["turnItem"]["type"]) =>
+        items.findLast((event) => event.turnItem.type === type)?.turnItem;
+      const reasoning = last("reasoning");
+      assert.equal(reasoning?.id, thinking.turnItem.id, "recorded thinking keeps its live item");
+      assert.equal(reasoning?.status, "completed");
+      const reply = last("assistant_message");
+      assert.equal(reply?.type === "assistant_message" && reply.text, "Hi there");
+      assert.equal(reply?.status, "completed");
+      const tool = last("command_execution");
+      assert.deepInclude(tool, { status: "completed", input: "ls", output: "file.txt" });
+      const terminal = events.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("does not wake for a parent still waiting after its turn ended", () =>
+  it.effect("fails the turn with the failure lume recorded", () =>
     Effect.gen(function* () {
-      const opened = yield* open();
-      yield* sendTurn(opened, "t1");
-      yield* opened.fake.emit(turnEnd(), lifecycle("t1", "waiting"));
-      assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
-      yield* opened.fake.emit(
-        lifecycle("t2", "queued"),
-        lifecycle("t2", "running"),
-        lifecycle("t1", "done"),
-        text("t2-response", "child report"),
-        turnEnd({ finalText: "child report" }),
-        lifecycle("t2", "done"),
-      );
-      const wake = yield* Queue.take(opened.continuations);
-      assert.equal(yield* Queue.size(opened.continuations), 0);
-      yield* adopt(opened, wake, 2);
-      assert.equal((yield* opened.takeEvent(isMessage)).message.text, "child report");
-      assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect("settles a background call from its end, not from its turn's", () =>
-    Effect.gen(function* () {
-      const opened = yield* open();
-      yield* sendTurn(opened, "t1");
-      const input = { type: "json", value: { command: "sleep 9" } } as const;
-      const identity = { toolCallId: "tool-1", toolId: "builtin:bash", toolName: "bash" };
-      yield* opened.fake.emit(
-        {
-          type: "tool_start",
-          stepIndex: 0,
-          revision: 1,
-          responseId: "r1",
-          ...identity,
-          input,
-          callId: "c1",
-        },
-        {
-          type: "call_background",
-          callId: "c1",
-          toolCallId: "tool-1",
-          toolName: "bash",
-          service: false,
-          startedAt: 0,
-        },
-        {
-          type: "tool_end",
-          stepIndex: 0,
-          revision: 2,
-          responseId: "r1",
-          ...identity,
-          outcome: {
-            toolCallId: "tool-1",
-            toolName: "bash",
-            input,
-            status: "background",
-            output: { type: "json", value: "Started c1" },
-            isError: false,
-          },
-        },
-        turnEnd(),
-      );
-      assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
-      assert.isTrue(yield* pendingWork(opened.runtime));
-      yield* opened.fake.emit({
-        type: "call_end",
-        callId: "c1",
-        toolCallId: "tool-1",
-        toolName: "bash",
-        status: "killed",
-      });
-      const settled = yield* opened.takeEvent(isTool);
-      assert.equal(settled.turnItem.status, "interrupted");
-      assert.equal(settled.turnItem.input, "sleep 9");
-      assert.isFalse(yield* pendingWork(opened.runtime));
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect("reads a turn lume ended on a quota as a usage limit", () =>
-    Effect.gen(function* () {
-      const opened = yield* open();
-      yield* sendTurn(opened, "t1");
-      yield* opened.fake.emit(
-        turnEnd({
-          stopCause: "error",
-          errorMessage: "Out of quota.",
-          failureKind: "quota",
-          limits: [
-            {
-              model: "openrouter/test/model",
-              accounts: [{ account: "default", reason: "quota", resetsAt: Date.UTC(2026, 1, 1) }],
-            },
-          ],
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      session.write((log) =>
+        log.end(item, {
+          failure: { kind: "provider", message: "The model is down.", retryable: false },
         }),
       );
       const terminal = yield* opened.takeEvent(isTerminal);
       assert.equal(terminal.status, "failed");
-      assert.deepInclude(terminal.status === "failed" ? terminal.failure : {}, {
-        class: "usage_limit",
-        resetAt: "2026-02-01T00:00:00.000Z",
+      assert.equal(terminal.failure?.message, "The model is down.");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("withdraws an input lume has not run, and aborts one it runs", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const queued = yield* sendTurn(host, opened, 1);
+      yield* opened.runtime.interruptTurn({
+        providerThread: opened.providerThread,
+        providerTurnId: queued.providerTurn.id,
       });
+      assert.equal((yield* opened.takeEvent(isTerminal)).status, "interrupted");
+      assert.deepEqual(host.session().aborted, []);
+
+      const running = yield* sendTurn(host, opened, 2);
+      const session = host.session();
+      const item = session.start(running.key);
+      const interrupting = yield* opened.runtime
+        .interruptTurn({
+          providerThread: opened.providerThread,
+          providerTurnId: running.providerTurn.id,
+        })
+        .pipe(Effect.forkScoped);
+      const terminal = yield* opened.takeEvent(isTerminal).pipe(Effect.forkScoped);
+      assert.equal(yield* Effect.promise(() => session.firstAbort), running.key);
+      session.write((log) =>
+        log.end(item, { failure: { kind: "aborted", message: "Stopped.", retryable: false } }),
+      );
+      assert.equal((yield* Fiber.join(terminal)).status, "interrupted");
+      yield* Fiber.join(interrupting);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("fails the running turn when the bridge dies", () =>
+  it.effect("carries a turn on across a lost connection", () =>
     Effect.gen(function* () {
-      const opened = yield* open();
-      yield* sendTurn(opened, "t1");
-      yield* opened.fake.die;
-      const terminal = yield* opened.takeEvent(isTerminal);
-      assert.equal(terminal.status, "failed");
-      assert.equal(terminal.threadDisposition, "broken");
-      assert.equal(terminal.status === "failed" ? terminal.failure.class : null, "transport_error");
-      assert.equal(opened.runtime.providerSession.status, "error");
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect("continues text lume was streaming when T3 attached", () =>
-    Effect.gen(function* () {
-      const opened = yield* open(
-        runningAtAttach({ assistantText: [{ ...part("t1-response", 6), textSnapshot: "Hello " }] }),
-      );
-      const wake = yield* Queue.take(opened.continuations);
-      yield* opened.fake.emit(
-        { type: "assistant_text_append", ...part("t1-response", 11, 2), offset: 6, text: "world" },
-        turnEnd({ finalText: "Hello world" }),
-        lifecycle("t1", "done"),
-      );
-      yield* adopt(opened, wake, 1);
-      assert.equal((yield* opened.takeEvent(isMessage)).message.text, "Hello world");
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect("shows a tool lume was running when T3 attached", () =>
-    Effect.gen(function* () {
-      const identity = { toolCallId: "tool-1", toolId: "builtin:bash", toolName: "bash" };
-      const input = { type: "json", value: { command: "sleep 9" } } as const;
-      const opened = yield* open(
-        runningAtAttach({
-          toolActivity: [
-            { stepIndex: 0, responseId: "r1", ...identity, revision: 1, phase: "execution", input },
-          ],
-        }),
-      );
-      const wake = yield* Queue.take(opened.continuations);
-      yield* opened.fake.emit(
-        {
-          type: "tool_end",
-          stepIndex: 0,
-          responseId: "r1",
-          ...identity,
-          revision: 2,
-          outcome: {
-            toolCallId: "tool-1",
-            toolName: "bash",
-            input,
-            status: "success",
-            output: { type: "json", value: "slept" },
-            isError: false,
-          },
-        },
-        turnEnd(),
-        lifecycle("t1", "done"),
-      );
-      yield* adopt(opened, wake, 1);
-      const rows = (yield* opened.takeUntil(isTerminal)).filter(isTool);
-      assert.deepEqual(
-        rows.map((row) => [row.turnItem.status, row.turnItem.input, row.turnItem.output]),
-        [
-          ["running", "sleep 9", undefined],
-          ["completed", "sleep 9", "slept"],
-        ],
-      );
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect("shows a compaction lume was running when T3 attached", () =>
-    Effect.gen(function* () {
-      const opened = yield* open(
-        runningAtAttach({
-          compaction: {
-            entryId: "cp1",
-            reason: "auto",
-            startedAt: 0,
-            summary: { text: "So far", bounds: part("cp1", 6).bounds },
-          },
-        }),
-      );
-      const wake = yield* Queue.take(opened.continuations);
-      yield* opened.fake.emit(
-        { type: "compaction_end", outcome: "completed", entryId: "cp1" },
-        turnEnd(),
-        lifecycle("t1", "done"),
-      );
-      yield* adopt(opened, wake, 1);
-      const items = (yield* opened.takeUntil(isTerminal)).filter(isCompaction);
-      const last = items.at(-1)?.turnItem;
-      assert.equal(items[0]?.turnItem.status, "running");
-      assert.deepEqual([last?.status, last?.summary], ["completed", "So far"]);
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect("stops showing a background call as running when the bridge dies", () =>
-    Effect.gen(function* () {
-      const opened = yield* open();
-      yield* sendTurn(opened, "t1");
-      const input = { type: "json", value: { command: "sleep 9" } } as const;
-      const identity = { toolCallId: "tool-1", toolId: "builtin:bash", toolName: "bash" };
-      yield* opened.fake.emit(
-        { type: "tool_start", stepIndex: 0, revision: 1, responseId: "r1", ...identity, input },
-        {
-          type: "call_background",
-          callId: "c1",
-          toolCallId: "tool-1",
-          toolName: "bash",
-          service: false,
-          startedAt: 0,
-        },
-        {
-          type: "tool_end",
-          stepIndex: 0,
-          revision: 2,
-          responseId: "r1",
-          ...identity,
-          outcome: {
-            toolCallId: "tool-1",
-            toolName: "bash",
-            input,
-            status: "background",
-            output: { type: "json", value: "Started c1" },
-            isError: false,
-          },
-        },
-        turnEnd(),
-      );
-      assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
-      yield* opened.fake.die;
-      const lost = yield* opened.takeUntil(isSessionError);
-      assert.deepEqual(
-        lost.filter(isTool).map((row) => row.turnItem.status),
-        ["failed"],
-      );
-      assert.isTrue(
-        lost.some((event) => event.type === "background_work.updated" && !event.pending),
-      );
-      assert.isFalse(yield* pendingWork(opened.runtime));
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect("expires an open question when the bridge dies and reopens it on reconnect", () =>
-    Effect.gen(function* () {
-      const openItems: Array<ObservedItem> = [];
-      const opened = yield* open({ openItems });
-      yield* opened.fake.emit({ type: "item_opened", item: question });
-      openItems.push(question);
-      const asked = (yield* opened.takeEvent(isRequest)).runtimeRequest;
-      assert.equal(asked.status, "pending");
-
-      yield* opened.fake.die;
-      const lost = (yield* opened.takeUntil(isSessionError)).filter(isRequest);
-      assert.deepEqual(
-        lost.map((event) => [event.runtimeRequest.id, event.runtimeRequest.status]),
-        [[asked.id, "expired"]],
-      );
-      const answer = yield* opened.runtime
-        .respondToRuntimeRequest({ requestId: asked.id, decision: "decline" })
-        .pipe(Effect.flip);
-      assert.include(String(answer.cause), "no longer open");
-
-      yield* opened.runtime.resumeThread({ providerThread: opened.providerThread });
-      yield* opened.fake.emit({ type: "busy" });
-      const reopened = (yield* opened.takeUntil(
-        (event) =>
-          event.type === "provider_session.updated" && event.providerSession.status === "running",
-      )).filter(isRequest);
-      assert.equal(reopened.length, 1);
-      assert.notEqual(reopened[0]?.runtimeRequest.id, asked.id);
-      assert.equal(reopened[0]?.runtimeRequest.status, "pending");
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect("gives lume T3's MCP server, with its bearer, when the thread has one", () =>
-    Effect.gen(function* () {
-      yield* (yield* McpProviderSessions.McpProviderSessions).set({
-        environmentId: EnvironmentId.make("environment-lume-mcp"),
-        threadId: THREAD_ID,
-        providerSessionId: "mcp-session-lume",
-        providerInstanceId: INSTANCE_ID,
-        endpoint: "http://127.0.0.1:43123/mcp",
-        authorizationHeader: "Bearer secret-lume-token",
-        browserToolsAvailable: false,
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      yield* Effect.promise(() => host.dropConnection());
+      session.write((log) => {
+        log.step(item, "c1", ["After the gap"]);
+        log.end(item);
       });
-      const opened = yield* open();
-      const [attach] = opened.fake.requests("session.attach");
-      assert.deepEqual(attach?.input["extensionInputs"], {
-        mcp: [
-          {
-            id: "t3-code",
-            transport: "http",
-            url: "http://127.0.0.1:43123/mcp",
-            headers: { Authorization: "Bearer secret-lume-token" },
-          },
-        ],
-      });
+      const events = yield* opened.takeUntil(isTerminal);
+      const reply = events.findLast(itemOf("assistant_message"));
+      assert.equal(reply?.turnItem.text, "After the gap");
+      const terminal = events.at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });

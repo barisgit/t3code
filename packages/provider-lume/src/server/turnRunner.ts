@@ -1,33 +1,24 @@
-import type { ObservedSessionEvent, SessionModelsResult } from "@repo/protocol";
-import type { MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import type { Message } from "@repo/data";
+import type { AgentInput } from "@repo/session-model";
+import type { PersistentList, TranscriptView, TurnView } from "@repo/transcript";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import type * as Semaphore from "effect/Semaphore";
-import type * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import { applyLumeSelection } from "./applySelection.ts";
 import { lumeCall, lumeProtocolError } from "./errors.ts";
-import type { LumeForms } from "./forms.ts";
 import { lumeTurnOutcome, lumeTurnTokenUsage, type LumeTurnOutcome } from "./projection.ts";
 import type { LumeRecords } from "./records.ts";
 import type { LumeRegistration } from "./registration.ts";
-import { lumeContextWindow } from "./selection.ts";
-import type { LumeTools } from "./tools.ts";
-import { terminalStatus, type LumeItemContext, type LumeTurn, type LumeTurnItems } from "./turn.ts";
-import type { LumeTurns } from "./turns.ts";
+import type { LumeItemContext, LumeTurn, LumeTurnItems } from "./turn.ts";
 
-interface PendingSteer {
-  readonly threadId: ThreadId;
-  readonly runId: RunId;
-  readonly messageId: MessageId;
-}
+/** T3's label for the model the Session runs when T3 asks for none. */
+export const LUME_DEFAULT_MODEL = "default";
 
 export interface LumeTurnRunnerContext extends Pick<
   LumeItemContext,
@@ -35,108 +26,77 @@ export interface LumeTurnRunnerContext extends Pick<
 > {
   readonly scope: Scope.Scope;
   readonly eventPermit: Semaphore.Semaphore;
-  readonly catalog: SubscriptionRef.SubscriptionRef<SessionModelsResult | undefined> | undefined;
   readonly items: LumeTurnItems;
-  readonly tools: Pick<LumeTools, "apply" | "settleTurn">;
-  readonly turns: LumeTurns;
-  readonly forms: Pick<LumeForms, "size">;
   readonly records: LumeRecords;
-  readonly registration: Pick<LumeRegistration, "connection" | "valid">;
+  readonly registration: Pick<LumeRegistration, "attachment" | "session" | "valid">;
   readonly messageText: (
     message: ProviderAdapter.ProviderAdapterV2TurnMessage,
   ) => Effect.Effect<string, ProviderAdapter.ProviderAdapterProtocolError>;
 }
 
-const userMessage = (text: string, instructions: string | undefined) => ({
-  role: "user" as const,
-  content: [
-    { type: "text" as const, text },
-    ...(instructions === undefined ? [] : [{ type: "text" as const, text: instructions }]),
-  ],
+const userMessage = Effect.fnUntraced(function* (text: string, instructions?: string) {
+  const message: Message = {
+    id: yield* randomUuidV4,
+    role: "user",
+    content: [
+      { type: "text", text },
+      ...(instructions === undefined ? [] : [{ type: "text" as const, text: instructions }]),
+    ],
+  };
+  return message;
 });
 
+const terminalItemStatus = (status: LumeTurnOutcome["status"]) =>
+  status === "completed" ? "completed" : status === "failed" ? "failed" : "interrupted";
+
 /**
- * Runs T3's turns on lume: sends, steers and stops them, projects the events of the lume turns
- * each shows, and publishes its terminal. A continuation run adopts a held wake instead of sending.
+ * Runs T3's turns on lume: sends, steers and stops them, and projects the transcript turn each
+ * one sent onto T3's items until it ends.
+ *
+ * A lume turn T3 did not send (another client's prompt, a late result's run) is not
+ * shown; continuations, queued inputs and recovery of held runs are not ported.
  */
 export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
-  const { driver, idAllocator, emit, items, tools, turns, records, registration } = context;
-  const steers = new Map<string, PendingSteer>();
-  const failureDetails = new Map<string, string>();
-
-  // Projection helpers run for every streamed frame, so they stay untraced.
-  const completeSteer = Effect.fnUntraced(function* (
-    inputId: string,
-    status: "completed" | "cancelled",
-  ) {
-    const steer = steers.get(inputId);
-    if (!steer) return;
-    steers.delete(inputId);
-    yield* emit({ type: "steer.updated", driver, ...steer, status });
-  });
+  const { driver, idAllocator, emit, items, records, registration } = context;
+  let active: LumeTurn | undefined;
+  let turns: PersistentList<TurnView> | undefined;
 
   const finish = Effect.fnUntraced(function* (
     turn: LumeTurn,
     outcome: LumeTurnOutcome,
     disposition: "reusable" | "broken" = "reusable",
-    usage?: Extract<ObservedSessionEvent, { readonly type: "turn_end" }>["usage"],
+    view?: TranscriptView,
   ) {
-    if (turns.active !== turn) return;
+    if (active !== turn) return;
+    active = undefined;
     const completedAt = yield* DateTime.now;
-    const itemStatus = terminalStatus(outcome.status);
-    yield* items.settle(turn, itemStatus);
-    yield* tools.settleTurn(turn, itemStatus);
+    yield* items.settle(turn, terminalItemStatus(outcome.status));
     const failureItemOrdinal = turn.nextOrdinal++;
-    const contextWindow = lumeContextWindow(
-      registration.connection?.catalog,
-      turn.providerTurn.model,
-    );
-    const tokens = turn.contextTokens;
+    const usage = turn.view?.usage;
+    const tokens = view?.context?.inputTokens;
     turn.providerTurn = {
       ...turn.providerTurn,
       status: outcome.status,
       completedAt,
       ...(usage === undefined
         ? {}
-        : {
-            turnTokenUsage: lumeTurnTokenUsage({
-              usage,
-              hasSubagents: turn.hasSubagents,
-              model: turn.providerTurn.model,
-            }),
-          }),
+        : { turnTokenUsage: lumeTurnTokenUsage({ usage, model: turn.providerTurn.model }) }),
       ...(tokens === undefined
         ? {}
-        : {
-            tokenUsage: {
-              usedTokens: tokens,
-              ...(contextWindow === undefined ? {} : { maxTokens: contextWindow }),
-              updatedAt: DateTime.formatIso(completedAt),
-            },
-          }),
+        : { tokenUsage: { usedTokens: tokens, updatedAt: DateTime.formatIso(completedAt) } }),
     };
-    turns.end(turn);
     yield* emit({
       type: "provider_turn.updated",
       driver,
       threadId: turn.input.threadId,
       providerTurn: turn.providerTurn,
     });
-    // Background calls and executor children outlive the turn; lume reports their end later.
-    yield* records.holdTurn(turn.providerTurn.id);
     yield* records.updateThread({
       status: disposition === "broken" ? "error" : "idle",
-      ...(tokens === undefined
-        ? {}
-        : {
-            contextUsage: {
-              usedTokens: tokens,
-              ...(contextWindow === undefined ? {} : { maxTokens: contextWindow }),
-            },
-          }),
+      ...(tokens === undefined ? {} : { contextUsage: { usedTokens: tokens } }),
     });
     yield* records.updateSession(
-      disposition === "broken" ? "error" : context.forms.size > 0 ? "waiting" : "ready",
+      disposition === "broken" ? "error" : "ready",
       outcome.status === "failed" && disposition === "broken" ? outcome.message : null,
     );
     const terminal = {
@@ -165,48 +125,57 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     yield* Deferred.succeed(turn.done, undefined);
   });
 
-  // `turnId` is the lume turn the event belongs to: the running one, or a held wake's.
-  const handleTurnEvent = Effect.fnUntraced(function* (
-    turn: LumeTurn,
-    turnId: string,
-    event: ObservedSessionEvent,
-  ) {
-    if (event.type === "turn_start") {
-      if (turnId !== turn.nativeId) return;
-      turn.providerTurn = { ...turn.providerTurn, model: event.model };
+  /** The active turn's transcript turn, among those `view` changed since the last projection. */
+  const activeTurnView = (turn: LumeTurn, view: TranscriptView) => {
+    const previous = turns;
+    turns = view.turns;
+    const changed =
+      previous === undefined
+        ? Array.from({ length: view.turns.length }, (_, index) => index)
+        : [...view.turns.changes(previous)];
+    for (const index of changed) {
+      const candidate = view.turns.at(index);
+      if (candidate?.key === turn.sendKey) return candidate;
+    }
+    return undefined;
+  };
+
+  /** Projects a changed transcript onto the active turn, and ends it once its run ended. */
+  const project = Effect.fnUntraced(function* (view: TranscriptView) {
+    const turn = active;
+    if (!turn) {
+      turns = view.turns;
+      return;
+    }
+    const found = activeTurnView(turn, view);
+    if (found === undefined) return;
+    if (
+      turn.view === undefined ||
+      (view.model !== undefined && view.model.model !== turn.providerTurn.model)
+    ) {
+      turn.providerTurn = {
+        ...turn.providerTurn,
+        nativeTurnRef: items.nativeRef(found.item),
+        ...(view.model === undefined ? {} : { model: view.model.model }),
+      };
       yield* emit({
         type: "provider_turn.updated",
         driver,
         threadId: turn.input.threadId,
         providerTurn: turn.providerTurn,
       });
-      return;
     }
-    if (event.type === "turn_end") {
-      if (turnId !== turn.nativeId) return;
-      const outcome = lumeTurnOutcome({ ...event, failureDetail: failureDetails.get(turnId) });
-      failureDetails.delete(turnId);
-      yield* finish(
-        turn,
-        outcome.status === "interrupted" || !turn.interruptRequested
-          ? outcome
-          : { status: "interrupted" },
-        "reusable",
-        event.usage,
-      );
-      return;
-    }
-    if (yield* items.apply(turn, event)) return;
-    yield* tools.apply(turn, event);
+    yield* items.project(turn, found);
+    const outcome = lumeTurnOutcome(found, turn.interruptRequested);
+    if (outcome) yield* finish(turn, outcome, "reusable", view);
   });
 
   const start = Effect.fn("LumeTurnRunner.start")(function* (
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
   ) {
-    const conn = registration.connection;
-    if (!conn || !registration.valid(turnInput.providerThread))
+    if (!registration.valid(turnInput.providerThread))
       return yield* lumeProtocolError("This lume thread is not attached to this session");
-    if (turns.active)
+    if (active)
       return yield* new ProviderAdapter.ProviderAdapterProtocolError({
         driver,
         detail: "lume already has an active turn; queue through the orchestrator",
@@ -214,68 +183,65 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       });
     if (turnInput.runtimePolicy.interactionMode === "plan")
       return yield* lumeProtocolError("lume does not support dedicated Plan mode");
-    const continuation =
-      turnInput.message.createdBy === "agent" && turnInput.message.creationSource === "provider";
-    if (!continuation) {
-      const model = yield* applyLumeSelection(
-        conn,
-        turnInput.modelSelection,
-        context.instanceId,
-        context.catalog,
-      );
-      if (model !== undefined) records.setModel(model);
-    }
-    const text = continuation ? "" : yield* context.messageText(turnInput.message);
-    // lume caps input ids at 128 characters; they only correlate within this session.
-    const inputId = continuation ? undefined : yield* randomUuidV4;
-    const bound = yield* Deferred.make<string>();
+    if (turnInput.modelSelection.instanceId !== context.instanceId)
+      return yield* lumeProtocolError("This model selection belongs to another lume instance");
+    const text = yield* context.messageText(turnInput.message);
+    // Presets, roles and thinking levels are not ported; a model T3 names is
+    // sent with the prompt, which lume records as a switch, and Default keeps the Session's.
+    const model =
+      turnInput.modelSelection.model === LUME_DEFAULT_MODEL
+        ? undefined
+        : turnInput.modelSelection.model;
+    if (model !== undefined) records.setModel(model);
+    const instructions = buildRuntimeInstructions({
+      harness: "lume",
+      model: records.session.model ?? undefined,
+    });
+    const message = yield* userMessage(text, instructions);
+    const input: AgentInput = model === undefined ? message : { prompt: message, model };
+    // lume caps keys at 128 characters; the key only correlates within this Session.
+    const sendKey = yield* randomUuidV4;
     const done = yield* Deferred.make<void>();
-    // Taking the wake and making the turn active is one step, so no event falls between them.
-    const turn = yield* Effect.gen(function* () {
-      const held = continuation ? turns.adopt(turnInput.message.messageId) : turns.takeRunning();
-      const key = continuation && held ? held.nativeId : turnInput.message.messageId;
-      const startedAt = yield* DateTime.now;
-      const created: LumeTurn = {
-        input: turnInput,
-        key,
-        inputId,
-        bound,
-        done,
-        joined: new Set(),
-        ordinals: new Map(),
-        started: new Map(),
-        parts: new Map(),
-        dirty: new Set(),
-        tools: new Map(),
-        providerTurn: {
-          id: idAllocator.derive.providerTurn({
-            driver,
-            nativeTurnId: `${context.instanceId}:${conn.session.sessionId}:${key}`,
-          }),
-          providerThreadId: turnInput.providerThread.id,
-          nodeId: turnInput.rootNodeId,
-          runAttemptId: turnInput.attemptId,
-          nativeTurnRef: null,
-          ordinal: turnInput.providerTurnOrdinal,
-          status: "running",
-          startedAt,
-          completedAt: null,
-        },
-        nativeId: undefined,
-        nextOrdinal: turnInput.providerTurnOrdinal * 100 + 1,
-        flushScheduled: false,
-        interruptRequested: false,
-        compaction: undefined,
-        contextTokens: undefined,
-        hasSubagents: false,
-      };
+    const startedAt = yield* DateTime.now;
+    const sessionId = registration.attachment?.sessionId ?? "none";
+    const key = turnInput.message.messageId;
+    const turn: LumeTurn = {
+      input: turnInput,
+      key,
+      sendKey,
+      done,
+      ordinals: new Map(),
+      started: new Map(),
+      shown: new Map(),
+      open: new Map(),
+      submission: undefined,
+      view: undefined,
+      providerTurn: {
+        id: idAllocator.derive.providerTurn({
+          driver,
+          nativeTurnId: `${context.instanceId}:${sessionId}:${key}`,
+        }),
+        providerThreadId: turnInput.providerThread.id,
+        nodeId: turnInput.rootNodeId,
+        runAttemptId: turnInput.attemptId,
+        nativeTurnRef: null,
+        ordinal: turnInput.providerTurnOrdinal,
+        status: "running",
+        startedAt,
+        completedAt: null,
+        ...(model === undefined ? {} : { model }),
+      },
+      nextOrdinal: turnInput.providerTurnOrdinal * 100 + 1,
+      interruptRequested: false,
+    };
+    yield* Effect.gen(function* () {
       records.setThread(turnInput.providerThread);
-      turns.begin(created);
+      active = turn;
       yield* emit({
         type: "provider_turn.updated",
         driver,
         threadId: turnInput.threadId,
-        providerTurn: created.providerTurn,
+        providerTurn: turn.providerTurn,
       });
       yield* records.updateThread({
         status: "active",
@@ -283,41 +249,24 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         lastRunOrdinal: turnInput.runOrdinal,
       });
       yield* records.updateSession("running");
-      // A continuation whose wake is gone has nothing left to show.
-      if (continuation && !held) yield* finish(created, { status: "completed" });
-      if (held) {
-        if (continuation) yield* turns.bind(created, held.nativeId);
-        else created.joined.add(held.nativeId);
-        for (const event of held.events) yield* handleTurnEvent(created, held.nativeId, event);
-      }
-      return created;
     }).pipe(context.eventPermit.withPermits(1));
-    if (continuation) return;
-    const instructions = buildRuntimeInstructions({
-      harness: "lume",
-      model: records.session.model ?? undefined,
-    });
-    // send resolves once lume delivered the input; the turn's events arrive meanwhile.
-    yield* lumeCall("session.send", () =>
-      conn.attachment.send({
-        message: userMessage(text, instructions),
-        delivery: "queue",
-        ...(inputId === undefined ? {} : { inputId }),
-      }),
-    ).pipe(
-      Effect.flatMap((result) =>
-        result.accepted
-          ? Effect.void
-          : Effect.fail(lumeProtocolError("lume could not take the message's attachments")),
-      ),
-      Effect.catch((error) =>
-        finish(
-          turn,
-          turn.interruptRequested
-            ? { status: "interrupted" }
-            : { status: "failed", message: error.detail, failureClass: "provider_error" },
-        ).pipe(context.eventPermit.withPermits(1)),
-      ),
+
+    const failSend = (error: ProviderAdapter.ProviderAdapterProtocolError) =>
+      finish(
+        turn,
+        turn.interruptRequested
+          ? { status: "interrupted" }
+          : { status: "failed", message: error.detail, failureClass: "provider_error" },
+      ).pipe(context.eventPermit.withPermits(1));
+    const sent = yield* lumeCall("session.send", async () => {
+      const session = await registration.session();
+      return session.send(input, { key: sendKey });
+    }).pipe(Effect.tapError(failSend), Effect.option);
+    if (sent._tag === "None") return;
+    turn.submission = sent.value;
+    // Admission resolves once lume took the input; the turn's transcript changes arrive meanwhile.
+    yield* lumeCall("session.send", () => sent.value.accepted()).pipe(
+      Effect.catch(failSend),
       Effect.forkIn(context.scope),
     );
   });
@@ -325,93 +274,69 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   const steer = Effect.fn("LumeTurnRunner.steer")(function* (
     args: ProviderAdapter.ProviderAdapterV2SteerInput,
   ) {
-    const conn = registration.connection;
-    const turn = turns.active;
+    const turn = active;
     if (
-      !conn ||
       !turn ||
       turn.providerTurn.id !== args.providerTurnId ||
       !registration.valid(args.providerThread)
     )
       return yield* lumeProtocolError("This lume turn cannot be steered");
     const text = yield* context.messageText(args.message);
-    const inputId = yield* randomUuidV4;
-    yield* Effect.gen(function* () {
-      steers.set(inputId, {
-        threadId: args.threadId,
-        runId: args.runId,
-        messageId: args.message.messageId,
-      });
-      yield* emit({
-        type: "steer.updated",
-        driver,
-        threadId: args.threadId,
-        runId: args.runId,
-        messageId: args.message.messageId,
-        status: "pending",
-      });
-    }).pipe(context.eventPermit.withPermits(1));
-    // A steer that misses its turn stays queued in lume and opens the next turn, so it stays
-    // pending until lume delivers it, and is cancelled only if lume drops it.
-    yield* lumeCall("session.send", () =>
-      conn.attachment.send({ message: userMessage(text, undefined), delivery: "steer", inputId }),
-    ).pipe(
-      // A missed steer resolves only with the next turn; events keep flowing meanwhile.
+    const steerKey = yield* randomUuidV4;
+    const steerMessage = yield* userMessage(text);
+    const steer = { threadId: args.threadId, runId: args.runId, messageId: args.message.messageId };
+    yield* emit({ type: "steer.updated", driver, ...steer, status: "pending" }).pipe(
+      context.eventPermit.withPermits(1),
+    );
+    // A steer lume admitted joins the running turn at its next boundary, or opens the next turn.
+    yield* lumeCall("session.send", async () => {
+      const session = await registration.session();
+      return session.send(steerMessage, { key: steerKey, delivery: "steer" }).accepted();
+    }).pipe(
       Effect.matchEffect({
-        onFailure: () =>
-          completeSteer(inputId, "cancelled").pipe(context.eventPermit.withPermits(1)),
-        onSuccess: () =>
-          completeSteer(inputId, "completed").pipe(context.eventPermit.withPermits(1)),
+        onFailure: () => emit({ type: "steer.updated", driver, ...steer, status: "cancelled" }),
+        onSuccess: () => emit({ type: "steer.updated", driver, ...steer, status: "completed" }),
       }),
+      context.eventPermit.withPermits(1),
       Effect.forkIn(context.scope),
     );
   });
 
-  /** Stops the turn; resolves with the turn whose end the caller awaits, if any. */
+  /**
+   * Stops the turn: withdraws its input while lume has not taken it, else aborts its run. Resolves
+   * with the turn whose end the caller awaits, if any.
+   */
   const interrupt = Effect.fn("LumeTurnRunner.interrupt")(function* (
     args: ProviderAdapter.ProviderAdapterV2InterruptInput,
   ) {
-    const conn = registration.connection;
-    const turn = turns.active;
-    if (!turn && args.requestRuntimeRestart === true && !records.hasPendingWork()) return undefined;
+    const turn = active;
+    if (!turn && args.requestRuntimeRestart === true) return undefined;
     if (
-      !conn ||
       !turn ||
       turn.providerTurn.id !== args.providerTurnId ||
       !registration.valid(args.providerThread)
     )
       return yield* lumeProtocolError("This lume turn is no longer active");
     turn.interruptRequested = true;
-    // Stop can arrive before lume admitted the turn; its queued lifecycle names it.
-    const turnId = yield* Effect.raceFirst(
-      Deferred.await(turn.bound).pipe(Effect.asSome),
-      Deferred.await(turn.done).pipe(Effect.as(Option.none<string>())),
-    );
-    if (Option.isNone(turnId)) return turn;
-    const aborted = yield* lumeCall("session.abort", () =>
-      conn.attachment.abort({ turnId: turnId.value }),
-    );
-    if (!aborted.aborted && turn.inputId !== undefined) {
-      const inputId = turn.inputId;
-      const withdrawn = yield* lumeCall("session.withdrawQueued", () =>
-        conn.attachment.withdrawQueued({ inputIds: [inputId] }),
-      );
-      // The turn started between the two requests.
-      if (withdrawn.withdrawn === 0)
-        yield* lumeCall("session.abort", () => conn.attachment.abort({ turnId: turnId.value }));
-    }
+    const submission = turn.submission;
+    if (!submission) return turn;
+    const withdrawn = yield* lumeCall("session.withdraw", () => submission.withdraw());
+    if (withdrawn === "withdrawn")
+      yield* finish(turn, { status: "interrupted" }).pipe(context.eventPermit.withPermits(1));
+    else yield* lumeCall("session.abort", () => submission.abort());
     return turn;
   });
 
   return {
+    get active() {
+      return active;
+    },
     start,
     steer,
     interrupt,
     finish,
-    handleTurnEvent,
-    completeSteer,
-    noteFailureDetail: (turnId: string, detail: string) => {
-      failureDetails.set(turnId, detail);
-    },
+    project,
   };
 }
+
+export type LumeTurnRunner = ReturnType<typeof makeLumeTurnRunner>;

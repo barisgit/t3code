@@ -6,6 +6,8 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+const LUME_STDIO_ENTRY: ReadonlyArray<string> = ["serve", "--stdio"];
+
 export const LumeSettings = makeProviderSettingsSchema(
   {
     enabled: Schema.Boolean.pipe(
@@ -19,17 +21,10 @@ export const LumeSettings = makeProviderSettingsSchema(
         providerSettingsForm: { placeholder: "lu", clearWhenEmpty: "omit" },
       }),
     ),
-    trustWorkspace: Schema.Boolean.pipe(
-      Schema.withDecodingDefault(Effect.succeed(false)),
-      Schema.annotateKey({
-        title: "Trust workspaces",
-        description:
-          "lume refuses to run in a workspace it does not trust; turn this on to trust every workspace T3 Code opens, with its configuration, extensions and MCP servers.",
-        providerSettingsForm: { control: "switch" },
-      }),
-    ),
+    // The arguments that start lume's stdio entry, which serves the Session API on stdin and stdout.
+    // The entry's name is still open in lume; the default follows it once settled.
     commandArgs: Schema.Array(Schema.String).pipe(
-      Schema.withDecodingDefault(Effect.succeed([])),
+      Schema.withDecodingDefault(Effect.succeed(LUME_STDIO_ENTRY)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
     customModels: Schema.Array(CustomModelSetting).pipe(
@@ -37,6 +32,6 @@ export const LumeSettings = makeProviderSettingsSchema(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
-  { order: ["commandPath", "trustWorkspace"] },
+  { order: ["commandPath"] },
 );
 export type LumeSettings = typeof LumeSettings.Type;

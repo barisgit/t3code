@@ -15,20 +15,31 @@ import {
   spawnAndCollect,
   type ProviderProbeResult,
 } from "@t3tools/provider-core/server/snapshotProbe";
-import type { SessionModelsResult } from "@repo/protocol";
-import { lumeCustomModelCapabilities, lumeProviderModels } from "./selection.ts";
+import { createModelCapabilities } from "@t3tools/shared/model";
+import { LUME_DEFAULT_MODEL } from "./turnRunner.ts";
 
-export const lumeSnapshotModels = (
-  settings: LumeSettings,
-  catalog: SessionModelsResult | undefined,
-) =>
+const NO_OPTIONS = createModelCapabilities({ optionDescriptors: [] });
+
+/**
+ * Default, which keeps the model the Session runs, then the custom models T3 sends with a prompt.
+ * lume's own models, presets and roles are not listed until selection is ported.
+ */
+const lumeSnapshotModels = (settings: LumeSettings) =>
   providerModelsFromSettings(
-    lumeProviderModels(catalog),
+    [
+      {
+        slug: LUME_DEFAULT_MODEL,
+        name: "lume default",
+        isCustom: false,
+        isDefault: true,
+        capabilities: NO_OPTIONS,
+      },
+    ],
     settings.customModels,
-    lumeCustomModelCapabilities(catalog),
+    NO_OPTIONS,
   );
 
-/** The models before a live Session reports its catalog; `checkProvider` opens no Session. */
+/** The models T3 offers; `checkProvider` opens no Session. */
 function snapshot(settings: LumeSettings, checkedAt: string, probe: ProviderProbeResult) {
   return buildServerProvider({
     driver: ProviderDriverKind.make("lume"),
@@ -41,7 +52,7 @@ function snapshot(settings: LumeSettings, checkedAt: string, probe: ProviderProb
     },
     enabled: settings.enabled,
     checkedAt,
-    models: lumeSnapshotModels(settings, undefined),
+    models: lumeSnapshotModels(settings),
     probe,
   });
 }
@@ -102,7 +113,7 @@ export const checkLumeProviderStatus = Effect.fn("LumeProvider.checkStatus")(fun
     auth: { status: "unknown" },
     message:
       output.code === 0
-        ? "Uses your existing lume login. Models appear once a session reports them. T3 Code cannot confirm sign-in or enforce tool approvals."
+        ? "Uses your existing lume login. T3 Code cannot confirm sign-in or enforce tool approvals."
         : "lume CLI is installed but failed to run.",
   });
 });

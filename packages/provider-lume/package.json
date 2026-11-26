@@ -14,10 +14,6 @@
     "./server": {
       "types": "./src/server.ts",
       "import": "./src/server.ts"
-    },
-    "./testing": {
-      "types": "./src/testing.ts",
-      "import": "./src/testing.ts"
     }
   },
   "scripts": {
@@ -25,8 +21,11 @@
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {
-    "@repo/client": "workspace:*",
-    "@repo/protocol": "workspace:*",
+    "@repo/data": "workspace:*",
+    "@repo/session-client": "workspace:*",
+    "@repo/session-model": "workspace:*",
+    "@repo/transcript": "workspace:*",
+    "@repo/wire": "workspace:*",
     "@t3tools/contracts": "workspace:*",
     "@t3tools/provider-core": "workspace:*",
     "@t3tools/shared": "workspace:*",
