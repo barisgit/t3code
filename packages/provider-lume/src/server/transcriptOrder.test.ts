@@ -106,6 +106,37 @@ describe("lume transcript order and status", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("adopts a waiting wake as waiting, its question after the text before it", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened, 1);
+      const session = host.session();
+      const first = session.start(key);
+      session.write((log) => log.end(first));
+      yield* opened.takeEvent(isTerminal);
+
+      let other = "";
+      session.write((log) => {
+        other = log.send("From another client");
+        log.start(other);
+        log.step(other, "c1", ["Let me ask first."]);
+      });
+      session.ask(other, "w1", QUESTIONS);
+      session.write((log) => log.status("waiting"));
+      yield* opened.takeEvent(itemOf("user_input_request"));
+      const offer = yield* Queue.take(opened.continuations);
+
+      yield* sendTurn(host, opened, 2, { wake: offer.messageId as MessageId });
+      const events = yield* opened.takeUntil(itemOf("user_input_request"));
+      assert.isBelow(
+        ordinalOf(events, "assistant_message"),
+        ordinalOf(events, "user_input_request"),
+      );
+      assert.equal(opened.runtime.providerSession.status, "waiting");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("places live thinking before the text it stands before", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();

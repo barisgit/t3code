@@ -433,10 +433,10 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         firstRunOrdinal: turnInput.providerThread.firstRunOrdinal ?? turnInput.runOrdinal,
         lastRunOrdinal: turnInput.runOrdinal,
       });
-      yield* records.updateSession("running");
-      if (input !== undefined) return;
       // A continuation shows its run as it stands; one whose wake is gone has nothing to show.
       const found = wake === undefined ? undefined : currentRun(wake.source);
+      yield* records.updateSession(found?.view.status === "waiting" ? "waiting" : "running");
+      if (input !== undefined) return;
       if (found === undefined) return yield* finish(turn, { status: "completed" });
       yield* follow(turn, found.run, found.view);
     }).pipe(context.eventPermit.withPermits(1));

@@ -153,6 +153,8 @@ interface PendingQuestion {
   request: OrchestrationV2RuntimeRequest;
   node: OrchestrationV2ExecutionNode;
   turnItem: OrchestrationV2TurnItem;
+  /** Whether a T3 turn shows the run that asked it, and so places it in transcript order. */
+  placed: boolean;
 }
 
 interface LumeWaitsContext extends Pick<
@@ -265,6 +267,7 @@ export function makeLumeWaits(context: LumeWaitsContext) {
         requestId,
         questions: lumeUserInputQuestions(form),
       },
+      placed: turn !== undefined,
     };
     pending.set(requestId, question);
     byCall.set(part.id, question);
@@ -306,6 +309,31 @@ export function makeLumeWaits(context: LumeWaitsContext) {
     yield* emit({ type: "turn_item.updated", driver, turnItem: question.turnItem });
   });
 
+  /**
+   * Moves a question asked before any T3 turn showed its run into the turn that adopts the run,
+   * where the turn's projection reaches it: after what the run showed before asking.
+   */
+  const adopt = Effect.fnUntraced(function* (question: PendingQuestion, turn: LumeTurn) {
+    const time = yield* DateTime.now;
+    const base = items.baseItem(turn, `wait:${question.part.id}`, time);
+    question.placed = true;
+    question.node = {
+      ...question.node,
+      runId: turn.input.runId,
+      parentNodeId: turn.input.rootNodeId,
+      rootNodeId: turn.input.rootNodeId,
+    };
+    question.turnItem = {
+      ...question.turnItem,
+      threadId: base.threadId,
+      runId: base.runId,
+      ordinal: base.ordinal,
+      updatedAt: time,
+    };
+    yield* emit({ type: "node.updated", driver, node: question.node });
+    yield* emit({ type: "turn_item.updated", driver, turnItem: question.turnItem });
+  });
+
   /** Opens a request for a new open question, and settles one whose wait was answered or closed. */
   const apply = Effect.fnUntraced(function* (part: WaitPart, place: LumeWaitPlace) {
     const shown = byCall.get(part.id);
@@ -314,6 +342,7 @@ export function makeLumeWaits(context: LumeWaitsContext) {
     if (shown) {
       if (answered) yield* settle(shown, "resolved", CLOSED);
       else if (!isOpen) yield* settle(shown, "cancelled", CLOSED);
+      else if (!shown.placed && place.turn !== undefined) yield* adopt(shown, place.turn);
       return;
     }
     if (!isOpen || answered || part.wait === undefined) return;
