@@ -4,7 +4,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { lumeInstanceEnvironment } from "./environment.ts";
 
 describe("lume instance environment", () => {
-  it.effect("removes inherited model keys and applies only configured credential overrides", () =>
+  it.effect("filters inherited built-in model keys and keeps keys the instance configures", () =>
     Effect.gen(function* () {
       const base = {
         PATH: "/bin",

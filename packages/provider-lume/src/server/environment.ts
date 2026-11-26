@@ -14,6 +14,11 @@ const CREDENTIAL_VARIABLES = new Set([
   "VOYAGE_API_KEY",
 ]);
 
+/**
+ * The environment lume starts with: the inherited one without lume's built-in API-key variables,
+ * so ambient keys never reach it, then the instance's configured variables. A key the user
+ * configures for the instance is their explicit choice and is kept.
+ */
 export const lumeInstanceEnvironment = Effect.fn("LumeProvider.instanceEnvironment")(function* (
   environment: ProviderInstanceEnvironment | undefined,
   base: NodeJS.ProcessEnv,

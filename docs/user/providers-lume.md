@@ -20,7 +20,8 @@ thread opens a lume session in the thread's workspace.
 
 Use the provider's **Environment variables** for CLI process overrides. Configure model credentials
 through lume itself. T3 Code removes inherited API keys for lume's built-in model providers from
-the CLI's environment, but an existing lume host retains its own environment and saved login.
+the CLI's environment; a key you set in the provider's environment variables is your explicit
+choice and is passed on. An existing lume host retains its own environment and saved login.
 Changing T3's environment overrides does not replace that host's credentials or billing account.
 
 All lume instances and other clients using the same lume roots share that host and login; adding
