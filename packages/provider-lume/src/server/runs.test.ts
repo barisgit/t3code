@@ -62,6 +62,33 @@ describe("lume runs", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("cancels the released Calls in lume when T3 stops the thread's background work", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key, providerTurn } = yield* sendTurn(host, opened, 1);
+      const session = host.session();
+      const item = session.start(key);
+      session.write((log) => {
+        log.tool(item, "t1", "build");
+        log.release(item, "t1");
+        log.end(item);
+      });
+      yield* opened.takeUntil(isTerminal);
+
+      // T3's background Stop interrupts the settled turn and asks the runtime to restart.
+      yield* opened.runtime.interruptTurn({
+        providerThread: opened.providerThread,
+        providerTurnId: providerTurn.id,
+        requestRuntimeRestart: true,
+      });
+      assert.deepEqual(
+        session.cancels.map((cancel) => cancel.call),
+        [`${item}/t1`],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("offers a late result's run as a continuation, which shows it", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();

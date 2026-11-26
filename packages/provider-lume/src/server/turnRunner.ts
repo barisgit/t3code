@@ -376,7 +376,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       started: new Map(),
       shown: new Map(),
       open: new Map(),
-      background: new Set(),
+      background: new Map(),
       submission: undefined,
       view: undefined,
       providerTurn: {
@@ -479,6 +479,19 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     );
   });
 
+  /** Cancels in lume every released Call an ended turn still shows running; lume settles them. */
+  const cancelReleased = Effect.fnUntraced(function* () {
+    const calls = [...lingering.values()].flatMap((ended) =>
+      [...ended].flatMap((turn) => [...turn.background.values()]),
+    );
+    if (calls.length === 0) return;
+    const session = yield* lumeCall("session", () => registration.session());
+    for (const call of calls)
+      yield* lumeCall("session.cancelCall", () =>
+        session.cancelCall(call, "Stopped from T3 Code."),
+      );
+  });
+
   /**
    * Stops the turn: withdraws its input while lume has not taken it, else aborts its run; a wake
    * aborts the Session's running run. Resolves
@@ -488,7 +501,11 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     args: ProviderAdapter.ProviderAdapterV2InterruptInput,
   ) {
     const turn = active;
-    if (!turn && args.requestRuntimeRestart === true) return undefined;
+    // A settled turn's Stop stops the thread's background work: the Calls its runs released.
+    if (!turn && args.requestRuntimeRestart === true) {
+      yield* cancelReleased();
+      return undefined;
+    }
     if (
       !turn ||
       turn.providerTurn.id !== args.providerTurnId ||

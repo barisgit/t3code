@@ -69,10 +69,10 @@ export interface LumeTurn {
   /** Items still running, with how to publish them settled. */
   readonly open: Map<string, (status: OrchestrationV2TurnItemStatus) => Effect.Effect<void>>;
   /**
-   * The open tool items whose Calls the run released: they run on after the turn ends, so the
-   * T3 run stays open until they settle.
+   * The open tool items whose Calls the run released, with each Call's id: they run on after the
+   * turn ends, so the T3 run stays open until they settle.
    */
-  readonly background: Set<string>;
+  readonly background: Map<string, string>;
   submission: ReturnType<AgentSession["send"]> | undefined;
   /** The run as last projected. */
   view: LumeRun | undefined;
@@ -250,7 +250,7 @@ export function makeLumeTurnItems(context: LumeItemContext) {
   const tool = (turn: LumeTurn, part: ToolPart) => {
     const key = `tool:${part.id}`;
     const status = lumeToolStatus(part.status);
-    if (part.yielded === true && status === "running") turn.background.add(key);
+    if (part.yielded === true && status === "running") turn.background.set(key, part.id);
     else turn.background.delete(key);
     return publish(turn, key, status, (base, status, completedAt) =>
       Effect.gen(function* () {
