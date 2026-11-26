@@ -1,4 +1,5 @@
 import type { Message } from "@repo/data";
+import { ConnectError } from "@repo/session-client";
 import type { PersistentList, TranscriptView, TurnPart, TurnView } from "@repo/transcript";
 import type { MessageId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -512,6 +513,21 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   });
 
   /**
+   * Aborts the run of the input sent under `key`, observed again by its key on the link's current
+   * Client: a Submission from before a reconnect is gone with its connection. A connection that
+   * ends under the abort is retried once on the Client the link moves to.
+   */
+  const abortSent = async (key: string) => {
+    const abort = async () => (await registration.session()).submission(key).abort();
+    try {
+      await abort();
+    } catch (error) {
+      if (!(error instanceof ConnectError) || error.reason !== "unreachable") throw error;
+      await abort();
+    }
+  };
+
+  /**
    * Stops the turn: withdraws its input while lume has not taken it, else aborts its run; a wake
    * aborts the Session's running run. Resolves
    * with the turn whose end the caller awaits, if any.
@@ -538,15 +554,12 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       yield* lumeCall("session.abort", async () => (await registration.session()).abort());
       return turn;
     }
-    // The input is observed again by its key on the current Client: a Submission from before a
-    // reconnect is gone with its connection.
-    const submission = yield* lumeCall("session.submission", async () =>
-      (await registration.session()).submission(source.key),
+    const withdrawn = yield* lumeCall("session.withdraw", async () =>
+      (await registration.session()).submission(source.key).withdraw(),
     );
-    const withdrawn = yield* lumeCall("session.withdraw", () => submission.withdraw());
     if (withdrawn === "withdrawn")
       yield* finish(turn, { status: "interrupted" }).pipe(context.eventPermit.withPermits(1));
-    else yield* lumeCall("session.abort", () => submission.abort());
+    else yield* lumeCall("session.abort", () => abortSent(source.key));
     return turn;
   });
 

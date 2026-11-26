@@ -74,6 +74,8 @@ export class TestLumeSession {
   readonly #abort = Promise.withResolvers<string>();
   /** The key of the first input whose run a reader aborted. */
   readonly firstAbort = this.#abort.promise;
+  /** Set by a test: the next abort runs it (dropping the connection, say) and never answers. */
+  abortDrops: (() => Promise<void>) | undefined;
   readonly #started = new Set<string>();
   /** What `info()` reports; a test sets `held` to hold the Session's run. */
   status: SessionInfo["status"] = "idle";
@@ -262,6 +264,12 @@ export class TestLumeSession {
         return "withdrawn";
       },
       abort: async () => {
+        const drop = this.abortDrops;
+        if (drop !== undefined) {
+          this.abortDrops = undefined;
+          await drop();
+          return new Promise<void>(() => undefined);
+        }
         this.aborted.push(key);
         this.#abort.resolve(key);
       },

@@ -60,6 +60,26 @@ describe("lume writes after a reconnect", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("aborts on the next Client when the connection ends before the abort is answered", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key, providerTurn } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      session.abortDrops = () => host.dropConnection();
+
+      const interrupting = yield* opened.runtime
+        .interruptTurn({ providerThread: opened.providerThread, providerTurnId: providerTurn.id })
+        .pipe(Effect.forkScoped);
+      assert.equal(yield* Effect.promise(() => session.firstAbort), key);
+      session.write((log) =>
+        log.end(item, { failure: { kind: "aborted", message: "Stopped.", retryable: false } }),
+      );
+      yield* Fiber.join(interrupting);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("applies a changed selection on the Client the link reconnected on", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();
