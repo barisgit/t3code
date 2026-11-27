@@ -7,10 +7,10 @@ import {
 	checkedSessionQuery,
 	checkedSessionSummary,
 	closeScope,
+	LaggedError,
 	operationScopes,
 	type Scope,
 	type Session,
-	SessionLaggedError,
 	UnknownUnitError,
 	UnservedFoldError,
 } from "@repo/session-model";
@@ -71,7 +71,7 @@ function failed(id: number, error: unknown): Response {
 	const run = runFailureOf(error);
 	if (run !== undefined) return { id, error: { code: "run", message, ...run } };
 	if (deletedBy(error)) return { id, error: { code: "deleted", message } };
-	if (error instanceof SessionLaggedError) return { id, error: { code: "lagged", message } };
+	if (error instanceof LaggedError) return { id, error: { code: "lagged", message } };
 	if (error instanceof UnservedFoldError) {
 		const path = error.reason === "unserved-fold" ? "#/args/0/fold" : "#/args/0/version";
 		return { id, error: { code: "not-found", message, detail: { reason: error.reason, path } } };
@@ -244,9 +244,14 @@ const clientOps: {
 			...(options?.session === undefined ? {} : { session: options.session }),
 			signal,
 		});
-		for await (const output of relayed(run.output, signal)) yield { id, output };
-		// A cancel stops reading the output and its result still arrives; an action outlives its
-		// connection, so a connection's end stops waiting for it.
+		try {
+			for await (const output of relayed(run.output, signal)) yield { id, output };
+		} catch (error) {
+			if (!(error instanceof LaggedError)) throw error;
+			yield { id, lagged: true };
+		}
+		// A cancel or lag stops reading the output and its result still arrives; an action outlives
+		// its connection, so a connection's end stops waiting for it.
 		yield { id, value: await untilAborted(run.result, ended) };
 	},
 	...extensionOps,

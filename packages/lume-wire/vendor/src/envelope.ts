@@ -135,6 +135,7 @@ export function parseResponse(value: unknown): Response | undefined {
 	if ([frame.event, frame.change, frame.snapshot].some((item) => fieldsOf(item) !== undefined))
 		return frame as Response;
 	if (typeof frame.output === "string") return { id, output: frame.output };
+	if (frame.lagged === true) return { id, lagged: true };
 	if (fieldsOf(frame.outcome) !== undefined) return frame as Response;
 	if (frame.opened === true) return { id, opened: true };
 	if (frame.end === true) return { id, end: true };

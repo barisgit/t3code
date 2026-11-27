@@ -1,11 +1,11 @@
 import { type Folder, type Snapshot, type Watch, type Watcher, watch } from "@repo/fold";
 import {
 	atSessionCursor,
+	LaggedError,
 	type Session,
 	type SessionEvent,
 	type SessionEventType,
 	type SessionFold,
-	SessionLaggedError,
 	UnservedFoldError,
 	type WatchItem,
 } from "@repo/session-model";
@@ -200,7 +200,7 @@ export class SessionFeed<S, V> {
 			try {
 				return await this.#followOnce(session, signal);
 			} catch (error) {
-				if (!(error instanceof SessionLaggedError)) throw error;
+				if (!(error instanceof LaggedError)) throw error;
 				this.#feed.move("lag", { state: "replaying" });
 			}
 		}

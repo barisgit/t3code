@@ -2,13 +2,15 @@ import { type Json, retainedJsonBytes } from "@repo/data";
 import {
 	cancellableStream,
 	type HostDataChange,
+	LaggedError,
 	type OperationFailure,
 	type OperationOutcome,
 	type OperationStream,
 	type SessionChange,
 	type SessionEvent,
-	SessionLaggedError,
 	type SignInProgress,
+	type UnreadLimits,
+	UnreadQueue,
 	type WatchItem,
 } from "@repo/session-model";
 import {
@@ -25,8 +27,8 @@ import {
 } from "@repo/wire";
 import { DEFAULT_CLIENT_LIMITS } from "./limits";
 
-const UNREAD_SESSION_ITEMS = 256;
-const UNREAD_SESSION_BYTES = 16 * 1024 * 1024;
+/** What one request's reader holds unread: Session events, action output, operation outcomes. */
+const UNREAD: UnreadLimits = { items: 256, bytes: 16 * 1024 * 1024 };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** A request as a caller writes it; the link numbers it. */
@@ -59,14 +61,14 @@ export function unwrap(outcome: Outcome): unknown {
 }
 
 /** The one place an `error` frame becomes the error a caller sees: a run's failure is a `RunError`. */
-function errorOf(response: Response): RemoteError | RunError | SessionLaggedError | undefined {
+function errorOf(response: Response): RemoteError | RunError | LaggedError | undefined {
 	if (!("error" in response)) return undefined;
 	const { error } = response;
 	if (error.code === "run") {
 		const run = runFailureOf(error);
 		return run ? new RunError(run.item, run.failure) : new RemoteError("invalid", error.message);
 	}
-	if (error.code === "lagged") return new SessionLaggedError(error.message);
+	if (error.code === "lagged") return new LaggedError(error.message);
 	return new RemoteError(error.code, error.message, error.detail, error);
 }
 
@@ -331,8 +333,8 @@ export class Link {
 			if (
 				bound === "session" &&
 				(!Number.isFinite(size) ||
-					queue.length >= UNREAD_SESSION_ITEMS ||
-					(queue.length > 0 && held + size > UNREAD_SESSION_BYTES))
+					queue.length >= UNREAD.items ||
+					(queue.length > 0 && held + size > UNREAD.bytes))
 			)
 				return false;
 			if (!overflowed) hold(item, size);
@@ -355,7 +357,7 @@ export class Link {
 					end = error ? { error } : {};
 					if (error || "end" in response) this.#pending.delete(response.id);
 				} else if (!accept(item)) {
-					end = { error: new SessionLaggedError() };
+					end = { error: new LaggedError() };
 					if (this.#pending.delete(response.id)) this.#cancel(response.id);
 				}
 				wake();
@@ -403,13 +405,16 @@ export class Link {
 	/**
 	 * An action's run: output frames, then its result, sent at once. Leaving the output or aborting
 	 * `signal` sends a `cancel`, which stops the output and not the result. The output ends quietly
-	 * when this client closes; a lost connection or a failed run throws after what was written.
+	 * when this client closes; a lost connection or a failed run throws after what was written. A
+	 * reader that falls behind, here or on the host (a `lagged` frame), gets what was held, then
+	 * `LaggedError`; past this bound the output is cancelled at once, and the result still arrives.
 	 */
 	output(
 		frame: Outgoing,
 		signal?: AbortSignal,
 	): { readonly output: AsyncIterable<string>; readonly outcome: Promise<Outcome> } {
-		const written: string[] = [];
+		const written = new UnreadQueue<string>(UNREAD);
+		let lagged = false;
 		let finished: { readonly outcome: Outcome; readonly quiet: boolean } | undefined;
 		let left = false;
 		let wake: () => void = () => undefined;
@@ -425,7 +430,16 @@ export class Link {
 		const id = this.#open(frame, {
 			frame: (response) => {
 				if ("output" in response) {
-					if (!left) written.push(response.output);
+					if (left || lagged) return;
+					if (!written.push(response.output)) {
+						lagged = true;
+						// Only the output stops; the result still arrives on the same request.
+						this.#cancel(response.id);
+					}
+					return wake();
+				}
+				if ("lagged" in response) {
+					lagged = true;
 					return wake();
 				}
 				this.#pending.delete(response.id);
@@ -443,8 +457,9 @@ export class Link {
 		const leave = () => {
 			if (left) return;
 			left = true;
-			written.length = 0;
-			if (typeof id === "number" && finished === undefined) this.#cancel(id);
+			written.clear();
+			// After lag the output was already cancelled, here or by the host.
+			if (typeof id === "number" && finished === undefined && !lagged) this.#cancel(id);
 			wake();
 		};
 		if (signal?.aborted) leave();
@@ -452,13 +467,13 @@ export class Link {
 
 		async function* read(): AsyncGenerator<string> {
 			try {
-				for (let at = 0; !left; ) {
-					const next = written[at];
+				while (!left) {
+					const next = written.shift();
 					if (next !== undefined) {
-						at += 1;
 						yield next;
 						continue;
 					}
+					if (lagged) throw new LaggedError("The action's output exceeded its unread limit.");
 					if (finished !== undefined) {
 						if ("error" in finished.outcome && !finished.quiet) throw finished.outcome.error;
 						return;
@@ -482,33 +497,40 @@ export class Link {
 	 * `signal` then sends a `cancel` and resolves `unavailable`. The stream never throws: an `error`
 	 * frame or a lost connection is its last item, `{ failed: unavailable }`, and this client's
 	 * close ends it quietly. Leaving it or aborting `signal` sends a `cancel` and ends it at once.
+	 * A reader that falls behind gets what was held, then `{ failed: lagged }`; the request is
+	 * cancelled once the bound is passed.
 	 */
 	operation(
 		frame: Outgoing,
 		signal?: AbortSignal,
 	): Promise<OperationOutcome<Json | OperationStream<Json>>> {
-		const queue: OperationOutcome<Json>[] = [];
+		const queue = new UnreadQueue<OperationOutcome<Json>>(UNREAD);
+		/** The stream's last item, given after the queue: why it failed. */
+		let last: OperationOutcome<Json> | undefined;
 		let opened = false;
 		let ended = false;
 		/** Wakes the read waiting for a frame; the stream runs one read at a time. */
 		let wake: () => void = () => undefined;
 		const { promise, resolve, reject } =
 			Promise.withResolvers<OperationOutcome<Json | OperationStream<Json>>>();
-		const finish = (last?: OperationOutcome<Json>) => {
-			if (last !== undefined) queue.push(last);
+		const finish = (final?: OperationOutcome<Json>) => {
+			if (!ended) last = final;
 			ended = true;
 			wake();
 		};
 		const id = this.#open(frame, {
 			frame: (response) => {
 				if (opened) {
-					if ("outcome" in response) queue.push(response.outcome);
-					else {
+					if (!("outcome" in response)) {
 						this.#pending.delete(response.id);
 						// Ended: the reader checks `signal` itself, so an unread stream holds no listener.
 						signal?.removeEventListener("abort", stop);
 						const error = errorOf(response);
 						finish(error && unavailable(error.message));
+					} else if (!queue.push(response.outcome)) {
+						if (this.#pending.delete(response.id)) this.#cancel(response.id);
+						signal?.removeEventListener("abort", stop);
+						finish({ failed: { reason: "lagged", message: "The operation's stream lagged." } });
 					}
 					return wake();
 				}
@@ -532,7 +554,7 @@ export class Link {
 			},
 		});
 		const stop = () => {
-			queue.length = 0;
+			queue.clear();
 			if (typeof id === "number" && this.#pending.delete(id)) this.#cancel(id);
 			if (!opened) resolve(unavailable("The call was cancelled before it answered."));
 			finish();
@@ -552,7 +574,8 @@ export class Link {
 			cancellableStream<OperationOutcome<Json>>({
 				next: async () => {
 					while (!signal?.aborted && !left) {
-						const next = queue.shift();
+						let next = queue.shift();
+						if (next === undefined && ended) [next, last] = [last, undefined];
 						if (next !== undefined) {
 							if ("failed" in next) await leave();
 							return { done: false, value: next };

@@ -21,7 +21,11 @@ import type { Scope } from "./scopes";
 import type { Session, SessionInfo } from "./session";
 import type { SettingsProblem } from "./settings";
 
-/** An action's run. Breaking out of `output`, or the `signal` given to `run`, stops reading; the action keeps running. */
+/**
+ * An action's run. Breaking out of `output`, or the `signal` given to `run`, stops reading; the
+ * action keeps running. A reader that falls behind gets what was held, then `LaggedError`, and
+ * `result` still arrives.
+ */
 export interface ActionRun {
 	readonly output: AsyncIterable<string>;
 	readonly result: Promise<Json>;

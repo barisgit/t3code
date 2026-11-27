@@ -61,7 +61,13 @@ export type {
 	SessionRenamed,
 } from "./client";
 export { DEFAULT_RELEASE_MS, type Repeatability, releaseAfter, repeatability } from "./effect";
-export { checkedEvents, isEventsOptions, SessionLaggedError } from "./events";
+export {
+	checkedEvents,
+	isEventsOptions,
+	LaggedError,
+	type UnreadLimits,
+	UnreadQueue,
+} from "./events";
 export {
 	type CancellableSource,
 	cancellableStream,

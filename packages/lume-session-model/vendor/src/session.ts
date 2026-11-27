@@ -436,7 +436,7 @@ export interface Submission<O> {
 	/** The result of the run this item opened or joined; a wait the run opens arrives first as a `wait` event of `events()`. */
 	result(): Promise<O>;
 	/**
-	 * The events of that run, from its start; finite. Leaving, `signal` or `SessionLaggedError`
+	 * The events of that run, from its start; finite. Leaving, `signal` or `LaggedError`
 	 * stops reading only. The result is still available; use `Session.events` to resume the log.
 	 */
 	events(options?: { readonly signal?: AbortSignal }): AsyncIterable<SessionEvent>;
@@ -486,7 +486,7 @@ export interface Session<I = Json, O = Json> {
 	 * `types` only events of those types are given, and with `live: false` the stream ends at
 	 * `caught-up` (`EventsOptions`). A cursor this Session cannot have given, an unknown type or
 	 * an option it does not have throws `TypeError`. If the reader lags, the stream rejects with
-	 * `SessionLaggedError`; reopen after the last recorded cursor or caught-up head you consumed.
+	 * `LaggedError`; reopen after the last recorded cursor or caught-up head you consumed.
 	 * Live-only events have no replay.
 	 */
 	events(options?: EventsOptions): AsyncIterable<SessionEvent>;
@@ -495,7 +495,7 @@ export interface Session<I = Json, O = Json> {
 	 * first, then the events after the snapshot's `after`; with `after`, the events after it. Either
 	 * way the events are those `events({ after, types })` gives for the fold's types, live. A fold
 	 * the host does not serve at that version rejects with `UnservedFoldError` before any item; a
-	 * kernel's own handle serves none. `SessionLaggedError` ends only this read; resume with `after`.
+	 * kernel's own handle serves none. `LaggedError` ends only this read; resume with `after`.
 	 */
 	watch(options: WatchOptions): AsyncIterable<WatchItem>;
 	/**

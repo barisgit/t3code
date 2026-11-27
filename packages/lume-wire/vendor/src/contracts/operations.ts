@@ -70,10 +70,11 @@ import type {
 import type { ErrorBody } from "../frames";
 
 /**
- * The protocol a hello names. A Session event stream can end with `lagged`; a peer speaking
- * another version is refused before dispatch.
+ * The protocol a hello names. A Session event stream can end with `lagged`, action output with a
+ * `lagged` frame before its result, and an operation stream with a `lagged` failure; a peer
+ * speaking another version is refused before dispatch.
  */
-export const protocolVersion = 22;
+export const protocolVersion = 23;
 
 /** @asType integer
  * @minimum 0
@@ -126,8 +127,9 @@ export type ClientRequest<Op extends ClientOp | HostDataOp, A> = Op extends
 	: CatalogRequest<Op, A>;
 
 /**
- * How the result crosses; streamed action output still ends with its result. An `operation` is an
- * extension's outcome: one `value`, or `opened`, its items as `outcome` frames, then `end`.
+ * How the result crosses; streamed action output still ends with its result, after `lagged` when
+ * the output ended because its reader fell behind. An `operation` is an extension's outcome: one
+ * `value`, or `opened`, its items as `outcome` frames, then `end`.
  */
 export type Answer =
 	| "value"
@@ -149,7 +151,7 @@ type Reply<A extends Answer, V> = { readonly id: RequestId } & (
 				: A extends "changes"
 					? { readonly change: V } | { readonly end: true }
 					: A extends "output"
-						? { readonly output: string } | { readonly value: V }
+						? { readonly output: string } | { readonly lagged: true } | { readonly value: V }
 						: A extends "operation"
 							?
 									| { readonly value: V }

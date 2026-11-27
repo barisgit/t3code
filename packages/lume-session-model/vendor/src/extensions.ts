@@ -17,7 +17,9 @@ import type { Client } from "./client";
  * - `forbidden`: the call names a place, such as a folder on a target, the caller may not use;
  * - `invalid-input`, `invalid-output`: a value failed the operation's schema where the call
  *   crossed a trust boundary, or could not cross at all;
- * - `failed`: the body threw or rejected.
+ * - `failed`: the body threw or rejected;
+ * - `lagged`: the reader of a stream fell behind its unread limit; the stream ended after what
+ *   it had accepted, and nothing replays it.
  */
 export type OperationFailureReason =
 	| "no-such-operation"
@@ -27,7 +29,8 @@ export type OperationFailureReason =
 	| "forbidden"
 	| "invalid-input"
 	| "invalid-output"
-	| "failed";
+	| "failed"
+	| "lagged";
 
 /** A type, not an interface, so an outcome is assignable to `Json` where it crosses as data. */
 export type OperationFailure = {
