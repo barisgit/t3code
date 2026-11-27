@@ -11,7 +11,7 @@ import { type Machine, machine, next, type Watch } from "@repo/fold";
  */
 export const feedMachine = machine<FeedState["state"], FeedEvent>("feed", {
 	replaying: { "caught-up": "live", lose: "lost", fail: "failed", close: "closed" },
-	live: { lose: "lost", fail: "failed", close: "closed" },
+	live: { lag: "replaying", lose: "lost", fail: "failed", close: "closed" },
 	lost: { resume: "replaying", fail: "failed", close: "closed" },
 	failed: {},
 	closed: {},
@@ -25,7 +25,7 @@ export type FeedState =
 	| { readonly state: "failed"; readonly error: Error }
 	| { readonly state: "closed" };
 
-export type FeedEvent = "caught-up" | "lose" | "resume" | "fail" | "close";
+export type FeedEvent = "caught-up" | "lag" | "lose" | "resume" | "fail" | "close";
 
 /**
  * A catalog's feed of the Sessions a query matches: `listing` every page after a `reset` (or before

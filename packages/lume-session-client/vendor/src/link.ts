@@ -1,4 +1,4 @@
-import type { Json } from "@repo/data";
+import { type Json, retainedJsonBytes } from "@repo/data";
 import {
 	cancellableStream,
 	type HostDataChange,
@@ -7,6 +7,7 @@ import {
 	type OperationStream,
 	type SessionChange,
 	type SessionEvent,
+	SessionLaggedError,
 	type SignInProgress,
 	type WatchItem,
 } from "@repo/session-model";
@@ -23,6 +24,9 @@ import {
 	wireContracts,
 } from "@repo/wire";
 import { DEFAULT_CLIENT_LIMITS } from "./limits";
+
+const UNREAD_SESSION_ITEMS = 256;
+const UNREAD_SESSION_BYTES = 16 * 1024 * 1024;
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** A request as a caller writes it; the link numbers it. */
@@ -55,13 +59,14 @@ export function unwrap(outcome: Outcome): unknown {
 }
 
 /** The one place an `error` frame becomes the error a caller sees: a run's failure is a `RunError`. */
-function errorOf(response: Response): RemoteError | RunError | undefined {
+function errorOf(response: Response): RemoteError | RunError | SessionLaggedError | undefined {
 	if (!("error" in response)) return undefined;
 	const { error } = response;
 	if (error.code === "run") {
 		const run = runFailureOf(error);
 		return run ? new RunError(run.item, run.failure) : new RemoteError("invalid", error.message);
 	}
+	if (error.code === "lagged") return new SessionLaggedError(error.message);
 	return new RemoteError(error.code, error.message, error.detail, error);
 }
 
@@ -76,8 +81,8 @@ function watchItemOf(response: Response): WatchItem | undefined {
 
 /**
  * Requests and their answers over one connection. Each request has an id; its answers arrive by it.
- * A stream's frames are buffered until read, so a reader that pauses loses nothing, and a stream
- * that is left (a break, its signal) sends a `cancel` for it.
+ * Unread frames are held until the reader takes them. Session streams end with lag if a paused
+ * reader falls behind their bound. A stream that is left (a break, its signal) sends a `cancel`.
  */
 export class Link {
 	readonly #connection: Connection;
@@ -224,12 +229,18 @@ export class Link {
 		signal?: AbortSignal,
 		admission?: Promise<Outcome>,
 	): AsyncGenerator<SessionEvent> {
-		return this.#stream(frame, (r) => ("event" in r ? r.event : undefined), signal, admission);
+		return this.#stream(
+			frame,
+			(r) => ("event" in r ? r.event : undefined),
+			signal,
+			admission,
+			"session",
+		);
 	}
 
 	/** A watch's items (`#stream`): the snapshot frame, if any, then the events. */
 	watch(frame: Outgoing, signal: AbortSignal): AsyncGenerator<WatchItem> {
-		return this.#stream(frame, watchItemOf, signal);
+		return this.#stream(frame, watchItemOf, signal, undefined, "session");
 	}
 
 	/**
@@ -292,41 +303,60 @@ export class Link {
 	 * most `bytes` of items, counted as a frame is (`jsonBytes`), and past it drops what it holds for one `reset(latest)`,
 	 * which each later item moves on to its own cursor until the reader takes it. An abort cancels
 	 * the request at once; a resumable stream drops held items, and other streams drain only the
-	 * items already held.
+	 * items already held. A Session stream that exceeds its budget cancels upstream at once, then
+	 * reports lag after its accepted prefix, so replay that outpaces the reader still advances.
 	 */
 	async *#stream<T>(
 		frame: Outgoing,
 		take: (response: Response) => T | undefined,
 		signal?: AbortSignal,
 		admission?: Promise<Outcome>,
-		resumable?: { readonly bytes: number; reset(latest: T): T },
+		bound?: "session" | { readonly bytes: number; reset(latest: T): T },
 	): AsyncGenerator<T> {
 		if (admission !== undefined && !(await this.#admitted(admission, signal))) return;
 		const queue: { readonly item: T; readonly size: number }[] = [];
 		let held = 0;
 		// Set while the queue is only the reset an overflow left, which the reader has not taken.
 		let overflowed = false;
-		const hold = (item: T) => {
-			const size = resumable === undefined ? 0 : jsonBytes(item);
+		const resumable = typeof bound === "object" ? bound : undefined;
+		const hold = (item: T, size: number) => {
 			queue.push({ item, size });
 			held += size;
+		};
+		const accept = (item: T): boolean => {
+			let size = 0;
+			if (bound === "session") size = retainedJsonBytes(item, Infinity);
+			else if (resumable !== undefined) size = jsonBytes(item);
+			// Accept one item even if a transport permits a frame larger than this budget.
+			if (
+				bound === "session" &&
+				(!Number.isFinite(size) ||
+					queue.length >= UNREAD_SESSION_ITEMS ||
+					(queue.length > 0 && held + size > UNREAD_SESSION_BYTES))
+			)
+				return false;
+			if (!overflowed) hold(item, size);
+			if (resumable !== undefined && (overflowed || held > resumable.bytes)) {
+				queue.length = 0;
+				held = 0;
+				const reset = resumable.reset(item);
+				hold(reset, jsonBytes(reset));
+				overflowed = true;
+			}
+			return true;
 		};
 		let end: { readonly error?: Error } | undefined;
 		let wake: () => void = () => undefined;
 		const id = this.#open(frame, {
-			frame(response) {
+			frame: (response) => {
 				const item = take(response);
-				if (item !== undefined) {
-					if (!overflowed) hold(item);
-					if (resumable !== undefined && (overflowed || held > resumable.bytes)) {
-						queue.length = 0;
-						held = 0;
-						hold(resumable.reset(item));
-						overflowed = true;
-					}
-				} else {
+				if (item === undefined) {
 					const error = errorOf(response);
 					end = error ? { error } : {};
+					if (error || "end" in response) this.#pending.delete(response.id);
+				} else if (!accept(item)) {
+					end = { error: new SessionLaggedError() };
+					if (this.#pending.delete(response.id)) this.#cancel(response.id);
 				}
 				wake();
 			},

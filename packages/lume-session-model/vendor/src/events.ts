@@ -3,6 +3,14 @@ import { type EventsOptions, type SessionEventType, sessionEventTypes } from "./
 /** The members of `EventsOptions` a wire client can send; `signal` is its own `cancel`. */
 const OPTION_FIELDS: ReadonlySet<string> = new Set(["after", "types", "live", "signal"]);
 
+/** The reader lagged. Resume a Session stream after the last recorded cursor you consumed. */
+export class SessionLaggedError extends Error {
+	constructor(message = "The Session stream exceeded its unread event limit.") {
+		super(message);
+		this.name = "SessionLaggedError";
+	}
+}
+
 /** Whether `options` is a plain options object: `undefined`, `null`, scalars and arrays are not. */
 export function isEventsOptions(options: unknown): options is EventsOptions {
 	return typeof options === "object" && options !== null && !Array.isArray(options);

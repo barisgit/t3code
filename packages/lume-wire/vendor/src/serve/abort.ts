@@ -63,16 +63,14 @@ export async function* relayed<T>(
 	signal: AbortSignal,
 ): AsyncGenerator<T> {
 	const reader = source[Symbol.asyncIterator]();
-	const aborted = new Promise<"aborted">((wake) => {
-		if (signal.aborted) wake("aborted");
-		signal.addEventListener("abort", () => wake("aborted"), { once: true });
-	});
 	try {
-		for (;;) {
-			const next = await Promise.race([reader.next(), aborted]);
-			if (next === "aborted" || next.done === true) return;
+		while (!signal.aborted) {
+			const next = await untilAborted(reader.next(), signal);
+			if (next.done === true) return;
 			yield next.value;
 		}
+	} catch (error) {
+		if (!signal.aborted) throw error;
 	} finally {
 		reader.return?.().catch(() => undefined);
 	}

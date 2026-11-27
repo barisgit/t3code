@@ -70,11 +70,10 @@ import type {
 import type { ErrorBody } from "../frames";
 
 /**
- * The protocol a hello names. A list leaves a root that is no fork out until it is touched, and an
- * open's or a list's checkout may name a folder alone, on the host's own machine; a peer speaking
+ * The protocol a hello names. A Session event stream can end with `lagged`; a peer speaking
  * another version is refused before dispatch.
  */
-export const protocolVersion = 21;
+export const protocolVersion = 22;
 
 /** @asType integer
  * @minimum 0

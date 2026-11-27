@@ -11,13 +11,44 @@ export type Json = JsonPrimitive | readonly Json[] | JsonObject;
  * holding `undefined` is absent, as JSON encoding drops it.
  */
 export function isJsonValue(value: unknown): value is Json {
+	return inspectJson(value);
+}
+
+/** Estimates storage for plain JSON data without encoding it; non-data and over-budget values are infinite. */
+export function retainedJsonBytes(value: unknown, limit: number): number {
+	const budget = { limit, bytes: 0 };
+	return inspectJson(value, budget) ? budget.bytes : Infinity;
+}
+
+interface Budget {
+	readonly limit: number;
+	bytes: number;
+}
+
+function charge(
+	budget: Budget | undefined,
+	value: unknown,
+	key?: string | symbol | number,
+): boolean {
+	if (budget === undefined) return true;
+	// Include a slot for the value and two bytes per code unit; this is a resource estimate,
+	// not JSON wire size or a runtime's object layout.
+	budget.bytes +=
+		16 +
+		(typeof value === "string" ? value.length * 2 : 0) +
+		(typeof key === "string" ? key.length * 2 : 0);
+	return budget.bytes <= budget.limit;
+}
+
+function inspectJson(value: unknown, budget?: Budget): boolean {
+	if (!charge(budget, value)) return false;
 	if (isJsonPrimitive(value)) return true;
 
 	// A depth-first walk on an explicit stack: decoded JSON can nest deeper than the call stack
 	// allows recursion to follow. `path` holds the containers being visited, so a container met
 	// again inside itself is a cycle, while one shared by two siblings is not.
 	const walk: Walk = { path: new Set(), open: [] };
-	if (!enter(walk, value)) return false;
+	if (!enter(walk, value, budget)) return false;
 
 	for (let top = walk.open.at(-1); top !== undefined; top = walk.open.at(-1)) {
 		const { container, keys } = top;
@@ -32,12 +63,12 @@ export function isJsonValue(value: unknown): value is Json {
 		const key = keys === undefined ? top.next : (keys[top.next] as string | symbol);
 		top.next += 1;
 		const child = dataValue(container, key);
-		if (child === NOT_DATA) return false;
+		if (child === NOT_DATA || !charge(budget, child, key)) return false;
 
 		// An object field holding `undefined` is absent, as JSON encoding drops it; an array
 		// element of `undefined` encodes as `null`, which is not what a reader holding it sees.
 		if (child === undefined && keys !== undefined) continue;
-		if (!isJsonPrimitive(child) && !enter(walk, child)) return false;
+		if (!isJsonPrimitive(child) && !enter(walk, child, budget)) return false;
 	}
 	return true;
 }
@@ -84,19 +115,21 @@ function dataValue(container: object, key: string | symbol | number): unknown {
  * anything else a JSON encoding would change. An array holds exactly its indices (and `length`),
  * so no hole, named field or symbol; an object must be a plain one, whose keys are all strings.
  */
-function enter(walk: Walk, value: unknown): boolean {
+function enter(walk: Walk, value: unknown, budget?: Budget): boolean {
 	if (typeof value !== "object" || value === null || walk.path.has(value)) return false;
 
 	// A class instance such as a Date encodes as something else (or as `{}`), not as itself.
 	const prototype: unknown = Object.getPrototypeOf(value);
-	const keys = Reflect.ownKeys(value);
 	if (Array.isArray(value)) {
 		// Every index below the length is checked as it is walked, so the extra key is `length`.
 		const length = value.length;
-		if (prototype !== Array.prototype || keys.length !== length + 1) return false;
+		if (prototype !== Array.prototype) return false;
+		if (budget !== undefined && length * 16 > budget.limit - budget.bytes) return false;
+		if (Reflect.ownKeys(value).length !== length + 1) return false;
 		walk.open.push({ container: value, keys: undefined, size: length, next: 0 });
 	} else {
 		if (prototype !== Object.prototype && prototype !== null) return false;
+		const keys = Reflect.ownKeys(value);
 		walk.open.push({ container: value, keys, size: keys.length, next: 0 });
 	}
 	walk.path.add(value);

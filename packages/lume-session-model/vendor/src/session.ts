@@ -285,7 +285,17 @@ export type SessionEvent =
 			 * cursor of the last recorded event of the log at that point (absent for an empty log): a
 			 * reader that filtered events out resumes after it without reading them again.
 			 */
-			| { readonly type: "caught-up"; readonly head?: string }
+			| {
+					readonly type: "caught-up";
+					readonly head?: string;
+					/** A replay checkpoint before a terminal lag error, not readiness to follow live. */
+					readonly lagged?: true;
+					/** Current status when following and status is requested; subsequent statuses follow it. */
+					readonly current?: {
+						readonly status: SessionStatus;
+						readonly waitingFor?: WaitingForSlot;
+					};
+			  }
 	  ));
 
 /** A `SessionEvent`'s `type`. */
@@ -425,7 +435,10 @@ export interface Submission<O> {
 	accepted(): Promise<Receipt>;
 	/** The result of the run this item opened or joined; a wait the run opens arrives first as a `wait` event of `events()`. */
 	result(): Promise<O>;
-	/** The events of that run, from its start; finite. Leaving the loop or `signal` stops reading only; `abort()` stops the run. */
+	/**
+	 * The events of that run, from its start; finite. Leaving, `signal` or `SessionLaggedError`
+	 * stops reading only. The result is still available; use `Session.events` to resume the log.
+	 */
 	events(options?: { readonly signal?: AbortSignal }): AsyncIterable<SessionEvent>;
 	withdraw(): Promise<"withdrawn" | "already-consumed">;
 	/** Stops the run this item opened or joined, as `run.abort()` does at L2; the inbox keeps its other items. */
@@ -472,7 +485,9 @@ export interface Session<I = Json, O = Json> {
 	 * follows live, until `signal` aborts or the loop breaks; either stops reading only. With
 	 * `types` only events of those types are given, and with `live: false` the stream ends at
 	 * `caught-up` (`EventsOptions`). A cursor this Session cannot have given, an unknown type or
-	 * an option it does not have throws `TypeError`.
+	 * an option it does not have throws `TypeError`. If the reader lags, the stream rejects with
+	 * `SessionLaggedError`; reopen after the last recorded cursor or caught-up head you consumed.
+	 * Live-only events have no replay.
 	 */
 	events(options?: EventsOptions): AsyncIterable<SessionEvent>;
 	/**
@@ -480,7 +495,7 @@ export interface Session<I = Json, O = Json> {
 	 * first, then the events after the snapshot's `after`; with `after`, the events after it. Either
 	 * way the events are those `events({ after, types })` gives for the fold's types, live. A fold
 	 * the host does not serve at that version rejects with `UnservedFoldError` before any item; a
-	 * kernel's own handle serves none.
+	 * kernel's own handle serves none. `SessionLaggedError` ends only this read; resume with `after`.
 	 */
 	watch(options: WatchOptions): AsyncIterable<WatchItem>;
 	/**

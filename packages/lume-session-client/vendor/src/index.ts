@@ -14,6 +14,7 @@ export type {
 	HostDataWatch,
 	SettingsClient,
 } from "@repo/session-model";
+export { SessionLaggedError } from "@repo/session-model";
 export type { CatalogQuery, CatalogReads, CatalogWatch } from "./catalog";
 export {
 	type CatalogChange,

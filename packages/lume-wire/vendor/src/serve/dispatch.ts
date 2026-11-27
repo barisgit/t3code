@@ -10,6 +10,7 @@ import {
 	operationScopes,
 	type Scope,
 	type Session,
+	SessionLaggedError,
 	UnknownUnitError,
 	UnservedFoldError,
 } from "@repo/session-model";
@@ -70,6 +71,7 @@ function failed(id: number, error: unknown): Response {
 	const run = runFailureOf(error);
 	if (run !== undefined) return { id, error: { code: "run", message, ...run } };
 	if (deletedBy(error)) return { id, error: { code: "deleted", message } };
+	if (error instanceof SessionLaggedError) return { id, error: { code: "lagged", message } };
 	if (error instanceof UnservedFoldError) {
 		const path = error.reason === "unserved-fold" ? "#/args/0/fold" : "#/args/0/version";
 		return { id, error: { code: "not-found", message, detail: { reason: error.reason, path } } };

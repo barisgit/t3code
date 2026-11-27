@@ -185,9 +185,10 @@ export const sessionOrders: Readonly<Record<SessionOrder, true>> = { id: true, r
 export interface SessionPage {
 	readonly items: readonly SessionInfo[];
 	/**
-	 * Where the page's last Session stands (`cursorAfter`), given only when another Session follows;
-	 * ask again with it as the query's `cursor`. Made from a row the page gave, it names nothing the
-	 * reader was not shown.
+	 * Where the page's last Session stands (`cursorAfter`), given only when another Session follows,
+	 * or, while an index rebuilt without the logs is caught up, a root whose log the page did not
+	 * read, so the page after it may be empty; ask again with it as the query's `cursor`. Made from
+	 * a row the page gave, it names nothing the reader was not shown.
 	 */
 	readonly cursor?: string;
 }

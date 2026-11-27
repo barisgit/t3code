@@ -338,7 +338,7 @@ export class FakeSession {
 			}
 			if (!caughtUp) {
 				caughtUp = true;
-				yield this.#caughtUp();
+				yield this.#caughtUp(live && (types === undefined || types.has("status")));
 				if (!live) return;
 				continue;
 			}
@@ -348,11 +348,12 @@ export class FakeSession {
 	}
 
 	/** `caught-up` with the cursor of the log's last recorded event as its `head`. */
-	#caughtUp(): SessionEvent {
+	#caughtUp(withStatus: boolean): SessionEvent {
 		const head = this.log.findLast((logged) => !logged.live)?.event;
 		return {
 			seq: this.lastSeq,
 			type: "caught-up",
+			...(withStatus && { current: { status: this.status } }),
 			...(head !== undefined && "cursor" in head ? { head: head.cursor } : {}),
 		};
 	}

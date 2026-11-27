@@ -29,6 +29,7 @@ export {
 	jsonEqual,
 	jsonOutput,
 	optionalJsonOutput,
+	retainedJsonBytes,
 	type StoredJson,
 	storedJson,
 	thrownReason,

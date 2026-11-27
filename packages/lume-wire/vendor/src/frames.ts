@@ -91,6 +91,7 @@ export type ErrorCode =
 	| "unavailable"
 	| "refused"
 	| "deleted"
+	| "lagged"
 	| "too-large";
 
 /** Optional machine-readable context, additive to the stable code and message. */
@@ -102,7 +103,8 @@ export interface ErrorDetail {
 /**
  * What an `error` frame carries. `invalid` is a malformed request, `refused` an input the
  * Session's harness did not accept, `deleted` a Session that was deleted, which is never made
- * again, and `too-large` an answer that does not fit in one frame. A run that ended with a failure is `run`, with the item whose
+ * again, `lagged` a reader that fell behind, and `too-large` an answer that does not fit in one
+ * frame. A run that ended with a failure is `run`, with the item whose
  * run it was and the `Failure` itself, an abort included (kind `aborted`).
  */
 export type ErrorBody =

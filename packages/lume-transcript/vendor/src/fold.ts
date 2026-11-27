@@ -115,11 +115,17 @@ function apply(state: TranscriptState, event: SessionEvent): boolean {
 			return closedWaits(state, event);
 		case "reasoning":
 			return readReasoning(state, event);
+		case "caught-up": {
+			// A new subscription does not replay live reasoning. Do not join its suffix to a
+			// possibly noncontiguous prefix left from the previous subscription.
+			let cleared = false;
+			for (const run of state.reading.values()) cleared = endThinking(state, run) || cleared;
+			return cleared;
+		}
 		// Live text reaches the run's reader in `step`; Calls are read from their records, and steps
 		// from their recorded entries.
 		case "text":
 		case "child":
-		case "caught-up":
 		case "boundary":
 		case "continued":
 		case "fallback":

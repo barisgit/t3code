@@ -25,6 +25,12 @@ export interface Watcher<S, I, V>
 	/** Reads every input of a batch, such as a replay, and tells the listeners once. */
 	readAll(inputs: Iterable<I>): boolean;
 	/**
+	 * The sole writer reduces a replay as it arrives, then notifies once, even when the source
+	 * ended with an error after delivering a prefix. The writer must await this before feeding
+	 * more inputs through the watcher.
+	 */
+	batch<T>(write: (fold: Pick<Folder<S, I>, "read" | "load">) => Promise<T>): Promise<T>;
+	/**
 	 * Carries on from `from` in place of everything read (`Folder.load`), then reads `inputs`, and
 	 * tells the listeners once. Returns false, changing nothing and reading nothing, when the fold
 	 * does not load `from`.
@@ -78,6 +84,22 @@ export function watch<S, I, V>(
 			for (const input of inputs) changed = folded.read(input) || changed;
 			if (changed || folded.pageGeneration !== generation) tell();
 			return changed;
+		},
+		async batch(write) {
+			const generation = folded.pageGeneration;
+			let changed = false;
+			try {
+				return await write({
+					read(input) {
+						const applied = folded.read(input);
+						changed ||= applied;
+						return applied;
+					},
+					load: (snapshot) => folded.load(snapshot),
+				});
+			} finally {
+				if (changed || folded.pageGeneration !== generation) tell();
+			}
 		},
 		load(snapshot, inputs = []) {
 			if (!folded.load(snapshot)) return false;
