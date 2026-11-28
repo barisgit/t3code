@@ -32,6 +32,7 @@ import {
 import { LUME_PROVIDER, lumeCall, lumeProtocolError } from "./errors.ts";
 import { enforceLumePolicy } from "./policy.ts";
 import { lumeInputText } from "./projection.ts";
+import { makeLumeBackground } from "./background.ts";
 import { makeLumeChildren } from "./children.ts";
 import { makeLumeRecords } from "./records.ts";
 import { makeLumeRegistration } from "./registration.ts";
@@ -242,6 +243,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         wait: (turn, part) =>
           waits.apply(part, { threadId: records.thread?.appThreadId ?? turn.input.threadId, turn }),
       });
+      const background = makeLumeBackground();
       const onChange = () => {
         if (changeQueued || closed) return;
         changeQueued = true;
@@ -269,6 +271,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
           lastError: null,
         } satisfies OrchestrationV2ProviderSession,
         pendingBackgroundWork: () => runner.pendingBackgroundWork || children.running,
+        pendingBackgroundTasks: () => background.tasks,
       });
       const registration = makeLumeRegistration({
         ...context,
@@ -295,6 +298,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         scope,
         threadId: input.threadId,
         waits,
+        background,
         continuations: options.continuationRequests,
         wakeMessageId: (wake) =>
           idAllocator.derive.messageFromProviderItem({

@@ -1,4 +1,5 @@
 import type {
+  OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderSession,
   OrchestrationV2ProviderThread,
 } from "@t3tools/contracts";
@@ -12,6 +13,8 @@ export interface LumeRecordsContext extends Pick<LumeItemContext, "driver" | "em
   readonly session: OrchestrationV2ProviderSession;
   /** Whether released Calls of ended turns still run, which keeps their T3 runs open. */
   readonly pendingBackgroundWork: () => boolean;
+  /** The Session's Calls that run on in the background, as the thread lists them. */
+  readonly pendingBackgroundTasks: () => ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
 }
 
 /**
@@ -42,7 +45,12 @@ export function makeLumeRecords(context: LumeRecordsContext) {
 
   const updateThread = Effect.fnUntraced(function* (patch: Partial<OrchestrationV2ProviderThread>) {
     if (!thread) return;
-    thread = { ...thread, ...patch, updatedAt: yield* DateTime.now };
+    thread = {
+      ...thread,
+      ...patch,
+      pendingBackgroundTasks: context.pendingBackgroundTasks(),
+      updatedAt: yield* DateTime.now,
+    };
     yield* emit({
       type: "provider_thread.updated",
       driver,

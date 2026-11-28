@@ -71,6 +71,7 @@ The projection, by lume read:
 | Another running turn, or a run linked to one by a late result | A `ProviderContinuationRequests` offer; the continuation turn adopts the run            |
 | A run that reaches `held`                                     | The turn fails; the next send calls `recover("cancel")` first, as lume's ACP route does |
 | A tool part with `yielded`                                    | Its tool item stays running past the turn's terminal                                    |
+| A running tool part with `yielded`, and `detached` or not     | A `pendingBackgroundTasks` entry, `awaited` unless `detached`; Stop cancels its Call    |
 | A wait part whose `wait.meta.kind` is `questions`             | A `user_input` runtime request; answers go to `complete`, a decline to `cancelCall`     |
 | A tool part's `children`                                      | A subagent whose child thread shows the child's turns live, from its `transcript` watch |
 | A `compaction` part, or a compact turn's result               | A `compaction` item                                                                     |

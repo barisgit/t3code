@@ -13,6 +13,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import type { LumeBackground } from "./background.ts";
 import { lumeCall, lumeProtocolError } from "./errors.ts";
 import { lumeTurnOutcome, lumeTurnTokenUsage, type LumeTurnOutcome } from "./projection.ts";
 import type { LumeRecords } from "./records.ts";
@@ -37,6 +38,8 @@ export interface LumeTurnRunnerContext extends Pick<
   readonly eventPermit: Semaphore.Semaphore;
   readonly items: LumeTurnItems;
   readonly records: LumeRecords;
+  /** The Session's roster of background Calls, which the thread lists. */
+  readonly background: LumeBackground;
   readonly registration: Pick<LumeRegistration, "attachment" | "session" | "valid">;
   readonly waits: Pick<LumeWaits, "apply">;
   /** The message a wake's continuation run carries, stable for the run it adopts. */
@@ -85,7 +88,7 @@ export interface LumeContinuations {
  * T3 until they settle.
  */
 export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
-  const { driver, idAllocator, emit, items, records, registration } = context;
+  const { driver, idAllocator, emit, items, records, registration, background } = context;
   let active: LumeTurn | undefined;
   let turns: PersistentList<TurnView> | undefined;
   /** The keys T3 sent its inputs under: their turns are T3's own, never wakes. */
@@ -311,6 +314,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       previous === undefined
         ? Array.from({ length: view.turns.length }, (_, index) => index)
         : view.turns.changes(previous);
+    let roster = false;
     for (const index of changed) {
       const turnView = view.turns.at(index);
       if (turnView === undefined) continue;
@@ -319,12 +323,14 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       for (const [run, part] of changedParts(
         before?.item === turnView.item ? before : undefined,
         turnView,
-      ))
+      )) {
+        if (part.kind === "tool") roster = background.update(part) || roster;
         if (part.kind === "wait" && !shows(turnView, run))
           yield* context.waits.apply(part, {
             threadId: records.thread?.appThreadId ?? active?.input.threadId ?? context.threadId,
             turn: placeOf(turnView),
           });
+      }
       yield* projectLingering(turnView);
       const turn = active;
       const run = turn === undefined ? undefined : lumeRunOf(turn.source, turnView);
@@ -334,6 +340,9 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     // The Session's own status while a turn runs: `waiting` while its run awaits a wait.
     if (active !== undefined && (view.status === "running" || view.status === "waiting"))
       yield* records.updateSession(view.status);
+    // An idle Session waits on nothing, so no awaited Call it lists still runs.
+    if (view.status === "idle") roster = background.idle() || roster;
+    if (roster) yield* records.updateThread({});
   });
 
   /** The run `source` names in the transcript as it stands now. */
@@ -507,11 +516,9 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     );
   });
 
-  /** Cancels in lume every released Call an ended turn still shows running; lume settles them. */
+  /** Cancels in lume every Call the roster lists running; lume settles them, which clears it. */
   const cancelReleased = Effect.fnUntraced(function* () {
-    const calls = [...lingering.values()].flatMap((ended) =>
-      [...ended].flatMap((turn) => [...turn.background.values()]),
-    );
+    const calls = background.calls;
     if (calls.length === 0) return;
     const session = yield* lumeCall("session", () => registration.session());
     for (const call of calls)
@@ -584,6 +591,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       for (const ended of lingering.values())
         for (const turn of ended) yield* items.abandon(turn, "interrupted");
       lingering.clear();
+      background.clear();
     }),
     start,
     steer,

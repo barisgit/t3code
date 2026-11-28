@@ -61,8 +61,9 @@ session that ran without a preset keeps the preset chosen since: lume cannot cle
   to lume; dismissing cancels the question. After T3 Code restarts, a question lume still holds
   can only be dismissed in T3 Code: lume keeps waiting, and the question returns once the thread
   next connects to lume. Answer it to close it in lume.
-- A tool call lume moves to the background keeps its card running after the turn ends, and the
-  thread shows pending work until it finishes.
+- A tool call lume moves to the background keeps its card running after the turn ends and is
+  listed as background work: the thread shows Waiting until it finishes. A service (`bash` with
+  `service`, such as a dev server) is listed too but leaves the thread Completed. Stop cancels them.
 - Agents a tool starts appear as subagents with their own thread, prompt and result.
 - Compactions appear as compaction items.
 - Work lume starts without a T3 Code message (a background result arriving, an answered question,
