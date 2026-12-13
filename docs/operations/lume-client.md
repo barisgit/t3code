@@ -1,7 +1,7 @@
-# Sync the private lume client
+# Sync the lume client
 
-These copies contain private lume code. Keep this fork private; do not push them to the public
-upstream or open an upstream PR.
+These copies are lume code, not T3 Code's. They live on this fork's branch only; do not push them
+to the upstream repository or open an upstream PR.
 
 From the fork root:
 
