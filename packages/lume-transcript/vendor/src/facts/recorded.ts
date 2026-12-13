@@ -10,6 +10,9 @@ import {
 	deliveryOf,
 	type Entry,
 	isExtensionModelCall,
+	NOTICE_KIND,
+	NOTICE_OWNER,
+	noticeOf,
 	recordedSelection,
 	type Selection,
 	switched,
@@ -23,7 +26,7 @@ import { addRecord } from "../parts";
 import { stepResponse } from "../response";
 import type { RecordPart, TranscriptState } from "../state";
 import { changed } from "../turns";
-import type { DeliveryPart, ModelUse, RecordedUsage } from "../view-types";
+import type { ContextUse, DeliveryPart, ModelUse, RecordedUsage } from "../view-types";
 
 // What an agent Session's runs spent and chose beside their parts: the usage and cost of each
 // recorded model Step, summed per run and for the Session as running sums, so a step costs the
@@ -110,11 +113,44 @@ export function agentEntry(
 	}
 	if (entry.kind !== AGENT_CONTEXT_EDIT) return false;
 	const name = typeof data?.name === "string" ? data.name : undefined;
-	return addPart(state, item, seq, {
+	const after = compactedContext(state, data);
+	if (after !== undefined) state.context = after;
+	const added = addPart(state, item, seq, {
 		kind: "compaction",
 		id,
 		...(name === undefined ? {} : { name }),
 		...(data === undefined ? {} : { edit: data }),
+	});
+	return added || after !== undefined;
+}
+
+/**
+ * What a compaction leaves in the context: the tokens the edit estimated for what the next step
+ * sends, for the model in effect, until a step answers with the measured input.
+ */
+function compactedContext(
+	state: TranscriptState,
+	data: JsonObject | undefined,
+): ContextUse | undefined {
+	const model = state.model?.model ?? state.context?.model;
+	if (model === undefined || !isCount(data?.tokensAfter)) return undefined;
+	return { model, inputTokens: data.tokensAfter };
+}
+
+/** A notice the host recorded stands in its run's parts where it was recorded. */
+export function noticeEntry(
+	state: TranscriptState,
+	entry: Entry,
+	item: string | undefined,
+	seq: number,
+): boolean {
+	if (entry.owner !== NOTICE_OWNER || entry.kind !== NOTICE_KIND) return false;
+	const notice = noticeOf(entry.data);
+	if (notice === undefined) return false;
+	return addPart(state, item, seq, {
+		kind: "notice",
+		id: entry.key ?? String(seq),
+		text: notice.text,
 	});
 }
 

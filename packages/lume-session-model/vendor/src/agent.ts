@@ -278,3 +278,27 @@ export function deliveryOf(data: Json | undefined): DeliveryRecord | undefined {
 		return undefined;
 	return delivery as unknown as DeliveryRecord;
 }
+
+/**
+ * A notice a host or a Session records in a turn for its reader: something about how the turn runs
+ * that the reader should see beside it, such as a role running without a model or tool it names, or
+ * a reply requested again after an interruption. Its data is `{ v, text }`, the sentence a reader
+ * shows as it is.
+ */
+export const NOTICE_OWNER = "host";
+export const NOTICE_KIND = "notice";
+
+/** The version of a notice's data; a reader leaves out any other. */
+export const NOTICE_VERSION = 1;
+
+export interface NoticeRecord {
+	readonly v: typeof NOTICE_VERSION;
+	readonly text: string;
+}
+
+/** A notice entry's data, or none when it is not one this reader reads. */
+export function noticeOf(data: Json | undefined): NoticeRecord | undefined {
+	if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+	const { v, text } = data as JsonObject;
+	return v === NOTICE_VERSION && typeof text === "string" ? { v, text } : undefined;
+}

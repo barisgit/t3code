@@ -1,4 +1,4 @@
-import type { Cost, Failure, Json, JsonObject, Usage } from "@repo/data";
+import type { Cost, Failure, Json, JsonObject, ToolResultMedia, Usage } from "@repo/data";
 import type { Degraded } from "@repo/fold";
 import type {
 	CallKind,
@@ -42,7 +42,10 @@ export interface TranscriptView {
 	 * what it ran (a fallback may differ from the selected head). Absent until either is recorded.
 	 */
 	readonly model?: ModelUse;
-	/** The latest answered step's model and the input tokens it sent: what its context held. */
+	/**
+	 * The latest answered step's model and the input tokens it sent: what its context held; after a
+	 * compaction, the tokens the edit estimated until the next step answers.
+	 */
 	readonly context?: ContextUse;
 	/**
 	 * The fields the switches that resolved asked for, merged by `switched` in `@repo/session-model`:
@@ -163,7 +166,8 @@ export type TurnPart =
 	| InputPart
 	| DeliveryPart
 	| SwitchPart
-	| CompactionPart;
+	| CompactionPart
+	| NoticePart;
 
 /** A recorded Step’s reasoning, without live timing. */
 export interface ReasoningPart {
@@ -208,6 +212,8 @@ export interface ToolPart {
 	readonly status: CallStatus;
 	/** Set once the Call yielded: its caller went on, and its result comes later. */
 	readonly yielded?: true;
+	/** Set once the Call is recorded detached: nobody waits on it, as on a service. */
+	readonly detached?: true;
 	readonly input?: Json;
 	/** Recorded value within the safety bound, and no larger than 1 KiB when text is present. */
 	readonly value?: Json;
@@ -223,6 +229,8 @@ export interface ToolPart {
 	/** The UTF-8 bytes of the whole text, given only when `text` is its head. */
 	readonly textBytes?: number;
 	readonly failure?: Failure;
+	/** The media the result named, as its Call's record holds them; `media.read` gives the bytes. */
+	readonly media?: readonly ToolResultMedia[];
 	/**
 	 * The child Sessions the `session` Calls made inside this Call started, in the order they were
 	 * made; absent while it made none.
@@ -307,6 +315,14 @@ export interface SwitchPart {
 	readonly fields: JsonObject;
 	/** Why the request did not resolve; the selection in force stayed. Absent when it switched. */
 	readonly refused?: string;
+}
+
+/** A notice the host recorded in the run, a sentence its reader shows as it is. */
+export interface NoticePart {
+	readonly kind: "notice";
+	/** The notice entry's key, unique in the Session. */
+	readonly id: string;
+	readonly text: string;
 }
 
 /** A compaction the run recorded: from here on the model reads the compacted history. */

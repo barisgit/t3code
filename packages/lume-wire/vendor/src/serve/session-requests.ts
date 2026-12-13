@@ -1,5 +1,10 @@
 import type { Json } from "@repo/data";
-import { checkedEvents, type SessionEvent, type WatchItem } from "@repo/session-model";
+import {
+	checkedEvents,
+	InputRefused,
+	type SessionEvent,
+	type WatchItem,
+} from "@repo/session-model";
 import {
 	RemoteError,
 	type Request,
@@ -23,9 +28,9 @@ async function valueReply(
 	return { id, value: json(await untilAborted(pending, signal)) };
 }
 
-/** What the kernel throws for an input its harness does not accept (`TypeError`), as a refusal. */
+/** An input the Session refused outright (`InputRefused`) answers as the `refused` code. */
 function refusal(error: unknown): never {
-	throw error instanceof TypeError ? new RemoteError("refused", error.message) : error;
+	throw error instanceof InputRefused ? new RemoteError("refused", error.message) : error;
 }
 
 /** Relays a Session's events as `event` frames, then `end`. */
@@ -171,7 +176,10 @@ export async function* sessionFrame(
 			case "compact":
 				yield await valueReply(
 					id,
-					attachments.find(request.session, request.attachment).compact(...request.args),
+					attachments
+						.find(request.session, request.attachment)
+						.compact(...request.args)
+						.catch(refusal),
 					signal,
 				);
 				return;

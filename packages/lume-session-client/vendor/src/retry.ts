@@ -1,4 +1,4 @@
-import { ConnectError } from "./link";
+import { ConnectError } from "./request";
 
 // When the client tries again and how long it waits: one classification of failures for the link
 // and its watches, the delay between attempts, and the clock that waits it out.

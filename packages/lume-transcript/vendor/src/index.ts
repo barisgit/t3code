@@ -41,6 +41,7 @@ export type {
 	LinkedRunView,
 	LiveThinking,
 	ModelUse,
+	NoticePart,
 	ReasoningPart,
 	RecordedUsage,
 	SwitchPart,

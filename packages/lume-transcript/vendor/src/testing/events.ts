@@ -1,4 +1,4 @@
-import type { Failure, Json, JsonObject } from "@repo/data";
+import type { Failure, Json, JsonObject, ToolResultMedia } from "@repo/data";
 import {
 	AGENT_CONTEXT_EDIT,
 	AGENT_DELIVERY,
@@ -10,6 +10,8 @@ import {
 	type CallStatus,
 	type Delivery,
 	type Entry,
+	NOTICE_KIND,
+	NOTICE_OWNER,
 	type SessionEvent,
 } from "@repo/session-model";
 
@@ -32,11 +34,16 @@ export function recordedAt(seq: number): string {
 
 type Recorded = Extract<SessionEvent, { readonly cursor: string }>;
 
+/** What the kernel records beside a tool Call's outcome: the model's text and the result's media. */
+type Beside = { readonly text?: string; readonly media?: readonly ToolResultMedia[] };
+
 /** The outcome of a tool Call, as the kernel records it. */
-export type Settled =
-	| { readonly status: "done"; readonly value: Json; readonly text?: string }
-	| { readonly status: "failed"; readonly failure: Failure; readonly text?: string }
-	| { readonly status: "cancelled" | "unknown"; readonly text?: string };
+export type Settled = Beside &
+	(
+		| { readonly status: "done"; readonly value: Json }
+		| { readonly status: "failed"; readonly failure: Failure }
+		| { readonly status: "cancelled" | "unknown" }
+	);
 
 /** A Session's log as it is written, and the events a live reader receives from it. */
 export class EventLog {
@@ -236,14 +243,23 @@ export class EventLog {
 		this.#entry(AGENT_STEER, data, { key: `${item}/${key}`, run: item, owner: AGENT_OWNER });
 	}
 
-	/** The context edit of a compaction the run recorded. */
-	compaction(item: string, name: string): void {
-		const data = { name, replace: [], with: [] };
+	/** The context edit of a compaction the run recorded, with the `extra` fields it records. */
+	compaction(item: string, name: string, extra: JsonObject = {}): void {
+		const data = { ...extra, name, replace: [], with: [] };
 		this.#entry(AGENT_CONTEXT_EDIT, data, {
 			key: `${item}/compaction`,
 			run: item,
 			owner: AGENT_OWNER,
 		});
+	}
+
+	/** A notice the host recorded in the run of `item`, version `v`. */
+	notice(item: string, text: string, v = 1): void {
+		this.#entry(
+			NOTICE_KIND,
+			{ v, text },
+			{ key: `${item}/notice`, run: item, owner: NOTICE_OWNER },
+		);
 	}
 
 	stepIntent(item: string, call: string, parent?: string): void {
@@ -369,6 +385,11 @@ export class EventLog {
 	 */
 	settle(item: string, call: string, settled: Settled): string {
 		const at = this.#settle(item, call, settled);
+		const { media } = settled;
+		if (media !== undefined)
+			this.#entry("call.media", { media }, { key: `${item}/${call}/media`, run: item }, [
+				{ type: "call", call: this.#update(item, call, { media }) },
+			]);
 		if (settled.text !== undefined)
 			this.#entry(
 				"call.model",
@@ -383,6 +404,13 @@ export class EventLog {
 	release(item: string, call: string): string {
 		return this.#entry("call.released", null, { key: `${item}/${call}/released`, run: item }, [
 			{ type: "call", call: this.#update(item, call, { yielded: true }) },
+		]);
+	}
+
+	/** The released Call recorded detached: nobody waits on it, as on a service. */
+	detach(item: string, call: string): string {
+		return this.#entry("call.detached", null, { key: `${item}/${call}/detached`, run: item }, [
+			{ type: "call", call: this.#update(item, call, { detached: true }) },
 		]);
 	}
 

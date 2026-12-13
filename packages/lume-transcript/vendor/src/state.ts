@@ -17,6 +17,7 @@ import type {
 	LinkedRunView,
 	LiveThinking,
 	ModelUse,
+	NoticePart,
 	ReasoningPart,
 	RecordedUsage,
 	SwitchPart,
@@ -212,6 +213,7 @@ export type RecordPart =
 	| DeliveryPart
 	| SwitchPart
 	| CompactionPart
+	| NoticePart
 	| ReasoningPart;
 
 export type AssistantPart = TextPart | ReasoningPart;

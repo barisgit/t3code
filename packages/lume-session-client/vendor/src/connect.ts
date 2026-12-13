@@ -35,8 +35,9 @@ import {
 	RemoteError,
 } from "@repo/wire";
 import { type ClientLimits, clientLimits } from "./limits";
-import { ConnectError, Link, unwrap } from "./link";
+import { Link } from "./link";
 import { RemoteSession } from "./remote-session";
+import { ConnectError, unwrap } from "./request";
 
 /** One client operation; its value is what the server's dispatch encoded for it (`ClientValue`). */
 async function call<Op extends ClientOp>(

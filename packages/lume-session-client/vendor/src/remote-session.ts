@@ -24,7 +24,8 @@ import {
 	type SubmissionFrame,
 	type SubmissionValue,
 } from "@repo/wire";
-import { type Link, type Outcome, unwrap } from "./link";
+import type { Link } from "./link";
+import { type Outcome, unwrap } from "./request";
 
 type Args<M extends SessionOp> = Extract<SessionFrame, { readonly method: M }>["args"];
 

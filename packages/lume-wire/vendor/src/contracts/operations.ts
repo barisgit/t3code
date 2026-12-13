@@ -71,10 +71,11 @@ import type { ErrorBody } from "../frames";
 
 /**
  * The protocol a hello names. A Session event stream can end with `lagged`, action output with a
- * `lagged` frame before its result, and an operation stream with a `lagged` failure; a peer
+ * `lagged` frame before its result, and an operation stream with a `lagged` failure; a Call its
+ * body released (a service) reads `detached`, so a client tells it from work it waits on; a peer
  * speaking another version is refused before dispatch.
  */
-export const protocolVersion = 23;
+export const protocolVersion = 24;
 
 /** @asType integer
  * @minimum 0

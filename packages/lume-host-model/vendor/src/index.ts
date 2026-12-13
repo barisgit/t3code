@@ -24,6 +24,7 @@ export {
 } from "./client";
 export type { EntryRead, EntryRecord } from "./entries";
 export { checkoutKey, queryKey, type SessionKey, sessionKeys, workspaceKey } from "./keys";
+export { recordedRoleId } from "./role-id";
 export {
 	type HostName,
 	type Preset,

@@ -14,7 +14,7 @@ export type {
 	HostDataWatch,
 	SettingsClient,
 } from "@repo/session-model";
-export { LaggedError } from "@repo/session-model";
+export { LaggedError, RunHeld } from "@repo/session-model";
 export type { CatalogQuery, CatalogReads, CatalogWatch } from "./catalog";
 export {
 	type CatalogChange,
@@ -28,7 +28,6 @@ export {
 } from "./catalog-folds";
 export { type ConnectedClient, connect } from "./connect";
 export { type ClientLimits, DEFAULT_CLIENT_LIMITS } from "./limits";
-export { ConnectError } from "./link";
 export {
 	type CatalogEvent,
 	type CatalogState,
@@ -48,6 +47,7 @@ export {
 	type SessionScope,
 	type SessionsScope,
 } from "./reconnect";
+export { ConnectError } from "./request";
 export type { Clock } from "./retry";
 export {
 	type TranscriptBoundary,

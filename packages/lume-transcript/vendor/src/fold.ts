@@ -12,7 +12,7 @@ import {
 	steerOf,
 } from "@repo/session-model";
 import { withOutput } from "./bound";
-import { agentEntry, compactResult, recordedModelStep } from "./facts/recorded";
+import { agentEntry, compactResult, noticeEntry, recordedModelStep } from "./facts/recorded";
 import { endThinking, readReasoning } from "./facts/thinking";
 import { closedWaits, openedWait, waitCall } from "./facts/waits";
 import { isFinished } from "./finished";
@@ -105,7 +105,10 @@ function apply(state: TranscriptState, event: SessionEvent): boolean {
 			if (owner === "kernel") return entry(state, event, at);
 			const steered = steer(state, event.entry, event.run, event.seq);
 			const linked = unlinkedOpening(state, event.entry, event.run);
-			return agentEntry(state, event.entry, event.run, event.seq) || steered || linked;
+			const part =
+				agentEntry(state, event.entry, event.run, event.seq) ||
+				noticeEntry(state, event.entry, event.run, event.seq);
+			return part || steered || linked;
 		}
 		case "call":
 			return recordedCall(state, event, at);
@@ -444,15 +447,17 @@ function callPart(
 		...(endedAt === undefined ? {} : { endedAt }),
 	};
 
-	const { status, tool, input, value, text, failure } = record;
+	const { status, tool, input, value, text, failure, media } = record;
 	const part: ToolPart = {
 		...(before?.kind === "tool" ? before : { kind: "tool", id: record.id }),
 		status,
 		...(record.yielded ? { yielded: true as const } : {}),
+		...(record.detached ? { detached: true as const } : {}),
 		...times,
 		...(tool === undefined ? {} : { tool }),
 		...(input === undefined ? {} : { input }),
 		...(failure === undefined ? {} : { failure }),
+		...(media === undefined ? {} : { media }),
 	};
 	return withOutput(part, value, text);
 }

@@ -61,10 +61,11 @@ export interface SessionInfo {
 	readonly status: SessionStatus;
 	/** Only while the holding kernel knows this run is waiting for capacity. */
 	readonly waitingFor?: WaitingForSlot;
-	/** On an opened, held Session, whether owned durable work advanced after its latest resume.
-	 * Absent before the first resume and from catalog rows. */
+	/** On a held Session's handle or reader, whether owned durable work advanced after its latest
+	 * resume. Absent before the first resume and from catalog rows. */
 	readonly heldProgress?: boolean;
-	/** On an opened, held Session, why it is held, when that is known. Absent from catalog rows. */
+	/** On a held Session's handle, or a reader in the kernel holding it, why it is held, when that
+	 * is known. Absent from catalog rows. */
 	readonly heldReason?: RecoverHoldReason;
 	readonly parent?: string;
 	readonly meta?: Json;
@@ -127,8 +128,12 @@ export type ChildInfo = Pick<SessionInfo, "id" | "harness" | "parent" | "root" |
  */
 export interface Entry {
 	readonly seq: number;
-	/** 1, or 2 for a `call.done` that names its Call (the kernel's `CallDone`) or a `call.intent` that records `reportsTo`. */
-	readonly v: 1 | 2;
+	/**
+	 * The envelope version, 1 unless the kind says otherwise: a `call.done` that names its Call (the
+	 * kernel's `CallDone`) is 2; a `call.intent` is 2 once it records `reportsTo` and 3 once a tool
+	 * Call names its `tool.schema` entry (`CALL_INTENT_VERSION`).
+	 */
+	readonly v: 1 | 2 | 3;
 	readonly owner: string;
 	readonly kind: string;
 	readonly at: string;
@@ -156,10 +161,12 @@ export const KERNEL_OWNER = "kernel";
 export const CALL_DONE_VERSION = 2;
 
 /**
- * The envelope version of a `call.intent` entry: at 2 its data records `reportsTo`; at 1 (written
- * before) a reader takes it from `in`, else the Call's run.
+ * The envelope version of a `call.intent` entry: at 3 a tool Call's `schema` is the key of the
+ * `tool.schema` entry holding its tool's output schema, recorded once per Session for each schema
+ * the tool declares, where at 2 it held the schema itself; from 2 its data records `reportsTo`; at
+ * 1 (written before) a reader takes it from `in`, else the Call's run.
  */
-export const CALL_INTENT_VERSION = 2;
+export const CALL_INTENT_VERSION = 3;
 
 /**
  * A settled Call's record: its kind, its name (the key its code gave the Call builder, under the
@@ -325,10 +332,12 @@ export const sessionEventTypes = Object.freeze({
 } as const satisfies { readonly [T in SessionEventType]: true });
 
 /**
- * What a Session's `events` takes. `types` keeps only events of those types, filtered at the
- * source: a served client is never sent the rest, and a cursor from any stream resumes any other.
- * `caught-up` is the stream's framing, not content: it is given whatever `types` says. `live: false`
- * ends the stream after `caught-up` instead of following; omitted, it follows.
+ * What a Session's `events` takes. `after` is the cursor the stream resumes after, or `"head"` to
+ * replay nothing and follow from the log's last event when the stream opens, whose cursor
+ * `caught-up` names. `types` keeps only events of those types, filtered at the source: a served
+ * client is never sent the rest, and a cursor from any stream resumes any other. `caught-up` is the
+ * stream's framing, not content: it is given whatever `types` says. `live: false` ends the stream
+ * after `caught-up` instead of following; omitted, it follows.
  */
 export interface EventsOptions {
 	readonly after?: string;
@@ -428,6 +437,33 @@ export interface CompactOptions {
 export type CompactResult =
 	| { readonly status: "compacted"; readonly tokensBefore: number; readonly tokensAfter: number }
 	| { readonly status: "nothing-to-compact" | "unsupported" };
+
+/**
+ * An input the Session refused outright: nothing was delivered, so a sender may keep it and offer
+ * it again. `accepted()` and `result()` reject with it, in process and, as a `RemoteError` of the
+ * same `code`, over the wire. A `TypeError` so that callers that catch one keep catching it.
+ */
+export class InputRefused extends TypeError {
+	readonly code = "refused";
+
+	constructor(message: string) {
+		super(message);
+		this.name = "InputRefused";
+	}
+}
+
+/**
+ * A request the Session accepted whose run is held: it continues once `recover` resumes the run,
+ * so asking again without its `key` would do the work twice. Over the wire, the `held` code.
+ */
+export class RunHeld extends Error {
+	readonly code = "held";
+
+	constructor(message: string) {
+		super(message);
+		this.name = "RunHeld";
+	}
+}
 
 /** What `send` returns at once. Nothing is lost when a method is never called. */
 export interface Submission<O> {
@@ -544,7 +580,8 @@ export interface Session<I = Json, O = Json> {
 	 * inbox item run in its turn, after a run in progress, and settles with the compaction's result.
 	 * A `key` is unique in the Session like a send's: a repeat, also after a restart, returns that
 	 * compaction's result, also when it gave another `focus`, which the harness's compaction is
-	 * asked to keep in view. A harness without a compaction answers `unsupported`.
+	 * asked to keep in view. A harness without a compaction answers `unsupported`. While the Session's
+	 * run is held it rejects at once naming that run, since only `recover` ends it: with `InputRefused` when nothing was delivered, with `RunHeld` when the compaction was.
 	 */
 	compact(options?: CompactOptions): Promise<CompactResult>;
 	fork(options?: ForkOptions): Promise<Session<I, O>>;

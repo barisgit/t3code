@@ -1,4 +1,4 @@
-import type { Failure, Json, JsonSchema } from "@repo/data";
+import type { Failure, Json, JsonSchema, ToolResultMedia } from "@repo/data";
 
 /** The namespace of recorded model invocations, including host-internal work. */
 export const MODEL_CALL_PREFIX = "model/";
@@ -43,7 +43,10 @@ export interface CallRecord {
 	 * id. Read this, never `reportsTo` against the Session's id, which a run's item id can equal.
 	 */
 	readonly handedOff?: true;
-	/** Set once the Call is recorded detached: by its intent (a service) or a later `call.detached`. */
+	/**
+	 * Set once the Call is recorded detached, so nobody waits on it: by its intent, or a later
+	 * `call.detached`, which a body's own release (a service) records with the release.
+	 */
 	readonly detached?: true;
 	/** Set once the Call yielded: its caller went on, and its end reaches its maker later. */
 	readonly yielded?: true;
@@ -71,6 +74,8 @@ export interface CallRecord {
 	readonly reason?: string;
 	/** The text the model received for the outcome, recorded with it (`call.model`). */
 	readonly text?: string;
+	/** The media a tool Call's result named, recorded with it (`call.media`); `media.read` reads them. */
+	readonly media?: readonly ToolResultMedia[];
 	/** The result schema `resolve` validates against: an `external` callback's, a tool's output schema, a wait's. */
 	readonly schema?: JsonSchema;
 }

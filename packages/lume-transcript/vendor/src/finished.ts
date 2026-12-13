@@ -7,7 +7,9 @@ import type { TurnPart } from "./view-types";
  * - a text once its run has ended (`final`): until then a recorded batch can still extend it, as
  *   one of a stream other than the one its Step came from does after its Call is done;
  * - a tool Call `cancelled`, or in another final state of the Call machine with its model-facing
- *   `text` in, which the kernel records with the outcome but derives as a later `call` event. A
+ *   `text` in, which the kernel records with the outcome but derives as a later `call` event. The
+ *   kernel records the result's `media` (`call.media`) before that text in the same append, so
+ *   the text is the last record that changes the part and a finished part has its media. A
  *   Call whose caller gives the model no text (a harness's own tool Call, a released Call resolved
  *   from outside) is never finished: its part is read from the view;
  * - a wait Call in a final state, and for an answerable wait only after its derived close too:
@@ -36,6 +38,7 @@ export function isFinished(part: TurnPart): boolean {
 		case "delivery":
 		case "switch":
 		case "compaction":
+		case "notice":
 			return true;
 	}
 }
