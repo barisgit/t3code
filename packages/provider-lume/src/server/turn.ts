@@ -9,11 +9,16 @@ import type {
   WaitPart,
 } from "@repo/transcript";
 import type {
+  NodeId,
   OrchestrationV2ExecutionNode,
   OrchestrationV2ProviderTurn,
   OrchestrationV2TurnItemStatus,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import type * as Deferred from "effect/Deferred";
@@ -55,13 +60,23 @@ export function lumeRunOf(source: LumeSource, view: TurnView): LumeRun | undefin
   }
 }
 
-/** One T3 turn and the lume run it shows. */
-export interface LumeTurn {
-  readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
-  /** Item identities derive from it: T3's message id, or the run a wake adopted. */
+/**
+ * Where a turn's items land: a T3 run's turn, or a subagent's child thread, whose items belong to
+ * its root node and no run.
+ */
+export interface LumeItemPlace {
+  readonly threadId: ThreadId;
+  readonly runId: RunId | null;
+  readonly rootNodeId: NodeId;
+  readonly providerThreadId: ProviderThreadId | null;
+  readonly providerTurnId: ProviderTurnId | null;
+}
+
+/** What turn items need of a turn: where its items land and what of them was shown. */
+export interface LumeItemTurn {
+  /** Item identities derive from it: T3's message id, the run a wake adopted, or a child's turn. */
   readonly key: string;
-  readonly source: LumeSource;
-  readonly done: Deferred.Deferred<void>;
+  readonly place: LumeItemPlace;
   readonly ordinals: Map<string, number>;
   readonly started: Map<string, DateTime.Utc>;
   /** What each item was last published from, by item key: an unchanged source is not repeated. */
@@ -75,12 +90,19 @@ export interface LumeTurn {
   readonly background: Map<string, string>;
   /** The run as last projected. */
   view: LumeRun | undefined;
-  providerTurn: OrchestrationV2ProviderTurn;
   nextOrdinal: number;
+}
+
+/** One T3 turn and the lume run it shows. */
+export interface LumeTurn extends LumeItemTurn {
+  readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly source: LumeSource;
+  readonly done: Deferred.Deferred<void>;
+  providerTurn: OrchestrationV2ProviderTurn;
   interruptRequested: boolean;
 }
 
-export interface LumeItemContext {
+export interface LumeItemContext<T extends LumeItemTurn = LumeTurn> {
   readonly driver: ProviderDriverKind;
   readonly instanceId: ProviderInstanceId;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
@@ -88,9 +110,9 @@ export interface LumeItemContext {
   /** The lume Session that item identities are scoped to. */
   readonly sessionId: () => string;
   /** Shows a child Session a tool Call of the turn's run started. */
-  readonly startChild: (turn: LumeTurn, part: ToolPart, childId: string) => Effect.Effect<void>;
+  readonly startChild: (turn: T, part: ToolPart, childId: string) => Effect.Effect<void>;
   /** Shows a wait of the turn's run, in its place among the run's parts. */
-  readonly wait: (turn: LumeTurn, part: WaitPart) => Effect.Effect<void>;
+  readonly wait: (turn: T, part: WaitPart) => Effect.Effect<void>;
 }
 
 /**
@@ -98,23 +120,23 @@ export interface LumeItemContext {
  * then recorded under the same id) and tool calls, each placed where it first appeared. They run
  * for every view change, so they stay untraced.
  */
-export function makeLumeTurnItems(context: LumeItemContext) {
+export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: LumeItemContext<T>) {
   const { driver, idAllocator, emit } = context;
   const nativeRef = (nativeId: string) => ({ driver, nativeId, strength: "strong" as const });
-  const itemIdentity = (turn: LumeTurn, key: string) =>
+  const itemIdentity = (turn: LumeItemTurn, key: string) =>
     `${context.instanceId}:${context.sessionId()}:${turn.key}:${key}`;
 
-  const baseItem = (turn: LumeTurn, key: string, time: DateTime.Utc) => {
+  const baseItem = (turn: LumeItemTurn, key: string, time: DateTime.Utc) => {
     if (!turn.ordinals.has(key)) turn.ordinals.set(key, turn.nextOrdinal++);
     if (!turn.started.has(key)) turn.started.set(key, time);
     const identity = itemIdentity(turn, key);
     return {
       id: idAllocator.derive.turnItemFromProviderItem({ driver, nativeItemId: identity }),
       nodeId: idAllocator.derive.nodeFromProviderItem({ driver, nativeItemId: identity }),
-      threadId: turn.input.threadId,
-      runId: turn.input.runId,
-      providerThreadId: turn.input.providerThread.id,
-      providerTurnId: turn.providerTurn.id,
+      threadId: turn.place.threadId,
+      runId: turn.place.runId,
+      providerThreadId: turn.place.providerThreadId,
+      providerTurnId: turn.place.providerTurnId,
       nativeItemRef: nativeRef(key),
       parentItemId: null,
       ordinal: turn.ordinals.get(key)!,
@@ -124,7 +146,7 @@ export function makeLumeTurnItems(context: LumeItemContext) {
   };
 
   const publishNode = (
-    turn: LumeTurn,
+    turn: LumeItemTurn,
     base: ReturnType<typeof baseItem>,
     kind: OrchestrationV2ExecutionNode["kind"],
     status: OrchestrationV2TurnItemStatus,
@@ -137,8 +159,8 @@ export function makeLumeTurnItems(context: LumeItemContext) {
         id: base.nodeId,
         threadId: base.threadId,
         runId: base.runId,
-        parentNodeId: turn.input.rootNodeId,
-        rootNodeId: turn.input.rootNodeId,
+        parentNodeId: turn.place.rootNodeId,
+        rootNodeId: turn.place.rootNodeId,
         kind,
         status,
         countsForRun: false,
@@ -154,7 +176,7 @@ export function makeLumeTurnItems(context: LumeItemContext) {
 
   /** Publishes one item; a running one is kept to settle with its turn. */
   const publish = Effect.fnUntraced(function* (
-    turn: LumeTurn,
+    turn: LumeItemTurn,
     key: string,
     status: OrchestrationV2TurnItemStatus,
     write: (
@@ -174,7 +196,7 @@ export function makeLumeTurnItems(context: LumeItemContext) {
     yield* send(status);
   });
 
-  const text = (turn: LumeTurn, part: TextPart) => {
+  const text = (turn: LumeItemTurn, part: TextPart) => {
     const key = `text:${part.id}`;
     const messageId = idAllocator.derive.messageFromProviderItem({
       driver,
@@ -193,8 +215,8 @@ export function makeLumeTurnItems(context: LumeItemContext) {
             driver,
             message: {
               id: messageId,
-              threadId: turn.input.threadId,
-              runId: turn.input.runId,
+              threadId: turn.place.threadId,
+              runId: turn.place.runId,
               nodeId: base.nodeId,
               role: "assistant",
               text: part.text,
@@ -224,7 +246,7 @@ export function makeLumeTurnItems(context: LumeItemContext) {
     );
   };
 
-  const reasoning = (turn: LumeTurn, part: ReasoningPart, live: boolean) =>
+  const reasoning = (turn: LumeItemTurn, part: ReasoningPart, live: boolean) =>
     publish(
       turn,
       `reasoning:${part.id}`,
@@ -248,7 +270,7 @@ export function makeLumeTurnItems(context: LumeItemContext) {
         }),
     );
 
-  const tool = (turn: LumeTurn, part: ToolPart) => {
+  const tool = (turn: LumeItemTurn, part: ToolPart) => {
     const key = `tool:${part.id}`;
     const status = lumeToolStatus(part.status);
     if (part.yielded === true && status === "running") turn.background.set(key, part.id);
@@ -263,7 +285,7 @@ export function makeLumeTurnItems(context: LumeItemContext) {
   };
 
   const compactionItem = (
-    turn: LumeTurn,
+    turn: LumeItemTurn,
     key: string,
     title: string | null,
     tokens: { readonly beforeTokenCount?: number; readonly afterTokenCount?: number },
@@ -280,14 +302,14 @@ export function makeLumeTurnItems(context: LumeItemContext) {
     );
 
   /** A context edit the run's compaction recorded. */
-  const compaction = (turn: LumeTurn, part: CompactionPart) =>
+  const compaction = (turn: LumeItemTurn, part: CompactionPart) =>
     compactionItem(turn, `compaction:${part.id}`, part.name ?? null, {});
 
   /**
    * Publishes what changed in `view` since the turn was last projected, in transcript order: live
    * thinking that stands before a text part comes before it.
    */
-  const project = Effect.fnUntraced(function* (turn: LumeTurn, view: LumeRun) {
+  const project = Effect.fnUntraced(function* (turn: T, view: LumeRun) {
     const thinking = view.thinking ?? [];
     const before = turn.view;
     turn.view = view;
@@ -342,7 +364,7 @@ export function makeLumeTurnItems(context: LumeItemContext) {
 
   // Live thinking streams beside the parts; once recorded, its part keeps the same id and wins.
   const projectThinking = Effect.fnUntraced(function* (
-    turn: LumeTurn,
+    turn: LumeItemTurn,
     thinking: ReadonlyArray<LiveThinking>,
   ) {
     for (const live of thinking) {
@@ -361,7 +383,7 @@ export function makeLumeTurnItems(context: LumeItemContext) {
    * which run on and settle from later projections.
    */
   const settle = Effect.fnUntraced(function* (
-    turn: LumeTurn,
+    turn: LumeItemTurn,
     status: OrchestrationV2TurnItemStatus,
   ) {
     const open = [...turn.open].filter(([key]) => !turn.background.has(key));
@@ -373,7 +395,7 @@ export function makeLumeTurnItems(context: LumeItemContext) {
 
   /** Settles the released Calls too, once T3 can no longer follow them. */
   const abandon = Effect.fnUntraced(function* (
-    turn: LumeTurn,
+    turn: LumeItemTurn,
     status: OrchestrationV2TurnItemStatus,
   ) {
     turn.background.clear();
@@ -383,4 +405,6 @@ export function makeLumeTurnItems(context: LumeItemContext) {
   return { nativeRef, baseItem, project, settle, abandon };
 }
 
-export type LumeTurnItems = ReturnType<typeof makeLumeTurnItems>;
+export type LumeTurnItems<T extends LumeItemTurn = LumeTurn> = ReturnType<
+  typeof makeLumeTurnItems<T>
+>;

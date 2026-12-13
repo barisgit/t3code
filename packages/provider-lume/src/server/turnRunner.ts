@@ -389,9 +389,20 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     const startedAt = yield* DateTime.now;
     const sessionId = registration.attachment?.sessionId ?? "none";
     const key = wake?.id ?? turnInput.message.messageId;
+    const providerTurnId = idAllocator.derive.providerTurn({
+      driver,
+      nativeTurnId: `${context.instanceId}:${sessionId}:${key}`,
+    });
     const turn: LumeTurn = {
       input: turnInput,
       key,
+      place: {
+        threadId: turnInput.threadId,
+        runId: turnInput.runId,
+        rootNodeId: turnInput.rootNodeId,
+        providerThreadId: turnInput.providerThread.id,
+        providerTurnId,
+      },
       source: wake?.source ?? { kind: "sent", key: sendKey },
       done,
       ordinals: new Map(),
@@ -401,10 +412,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       background: new Map(),
       view: undefined,
       providerTurn: {
-        id: idAllocator.derive.providerTurn({
-          driver,
-          nativeTurnId: `${context.instanceId}:${sessionId}:${key}`,
-        }),
+        id: providerTurnId,
         providerThreadId: turnInput.providerThread.id,
         nodeId: turnInput.rootNodeId,
         runAttemptId: turnInput.attemptId,

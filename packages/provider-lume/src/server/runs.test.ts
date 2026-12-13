@@ -180,6 +180,61 @@ describe("lume runs", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "shows a running subagent's text and tool calls in its child thread as they happen",
+    () =>
+      Effect.gen(function* () {
+        const host = new TestLumeHost();
+        const opened = yield* open(host);
+        const { key } = yield* sendTurn(host, opened, 1);
+        const session = host.session();
+        const item = session.start(key);
+        const child = host.add("child-1");
+        session.write((log) => log.tool(item, "t1", "agent", { prompt: "Count the files" }));
+        session.bear(item, "t1", "child-1");
+        const created = yield* opened.takeEvent(
+          (event): event is Extract<Event, { type: "app_thread.created" }> =>
+            event.type === "app_thread.created",
+        );
+        const childThread = created.appThread.id;
+
+        let task = "";
+        child.write((log) => {
+          task = log.send("Count the files");
+          log.start(task);
+          log.step(task, "model/0/0", ["Listing the folder."]);
+          log.tool(task, "c1", "bash", { command: "ls" });
+        });
+        const text = yield* opened.takeEvent(
+          (event): event is Extract<Event, { type: "turn_item.updated" }> =>
+            itemOf("assistant_message")(event) && event.turnItem.threadId === childThread,
+        );
+        assert.equal(
+          text.turnItem.type === "assistant_message" && text.turnItem.text,
+          "Listing the folder.",
+        );
+        assert.equal(text.turnItem.runId, null);
+        const tool = yield* opened.takeEvent(
+          (event): event is Extract<Event, { type: "turn_item.updated" }> =>
+            itemOf("command_execution", "running")(event) &&
+            event.turnItem.threadId === childThread,
+        );
+
+        child.write((log) => {
+          log.settle(task, "c1", { status: "done", value: 0, text: "a b" });
+          log.step(task, "model/1/0", ["2 files"]);
+          log.end(task);
+        });
+        const settled = yield* opened.takeEvent(
+          (event): event is Extract<Event, { type: "turn_item.updated" }> =>
+            itemOf("command_execution", "completed")(event) &&
+            event.turnItem.threadId === childThread,
+        );
+        assert.equal(settled.turnItem.id, tool.turnItem.id);
+        yield* opened.takeEvent(itemOf("subagent", "completed"));
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("names each child of a tool that starts several after its own entry of the input", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();

@@ -7,6 +7,7 @@ import {
   type TurnView,
 } from "@repo/transcript";
 import type {
+  ModelSelection,
   NodeId,
   OrchestrationV2AppThread,
   OrchestrationV2TurnItemStatus,
@@ -23,11 +24,24 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import type { LumeLink } from "./connection.ts";
 import { lumeInputText, lumeTurnOutcome } from "./projection.ts";
-import type { LumeItemContext, LumeTurn, LumeTurnItems } from "./turn.ts";
+import {
+  type LumeItemContext,
+  type LumeTurn,
+  type LumeItemTurn,
+  type LumeTurnItems,
+  makeLumeTurnItems,
+} from "./turn.ts";
+
+/** The turn whose tool Call started a child, and the thread that turn belongs to. */
+export interface LumeChildParent {
+  readonly turn: LumeItemTurn;
+  readonly appThread: OrchestrationV2AppThread;
+  readonly modelSelection: ModelSelection;
+}
 
 interface LumeChild {
   readonly sessionId: string;
-  readonly turn: LumeTurn;
+  readonly parent: LumeChildParent;
   readonly key: string;
   readonly childThreadId: ThreadId;
   readonly appThread: OrchestrationV2AppThread;
@@ -35,12 +49,15 @@ interface LumeChild {
   readonly title: string;
   readonly startedAt: DateTime.Utc;
   readonly watch: SessionWatch<TranscriptView>;
+  /** Projects the child's own turns into its thread, as a T3 turn's items are projected. */
+  readonly items: LumeTurnItems<LumeItemTurn>;
+  /** Each transcript turn of the child as its thread shows it, by inbox item. */
+  readonly turns: Map<string, LumeItemTurn>;
   /** Whether its watch was given back, once it settled or its feed failed. */
   released: boolean;
   /** The child's transcript as last projected. */
   view: TranscriptView | undefined;
   prompt: string;
-  promptShown: boolean;
   result: string | null;
   status: OrchestrationV2TurnItemStatus;
   completedAt: DateTime.Utc | null;
@@ -112,8 +129,9 @@ function childState(view: TranscriptView) {
 
 /**
  * The child Sessions a run's tool Calls start, each shown as a subagent of the T3 turn whose run
- * started it and as a child thread with its prompt and result, read from its own transcript.
- * Updates go to that turn after it ended: a running subagent keeps its T3 run open.
+ * started it and as a child thread with its own turns, read from its own transcript: each turn's
+ * input, then its text, reasoning and tool calls as they happen. A child's own children nest the
+ * same way. Updates go to that turn after it ended: a running subagent keeps its T3 run open.
  */
 export function makeLumeChildren(context: LumeChildContext) {
   const { driver, idAllocator, emit, items } = context;
@@ -142,25 +160,27 @@ export function makeLumeChildren(context: LumeChildContext) {
       },
     });
 
-  const publishMessage = Effect.fnUntraced(function* (
+  /** The input of a child's turn, as a message the parent thread sent it. */
+  const publishInput = Effect.fnUntraced(function* (
     child: LumeChild,
-    role: "user" | "assistant",
+    turn: LumeItemTurn,
     text: string,
-    time: DateTime.Utc,
+    ordinal: number,
   ) {
-    const identity = `${context.instanceId}:child:${child.sessionId}:${role}`;
+    const time = yield* DateTime.now;
+    const identity = `${context.instanceId}:child:${child.sessionId}:${turn.key}:user`;
     const artifacts = makeSubagentConversationArtifacts({
       messageId: idAllocator.derive.messageFromProviderItem({ driver, nativeItemId: identity }),
-      ...(role === "user" ? { senderThreadId: child.turn.input.threadId } : {}),
+      senderThreadId: child.parent.turn.place.threadId,
       turnItemId: idAllocator.derive.turnItemFromProviderItem({ driver, nativeItemId: identity }),
       threadId: child.childThreadId,
       rootNodeId: child.rootNodeId,
       providerThreadId: null,
       providerTurnId: null,
       nativeItemRef: items.nativeRef(child.sessionId),
-      role,
+      role: "user",
       text,
-      ordinal: role === "user" ? 1 : 2,
+      ordinal,
       now: time,
     });
     yield* emit({ type: "message.updated", driver, message: artifacts.message });
@@ -169,7 +189,7 @@ export function makeLumeChildren(context: LumeChildContext) {
 
   const publish = Effect.fnUntraced(function* (child: LumeChild) {
     const time = yield* DateTime.now;
-    const turn = child.turn;
+    const turn = child.parent.turn;
     const base = items.baseItem(turn, child.key, time);
     const ref = items.nativeRef(child.sessionId);
     yield* emit({
@@ -179,7 +199,7 @@ export function makeLumeChildren(context: LumeChildContext) {
         id: base.nodeId,
         threadId: base.threadId,
         runId: base.runId,
-        parentNodeId: turn.input.rootNodeId,
+        parentNodeId: turn.place.rootNodeId,
         origin: "provider_native",
         createdBy: "agent",
         driver,
@@ -204,8 +224,8 @@ export function makeLumeChildren(context: LumeChildContext) {
         id: base.nodeId,
         threadId: base.threadId,
         runId: base.runId,
-        parentNodeId: turn.input.rootNodeId,
-        rootNodeId: turn.input.rootNodeId,
+        parentNodeId: turn.place.rootNodeId,
+        rootNodeId: turn.place.rootNodeId,
         kind: "subagent",
         status: child.status,
         countsForRun: false,
@@ -241,9 +261,14 @@ export function makeLumeChildren(context: LumeChildContext) {
     yield* publishRoot(child, time);
   });
 
-  /** Shows a child Session the tool Call `part` of `turn`'s run started, once. */
-  const start = Effect.fnUntraced(function* (turn: LumeTurn, part: ToolPart, childId: string) {
+  /** Shows a child Session the tool Call `part` of `parent`'s run started, once. */
+  const start = Effect.fnUntraced(function* (
+    parent: LumeChildParent,
+    part: ToolPart,
+    childId: string,
+  ): Effect.fn.Return<void> {
     if (children.has(childId)) return;
+    const turn = parent.turn;
     const time = yield* DateTime.now;
     const childThreadId = idAllocator.derive.threadFromProviderThread({
       driver,
@@ -253,27 +278,42 @@ export function makeLumeChildren(context: LumeChildContext) {
     const key = `tool:${part.id}:child:${childId}`;
     const { prompt, label } = childRequest(part, childId);
     const title = subagentThreadTitle({
-      parentTitle: turn.input.appThread.title,
+      parentTitle: parent.appThread.title,
       prompt,
       title: label === "" ? null : label,
       ordinal: children.size + 1,
     });
     const appThread = makeSubagentChildThread({
-      parentThread: turn.input.appThread,
+      parentThread: parent.appThread,
       childThreadId,
       parentNodeId: items.baseItem(turn, key, time).nodeId,
       activeProviderThreadId: null,
       providerInstanceId: context.instanceId,
-      modelSelection: turn.input.modelSelection,
+      modelSelection: parent.modelSelection,
       title,
       now: time,
       createdBy: "agent",
       creationSource: "provider",
     });
     const watch = context.link.link.session(childId).watch(transcript, transcriptView());
+    const childItems = makeLumeTurnItems<LumeItemTurn>({
+      driver,
+      instanceId: context.instanceId,
+      idAllocator,
+      emit,
+      sessionId: () => childId,
+      startChild: (childTurn, childPart, grandchild) =>
+        start(
+          { turn: childTurn, appThread, modelSelection: parent.modelSelection },
+          childPart,
+          grandchild,
+        ),
+      // Waits stay on lume: T3 answers only the questions of the thread's own runs.
+      wait: () => Effect.void,
+    });
     const child: LumeChild = {
       sessionId: childId,
-      turn,
+      parent,
       key,
       childThreadId,
       appThread,
@@ -284,10 +324,11 @@ export function makeLumeChildren(context: LumeChildContext) {
       title,
       startedAt: time,
       watch,
+      items: childItems,
+      turns: new Map(),
       released: false,
       view: undefined,
       prompt,
-      promptShown: false,
       result: null,
       status: "running",
       completedAt: null,
@@ -301,14 +342,48 @@ export function makeLumeChildren(context: LumeChildContext) {
     yield* project(child);
   });
 
-  /** Stops following a child: T3 shows it as it last stood. */
-  const release = (child: LumeChild) => {
+  /** Stops following a child: T3 shows it as it last stood, with nothing left running. */
+  const release = Effect.fnUntraced(function* (child: LumeChild) {
     child.released = true;
-    return Effect.promise(() => child.watch.close().catch(() => undefined));
-  };
+    for (const turn of child.turns.values()) yield* child.items.abandon(turn, child.status);
+    yield* Effect.promise(() => child.watch.close().catch(() => undefined));
+  });
+
+  /** Projects the child's transcript turns into its thread, each input before its items. */
+  const projectTurns = Effect.fnUntraced(function* (child: LumeChild, view: TranscriptView) {
+    for (const transcriptTurn of view.turns) {
+      let turn = child.turns.get(transcriptTurn.item);
+      if (turn === undefined) {
+        const ordinal = (child.turns.size + 1) * 100;
+        turn = {
+          key: transcriptTurn.item,
+          place: {
+            threadId: child.childThreadId,
+            runId: null,
+            rootNodeId: child.rootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+          },
+          ordinals: new Map(),
+          started: new Map(),
+          shown: new Map(),
+          open: new Map(),
+          background: new Map(),
+          view: undefined,
+          nextOrdinal: ordinal + 1,
+        };
+        child.turns.set(transcriptTurn.item, turn);
+        const input = transcriptTurn.kind === "input" ? lumeInputText(transcriptTurn.input) : "";
+        if (input !== "") yield* publishInput(child, turn, input, ordinal);
+      }
+      yield* child.items.project(turn, transcriptTurn);
+      const outcome = lumeTurnOutcome(transcriptTurn, false);
+      if (outcome !== undefined) yield* child.items.settle(turn, TERMINAL[outcome.status]);
+    }
+  });
 
   /**
-   * Brings a child up to its transcript: its prompt, then its status and result. A settled child,
+   * Brings a child up to its transcript: its turns, then its status and result. A settled child,
    * or one whose feed failed, is released.
    */
   const project = Effect.fnUntraced(function* (child: LumeChild) {
@@ -327,16 +402,14 @@ export function makeLumeChildren(context: LumeChildContext) {
     child.view = view;
     const next = childState(view);
     const time = yield* DateTime.now;
+    yield* projectTurns(child, view);
     let changed = false;
-    if (next.prompt !== "" && (!child.promptShown || next.prompt !== child.prompt)) {
-      child.promptShown = true;
+    if (next.prompt !== "" && next.prompt !== child.prompt) {
       child.prompt = next.prompt;
-      yield* publishMessage(child, "user", next.prompt, time);
       changed = true;
     }
     if (next.result !== null && next.result.trim() !== "" && next.result !== child.result) {
       child.result = next.result;
-      yield* publishMessage(child, "assistant", next.result, time);
       changed = true;
     }
     const moved = next.status !== child.status;
@@ -369,7 +442,13 @@ export function makeLumeChildren(context: LumeChildContext) {
   });
 
   return {
-    start,
+    /** Shows a child Session a tool Call of a T3 turn's run started. */
+    start: (turn: LumeTurn, part: ToolPart, childId: string) =>
+      start(
+        { turn, appThread: turn.input.appThread, modelSelection: turn.input.modelSelection },
+        part,
+        childId,
+      ),
     project: projectAll,
     close,
     /** Whether a child T3 shows still runs. */

@@ -72,7 +72,7 @@ The projection, by lume read:
 | A run that reaches `held`                                     | The turn fails; the next send calls `recover("cancel")` first, as lume's ACP route does |
 | A tool part with `yielded`                                    | Its tool item stays running past the turn's terminal                                    |
 | A wait part whose `wait.meta.kind` is `questions`             | A `user_input` runtime request; answers go to `complete`, a decline to `cancelCall`     |
-| A tool part's `children`                                      | A subagent with a child thread, from a `transcript` watch of each child                 |
+| A tool part's `children`                                      | A subagent whose child thread shows the child's turns live, from its `transcript` watch |
 | A `compaction` part, or a compact turn's result               | A `compaction` item                                                                     |
 
 Waits of other schemas are logged once and not shown: lume's runtime policy asks no approvals, so
