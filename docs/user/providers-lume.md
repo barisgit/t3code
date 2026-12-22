@@ -62,10 +62,12 @@ runs on the session's current choice.
   as the next message.
 - Threads reopen the same lume session after T3 Code restarts, and when you switch back to lume
   from another provider; lume then receives what happened in between with your next message.
-- lume keeps working while T3 Code is closed. When T3 Code starts again, it goes on showing a run
-  that still works, and Stop and steering reach it. What a run finished meanwhile appears on the
-  turn that started it. T3 Code asks lume to continue only when lume has nothing of that turn; if it
-  cannot reach lume to find out, the turn fails and nothing is sent.
+- lume keeps working while T3 Code is closed. With
+  [Continue threads after restarts](./updating.md#continue-threads-after-restarts) on, T3 Code goes
+  on showing a run that still works when it starts again, and Stop and steering reach it. With it
+  off, what the run did appears before your next message. What a run finished meanwhile appears on
+  the turn that started it. T3 Code asks lume to continue only when lume has nothing of that turn;
+  if it cannot reach lume to find out, the turn fails and nothing is sent.
 - A lume subagent T3 Code starts for a lume thread opens as a child of that thread's session, when
   the lume host allows it.
 - A turn that fails in lume fails in the thread with lume's reason, and the thread stays usable.
@@ -74,16 +76,18 @@ runs on the session's current choice.
 - Token usage shows what lume recorded for each turn.
 - T3 Code offers its MCP tools to the session; lume owns tool execution.
 - Questions lume's `ask` tool opens appear as T3 Code question forms. Answering sends the answers
-  to lume; dismissing cancels the question. After T3 Code restarts, a question lume still holds
-  can only be dismissed in T3 Code: lume keeps waiting, and the question returns once the thread
-  next connects to lume. Answer it to close it in lume.
+  to lume; dismissing cancels the question. After T3 Code restarts, a running turn that goes on
+  shows its question again to answer. When the turn does not go on, the question can only be
+  dismissed in T3 Code: lume keeps waiting, and the question returns once the thread next connects
+  to lume. Answer it to close it in lume.
 - A tool call lume moves to the background keeps its card running after the turn ends and is
   listed as background work: the thread shows Waiting until it finishes. A service (`bash` with
   `service`, such as a dev server) is listed too but leaves the thread Completed. Stop cancels them
   and stops the agents that still run.
 - Background work goes on while T3 Code is closed. When T3 Code starts again, the thread still lists
   what runs and Stop reaches it; work that ended meanwhile leaves the list, and its result appears
-  on its card.
+  on its card. Agents still at work show their progress again. If lume does not answer yet, T3 Code
+  keeps trying for about four minutes, then connects with your next message.
 - Agents a tool starts appear as subagents with their own thread, prompt and result. A delegated
   task appears as the opening prompt from the parent agent. Background results stay on
   their tool cards, and extension messages identify their source.
@@ -97,6 +101,9 @@ runs on the session's current choice.
   lume to resume it, and Stop cancels it. The turn fails with that reason when lume says a person
   must decide, or still holds the run after about 30 seconds. Your next message then cancels the
   held run; if another lume client resumes it instead, the rest continues the thread as a new turn.
+
+lume sessions do not use the session environment, such as your GitHub login, that T3 Code gives
+other providers' agents yet.
 
 Approval requests and extension views are not shown. Conversation rollback, forking, and the plan
 toggle are unavailable. Closing a thread detaches from its lume session without deleting its
