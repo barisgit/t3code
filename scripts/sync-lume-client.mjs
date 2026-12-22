@@ -6,7 +6,8 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 const root = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
-const [source = "/home/blaz/code/lume", ref = "origin/main"] = process.argv.slice(2);
+const [source = NodePath.join(NodeOS.homedir(), "code/lume"), ref = "origin/main"] =
+  process.argv.slice(2);
 if (process.argv.includes("--help")) {
   console.log("Usage: node scripts/sync-lume-client.mjs [lume-checkout] [ref=origin/main]");
   process.exit(0);

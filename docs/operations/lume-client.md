@@ -6,15 +6,15 @@ to the upstream repository or open an upstream PR.
 From the fork root:
 
 ```sh
-vp run sync:lume-client /home/blaz/code/lume
+vp run sync:lume-client ~/code/lume
 # Or select an exact commit, tag, or branch:
-vp run sync:lume-client /home/blaz/code/lume ddb72c68f5
+vp run sync:lume-client ~/code/lume ddb72c68f5
 vp i
 vp run build:lume-client
-vp test run --config vite.config.ts --dir packages/provider-lume
+vp test run packages/provider-lume
 ```
 
-The default source is `/home/blaz/code/lume`, and the default ref is the checkout's local
+The default source is `~/code/lume`, and the default ref is the checkout's local
 `origin/main`. The script does not fetch. It resolves the ref once and exports that commit with
 `git archive`, never copying working-tree changes. `packages/lume-source.json` records the resolved
 commit and runtime workspace closure. Review that file and the lockfile together on each sync.
