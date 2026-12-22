@@ -2487,6 +2487,7 @@ export const layer: Layer.Layer<
                             providerThread,
                             providerTurnId: routing.rootProviderTurnId,
                             requestRuntimeRestart: true,
+                            replyOnly: true,
                           })
                           .pipe(
                             Effect.as(true),

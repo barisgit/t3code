@@ -15,11 +15,13 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { makeLumeAdapterV2 } from "../../../../packages/provider-lume/src/server/adapter.ts";
 import {
@@ -54,6 +56,8 @@ interface Server {
   readonly issued: Array<ProviderInstanceId>;
   /** Set by a test: what comes between T3 sending a Stop on and it reaching lume's adapter. */
   beforeInterrupt: Effect.Effect<void>;
+  /** Runs a statement on the database, such as to have a write fail. */
+  readonly sql: SqlClient.SqlClient;
   /** Done once lume's adapter has answered a Stop. */
   readonly interrupted: Deferred.Deferred<void>;
 }
@@ -229,6 +233,7 @@ const processes = (
       missed: yield* Deferred.make<void>(),
       issued: [],
       beforeInterrupt: Effect.void,
+      sql: Context.get(database, SqlClient.SqlClient),
       interrupted: yield* Deferred.make<void>(),
     };
     for (const [index, step] of steps(host, other, server).entries()) {
@@ -946,6 +951,69 @@ describe("restarting T3 Code while lume runs on", () => {
         }),
     ]),
   );
+
+  /** Leaves an agent at work beside a reply, whose next step T3 then fails to store. */
+  const failReply =
+    (host: TestLumeHost, server: Server, child: { item: string }) => (t: Controls) =>
+      Effect.gen(function* () {
+        yield* t.send("ONE");
+        const sent = yield* prompted(host, "ONE");
+        const session = host.session();
+        const item = session.start(sent.key);
+        session.write((log) =>
+          log.tool(item, "tool/1/a", "agent", { run: [{ label: "Agent one", task: "one" }] }),
+        );
+        const agent = host.add("child-one");
+        session.bear(item, "tool/1/a", agent.id);
+        agent.write((log) => {
+          child.item = log.send("one", { key: "kernel/start", from: "parent" } as never);
+          log.start(child.item);
+        });
+        session.write((log) =>
+          log.settle(item, "tool/1/a", { status: "done", value: 1, text: "Started." }),
+        );
+        yield* t.until((thread) => (agentStates(thread).join() === "running" ? true : undefined));
+        yield* server.sql`
+        CREATE TRIGGER fail_reply BEFORE INSERT ON orchestration_v2_projection_turn_items
+        WHEN NEW.payload_json LIKE '%UNSTORED%'
+        BEGIN SELECT RAISE(ABORT, 'The reply was not stored.'); END`.pipe(Effect.orDie);
+        session.write((log) => log.tool(item, "tool/2/a", "bash", { command: "UNSTORED" }));
+        return { session, item, agent };
+      });
+
+  it.live("leaves an agent at work when T3 fails to store the reply beside it", () => {
+    const child = { item: "" };
+    return processes("unstored-reply", { continues: true }, (host, _other, server) => [
+      (t) =>
+        Effect.gen(function* () {
+          const { session, item, agent } = yield* failReply(host, server, child)(t);
+          yield* asked(host, () => session.aborted.length + session.stops.length > 0);
+          assert.deepEqual([...session.stops, ...agent.stops], []);
+          endStopped(session, item);
+          assert.equal((yield* t.settled(1)).status, "failed");
+          assert.deepEqual(agentStates(yield* t.projection), ["running"]);
+        }),
+    ]);
+  });
+
+  it.live("leaves an agent at work when a message finds the reply before it still running", () => {
+    const child = { item: "" };
+    return processes("abandoned-reply", { continues: true }, (host, _other, server) => [
+      (t) =>
+        Effect.gen(function* () {
+          server.beforeInterrupt = Effect.die("lume was away");
+          const { session, item, agent } = yield* failReply(host, server, child)(t);
+          assert.equal((yield* t.settled(1)).status, "failed");
+          server.beforeInterrupt = Effect.void;
+          yield* t.send("TWO");
+          yield* asked(host, () => session.aborted.length + session.stops.length > 0);
+          assert.deepEqual([...session.stops, ...agent.stops], []);
+          endStopped(session, item);
+          yield* prompted(host, "TWO");
+          assert.deepEqual(agentStates(yield* t.projection), ["running"]);
+        }),
+    ]);
+  });
 
   it.live.each(DEVICES)(
     "a delegated agent that Stop $name left at work reports back once it is done",

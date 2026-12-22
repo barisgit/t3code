@@ -1861,6 +1861,7 @@ export const layer: Layer.Layer<
               providerThread,
               providerTurnId: abandonedTurn.id,
               requestRuntimeRestart: true,
+              replyOnly: true,
             }),
           );
           if (recovered._tag === "Failure") {
