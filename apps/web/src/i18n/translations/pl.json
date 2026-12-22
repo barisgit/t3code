@@ -6882,6 +6882,7 @@
   "6e4e458bf87aab2f": "Wróć do dostawcy i spróbuj ponownie.",
   "6201064c845571c1": "Połącz się ponownie ze środowiskiem i spróbuj ponownie.",
   "973ddef4f49f2163": "Urządzenie",
+  "cf61ebd8515485bf": "Nie udało się zmienić wyboru sesji",
   "8d7d4c2cb1e435e6": ["Ponawianie dostawcy (", ["progress"], ")"],
   "263afa19a3ef31de": [
     [
@@ -10481,6 +10482,7 @@
   "ed9c6eb7c5321dcf": "Załącz ponownie przerwany plik albo usuń go",
   "9c1fd8d1616cfe23": "Załącz ponownie przerwane pliki albo usuń je",
   "2221248c726b52db": "Wybierz co najmniej jeden model.",
+  "ef7e4bbe8835cfb7": "Nie można użyć tego wyboru",
   "971b21465081ce11": "Wysyłanie, gdy gotowe",
   "80391d61ed9e0839": "Wznów wątek",
   "c15fea239e040477": "Otwórz kompozytor, aby skompaktować i wysłać",

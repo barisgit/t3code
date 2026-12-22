@@ -6050,6 +6050,7 @@
   "6e4e458bf87aab2f": "Return to the provider and try again.",
   "6201064c845571c1": "Reconnect to the environment and try again.",
   "973ddef4f49f2163": "Device",
+  "cf61ebd8515485bf": "Could not change session selection",
   "8d7d4c2cb1e435e6": ["Retrying provider (", ["progress"], ")"],
   "263afa19a3ef31de": [
     [
@@ -9356,6 +9357,7 @@
   "ed9c6eb7c5321dcf": "Attach the interrupted file again or remove it",
   "9c1fd8d1616cfe23": "Attach the interrupted files again or remove them",
   "2221248c726b52db": "Select at least one model.",
+  "ef7e4bbe8835cfb7": "Cannot use this selection",
   "971b21465081ce11": "Sending when ready",
   "80391d61ed9e0839": "Resume thread",
   "c15fea239e040477": "Open composer to compact and send",
