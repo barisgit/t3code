@@ -34,6 +34,8 @@ export {
 	switchRequest,
 } from "./agent";
 export {
+	asksNothing,
+	awaitedEndpoint,
 	CALL_KINDS,
 	type CallKind,
 	type CallRecord,
@@ -42,11 +44,17 @@ export {
 	type CancelCallOutcome,
 	type ClosedWait,
 	type CompleteOutcome,
+	type EndpointWait,
 	EXTENSION_MODEL_CALL_PREFIX,
+	endpointWait,
+	endpointWaitMeta,
 	type IndexedRead,
 	isCallKind,
 	isExtensionModelCall,
 	MODEL_CALL_PREFIX,
+	OutageNews,
+	outageText,
+	outageTitle,
 	parseWaitId,
 	type ResolveOutcome,
 	RUNNING_OUTPUT_BYTES,
@@ -255,7 +263,7 @@ export {
 	sessionStatuses,
 } from "./session";
 export * from "./settings";
-export { type StreamedText, StreamedTextReader, streamedText } from "./stream";
+export { type SavedReading, type StreamedText, StreamedTextReader, streamedText } from "./stream";
 export {
 	type Call,
 	calls,

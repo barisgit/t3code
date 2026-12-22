@@ -618,6 +618,39 @@ describe("lume writes after a reconnect", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("waits for a host that is still starting before it gives up a thread's Session", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const { providerThread } = yield* open(host).pipe(Effect.scoped);
+      yield* runClock;
+      let starting = 6;
+      host.refuseOpen = () =>
+        starting-- > 0 ? new RemoteError("unavailable", "The host is starting.") : undefined;
+      const opened = yield* open(host, providerThread);
+      assert.equal(opened.providerThread.nativeThreadRef?.nativeId, "session-1");
+
+      host.refuseOpen = () => new RemoteError("unavailable", "The host is starting.");
+      const opens = host.opens.length;
+      yield* open(host, providerThread).pipe(Effect.flip);
+      assert.equal(host.opens.length, opens + 21);
+
+      host.refuseOpen = () => new RemoteError("deleted", "Session deleted.");
+      yield* open(host, providerThread).pipe(Effect.flip);
+      assert.equal(host.opens.length, opens + 22);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // Live, as the link waits before its next connect on a clock of its own.
+  it.live("waits for a host that is away before it gives up a thread's Session", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const { providerThread } = yield* open(host).pipe(Effect.scoped);
+      host.away = 1;
+      const opened = yield* open(host, providerThread);
+      assert.equal(opened.providerThread.nativeThreadRef?.nativeId, "session-1");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("gives a new Client T3's MCP server for the Session again", () =>
     Effect.gen(function* () {
       yield* offerMcp();

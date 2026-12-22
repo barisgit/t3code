@@ -85,10 +85,14 @@ runs on the session's current choice.
   `service`, such as a dev server) is listed too but leaves the thread Completed.
 - Stopping a reply ends that reply only: background work and agents go on. Stop on the background
   work then ends all of it, and an agent's own Stop ends that agent.
+- Work another provider left on the thread follows that provider's rules: Stop during a lume reply
+  ends it too.
 - Background work goes on while T3 Code is closed. When T3 Code starts again, the thread still lists
   what runs and Stop reaches it; work that ended meanwhile leaves the list, and its result appears
   on its card. Agents still at work show their progress again. If lume does not answer yet, T3 Code
   keeps trying for about four minutes, then connects with your next message.
+- What lume answers to that work while the thread is on another provider appears once the thread is
+  back on lume.
 - Agents a tool starts appear as subagents with their own thread, prompt and result. A delegated
   task appears as the opening prompt from the parent agent. Background results stay on
   their tool cards, and extension messages identify their source.

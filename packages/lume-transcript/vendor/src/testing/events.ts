@@ -361,7 +361,7 @@ export class EventLog {
 	 * A wait Call the run opens, its intent an entry of kind `wait`, with the `wait` event the
 	 * kernel derives from it; returns when it was recorded.
 	 */
-	wait(item: string, call: string, title?: string): string {
+	wait(item: string, call: string, title?: string, meta?: Json): string {
 		const key = `${item}/${call}`;
 		const record: CallRecord = {
 			id: this.#callId(key),
@@ -380,6 +380,7 @@ export class EventLog {
 			...(title === undefined ? {} : { title }),
 			schema: {},
 			since: recordedAt(this.#seq + 1),
+			...(meta === undefined ? {} : { meta }),
 		};
 		this.#waits.set(key, wait.id);
 		return this.#entry(

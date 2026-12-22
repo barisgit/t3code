@@ -312,7 +312,7 @@ export const layer = Layer.effectDiscard(
           );
           return;
         }
-        yield* request.dispatchIfCurrent(dispatch).pipe(
+        yield* request.dispatchIfCurrent(dispatch, projection.thread).pipe(
           Effect.catchTags({
             ThreadManagementProviderInstanceDisabledError: logInstanceDisabled,
           }),

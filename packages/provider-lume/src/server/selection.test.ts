@@ -16,6 +16,7 @@ import {
   describeLumeSelection,
   INHERIT,
   lumePickerCapabilities,
+  sentLumeSelection,
 } from "../modelSelection.ts";
 import { LumeSettings } from "../settings.ts";
 import {
@@ -500,6 +501,54 @@ describe("lume model selection", () => {
         options: [{ id: "thinking", value: "low" }],
       });
       assert.deepEqual(host.selects, picks, "what the picker shows is no pick");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("sends what lume chooses itself as Auto, so an edit reaches lume once", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      const opened = yield* open(host);
+      const session = host.session();
+      let stored: ModelSelection = { instanceId: INSTANCE_ID, model: "default" };
+      yield* turn(host, opened, 1, "default");
+      const edit = opened.adapter.editSelection!;
+      const send = Effect.fnUntraced(function* (
+        ordinal: number,
+        running: NonNullable<typeof session.running>,
+      ) {
+        session.running = { preset: "lean", role: "scout", ...running };
+        const live = Option.getOrThrow(
+          yield* opened.adapter.watchSelection!(session.id).pipe(Stream.runHead),
+        );
+        const model = sentLumeSelection(live.resolved, live, stored);
+        const { key } = yield* sendTurn(host, opened, ordinal, { model, previous: stored });
+        const item = session.start(key);
+        session.write((log) => log.end(item));
+        yield* opened.takeEvent(isTerminal);
+        stored = model;
+        return [model.model, model.options?.find(({ id }) => id === "thinking")?.value];
+      });
+      const role = { model: "anthropic/fast", thinking: "low" };
+
+      assert.deepEqual(yield* send(2, role), ["default", undefined]);
+      assert.deepEqual(host.selects, []);
+      yield* edit(session.id, "thinking", "high");
+      assert.deepEqual(yield* send(3, { ...role, thinking: "high", overrides: ["thinking"] }), [
+        "default",
+        "high",
+      ]);
+      yield* edit(session.id, "model", "openai/plain");
+      assert.deepEqual(
+        yield* send(4, { model: "openai/plain", thinking: "low", overrides: ["model"] }),
+        ["openai/plain", undefined],
+      );
+      yield* edit(session.id, "model", "default");
+      assert.deepEqual(yield* send(5, role), ["default", undefined]);
+      assert.deepEqual(host.selects, [
+        { session: session.id, thinking: "high" },
+        { session: session.id, model: "openai/plain" },
+        { session: session.id, auto: "model" },
+      ]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

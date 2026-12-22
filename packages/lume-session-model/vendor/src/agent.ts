@@ -34,7 +34,9 @@ export const SELECTION_VERSION = 1;
 /**
  * What a Session runs from its next turn, resolved whole: the latest `agent`/`switch` entry with
  * `resolved` holds it, and the next turn runs exactly it. `model` is `provider/model` without a
- * level; without `thinking` the model is called with no level, as its provider defaults. A host
+ * level; without `thinking` the model is called with no level, as its provider defaults.
+ * `requestedThinking` is the level asked for when the model does not take it and `thinking` stands
+ * in, so a later model that takes it gets it back; absent when they are the same. A host
  * Session names the preset it runs under and either the role entry (`role`, its id) or the agent
  * harness (`harness`, its name) it runs; a Session no host attached names its model only.
  */
@@ -42,6 +44,7 @@ export type Selection = {
 	readonly v: typeof SELECTION_VERSION;
 	readonly model: string;
 	readonly thinking?: string;
+	readonly requestedThinking?: string;
 	readonly preset?: string;
 	readonly role?: string;
 	readonly harness?: string;
@@ -97,7 +100,7 @@ export function recordedSelection(data: Json | undefined): Selection | undefined
 	if (value === undefined) return undefined;
 	if (typeof value !== "object" || value === null || Array.isArray(value))
 		throw new Error("A switch's selection is not a record.");
-	const { v, model, thinking, preset, role, harness } = value as JsonObject;
+	const { v, model, thinking, requestedThinking, preset, role, harness } = value as JsonObject;
 	if (v !== SELECTION_VERSION)
 		throw new Error(
 			`A switch's selection has version ${String(v)}, which this reader does not read.`,
@@ -108,6 +111,7 @@ export function recordedSelection(data: Json | undefined): Selection | undefined
 		v,
 		model,
 		thinking: text(thinking),
+		requestedThinking: text(requestedThinking),
 		preset: text(preset),
 		role: text(role),
 		harness: text(harness),

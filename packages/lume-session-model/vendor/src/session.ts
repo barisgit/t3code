@@ -135,8 +135,10 @@ export interface Entry {
 	 * The envelope version, 1 unless the kind says otherwise: a `call.done` that names its Call (the
 	 * kernel's `CallDone`) is 2, and 3 once it may name its tool Call's `call.body` in place of its
 	 * value (`CALL_DONE_VERSION`); a `call.model` is 2 once it may refer to its Call's value in place
-	 * of its text, and 3 once it may name a field of that value (`CALL_MODEL_VERSION`); a `call.intent` is 2 once it records `reportsTo` and 3 once a tool Call names its
-	 * `tool.schema` entry (`CALL_INTENT_VERSION`).
+	 * of its text, and 3 once it may name a field of that value (`CALL_MODEL_VERSION`); a
+	 * `call.intent` is 2 once it records `reportsTo` and 3 once a tool Call names its `tool.schema`
+	 * entry (`CALL_INTENT_VERSION`); a `call.cancelled` an interrupted turn's end records for a Call
+	 * the turn held is 2, with `foregroundOnly: true`.
 	 */
 	readonly v: 1 | 2 | 3;
 	readonly owner: string;
@@ -451,7 +453,7 @@ export interface Submission<O> {
 	 */
 	events(options?: { readonly signal?: AbortSignal }): AsyncIterable<SessionEvent>;
 	withdraw(): Promise<"withdrawn" | "already-consumed">;
-	/** Stops the run this item opened or joined, as `run.abort()` does at L2; the inbox keeps its other items. */
+	/** Interrupts only the active run this item opened or joined, with the same scope as `Session.abort()`. */
 	abort(): Promise<void>;
 }
 
@@ -560,7 +562,10 @@ export interface Session<I = Json, O = Json> {
 	 */
 	compact(options?: CompactOptions): Promise<CompactResult>;
 	fork(options?: ForkOptions): Promise<Session<I, O>>;
-	/** Aborts the running run; the inbox keeps its items. */
+	/**
+	 * Interrupts the active run and its foreground Calls, one that only waits after a reopen too.
+	 * Released work and inbox items stay. A held run is `recover`'s to decide.
+	 */
 	abort(): Promise<void>;
 	/**
 	 * Releases this handle: its streams end. No run, Call, wait or admission is affected; the last

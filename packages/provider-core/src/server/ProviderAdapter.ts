@@ -732,7 +732,7 @@ export interface ProviderAdapterInterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart?: boolean;
-  /** The Stop was for the turn's reply: once that ended, it leaves the background work alone. */
+  /** The Stop is for the turn's reply alone: the background work goes on. */
   readonly replyOnly?: true;
 }
 

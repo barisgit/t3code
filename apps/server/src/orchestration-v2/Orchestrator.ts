@@ -494,6 +494,8 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
+  /** The Stop also ends the work that outlives the reply. */
+  readonly everything?: true;
 };
 type DispatchCommand =
   | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
@@ -16754,7 +16756,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: interruptRequestItem,
     });
-    const replyOnly = yield* endsReplyOnly(run);
+    const replyOnly = command.everything !== true && (yield* endsReplyOnly(run));
     yield* stopRemainingWork();
     yield* Ref.update(effects, (existing) => [
       ...existing,
@@ -17037,6 +17039,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId: command.threadId,
             runId: target.id,
             holdQueue: true,
+            // The caller ends all the thread's work, its delegated tasks included.
+            ...(command.stopDelegatedTasks === false ? { everything: true } : {}),
             ...(command.reason === undefined ? {} : { reason: command.reason }),
           },
           interruptEvents,

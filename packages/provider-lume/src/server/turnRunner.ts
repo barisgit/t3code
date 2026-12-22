@@ -131,6 +131,8 @@ const STARTED: ReadonlySet<LumeRun["state"]> = new Set(["running", "done", "fail
 
 /** How often a request lume could not take, or a run it holds, is looked at again. */
 const RECHECK = "1 second";
+/** The reason lume shows for what a Stop ended. */
+const STOPPED = "Stopped from T3 Code.";
 /** How many times in a row lume says it holds a run before its turn stops waiting for it. */
 const HELD_ANSWERS = 30;
 /** How long a turn that goes on with a run waits for the Session's history, which has the run. */
@@ -181,6 +183,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   const unconfirmedBeforeCatchUp = new Set<string>();
   /** Every run offered as a wake, by its wake id, so none is offered twice. */
   const offered = new Set<string>();
+  /** Whether T3 refused a wake because the thread was on another provider. */
+  let heldAway = false;
   /** The wakes offered and not yet adopted, by the continuation message that adopts them. */
   const wakes = new Map<MessageId, { readonly id: string; readonly source: LumeSource }>();
   /**
@@ -316,8 +320,17 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       driver,
       detail: null,
       messageId,
-      dispatchIfCurrent: (dispatch) =>
-        wakes.get(messageId) === wake ? Effect.asSome(dispatch) : Effect.succeedNone,
+      dispatchIfCurrent: (dispatch, thread) =>
+        Effect.suspend(() => {
+          if (wakes.get(messageId) !== wake) return Effect.succeedNone;
+          if (thread === undefined || thread.providerInstanceId === context.instanceId)
+            return Effect.asSome(dispatch);
+          // It would start a turn on the other provider: it is offered once the thread is back.
+          wakes.delete(messageId);
+          offered.delete(id);
+          heldAway = true;
+          return Effect.succeedNone;
+        }),
       clearIfCurrent: () =>
         Effect.sync(() => {
           if (wakes.get(messageId) === wake) wakes.delete(messageId);
@@ -785,6 +798,10 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       active = turn;
       latest = turn;
       if (restarts) restartRunId = undefined;
+      if (heldAway) {
+        heldAway = false;
+        for (const view of turns ?? []) yield* offerWakes(view, false);
+      }
       yield* emit({
         type: "provider_turn.updated",
         driver,
@@ -946,19 +963,27 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   };
 
   /** Stops the run `turn` shows: withdraws its input while lume has not taken it, else ends it. */
-  const stopRun = async (turn: LumeTurn) => {
+  const stopRun = async (turn: LumeTurn, everything: boolean) => {
     const { source } = turn;
     const session = await registration.session();
     const stillWanted = () => {
-      if (active !== turn) throw new Error("the turn already ended");
+      if (everything ? latest !== turn : active !== turn) throw new Error("the turn already ended");
     };
     // A wake has no input of T3's: it stops the run the Session is running.
     const submission = source.kind === "sent" ? session.submission(source.key) : undefined;
-    if ((await submission?.withdraw()) === "withdrawn") return "withdrawn";
+    if ((await submission?.withdraw()) === "withdrawn") {
+      if (everything) await session.stop(STOPPED);
+      return "withdrawn";
+    }
     // Each answer takes a while, and what the Session holds or runs then may be a later turn's.
     stillWanted();
-    if (await cancelHeld(session)) return "ended";
+    const held = await cancelHeld(session);
+    if (held && !everything) return "ended";
     stillWanted();
+    if (everything) {
+      await session.stop(STOPPED);
+      return "ended";
+    }
     await (submission ?? session).abort();
     // lume takes an abort of a run it holds and does nothing, so a hold in between asks again.
     if (turn.hold !== undefined) throw new Error("lume held the run before it was aborted");
@@ -978,14 +1003,15 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
 
   /**
    * Stops `turn` in the background. The Stop stays asked for until lume takes it: over a link that
-   * is down, a writer that refuses, or a run held meanwhile. The turn ends with its run.
+   * is down, a writer that refuses, or a run held meanwhile. The turn ends with its run. With
+   * `everything`, the Stop also ends the work beside the reply, and so outlasts the turn.
    */
-  const stop = Effect.fnUntraced(function* (turn: LumeTurn) {
-    if (turn.stop === "asked") return;
+  const stop = Effect.fnUntraced(function* (turn: LumeTurn, everything = false) {
+    if (turn.stop === "asked" && !everything) return;
     turn.stop = "asked";
     yield* untilTaken(
-      lumeCall("session.stop", () => stopRun(turn)),
-      () => active === turn,
+      lumeCall("session.stop", () => stopRun(turn, everything)),
+      () => (everything ? latest === turn : active === turn),
     ).pipe(
       Effect.tap(() => Effect.sync(() => (turn.stop = "taken"))),
       Effect.flatMap((result) =>
@@ -1012,6 +1038,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     if (args.replyOnly === true && turn?.providerTurn.id !== args.providerTurnId)
       return Effect.void;
     if (!turn && args.requestRuntimeRestart === true) {
+      // lume no longer has the Session, and so nothing of it runs.
+      if (registration.attachment === undefined) return Effect.void;
       const settled = latest;
       // A later turn is not what this Stop was for, running or ended.
       const wanted = () => active === undefined && latest === settled;
@@ -1019,7 +1047,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         lumeCall("session.stop", async () => {
           const session = await registration.session();
           if (!wanted()) throw new Error("a later turn started");
-          await session.stop("Stopped from T3 Code.");
+          await session.stop(STOPPED);
         }),
         wanted,
       ).pipe(Effect.forkIn(context.scope));
@@ -1031,7 +1059,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       !registration.valid(args.providerThread)
     )
       return yield* lumeProtocolError("This lume turn is no longer active");
-    yield* stop(turn);
+    // T3 asks for a runtime restart with a person's Stop, not when it starts the turn anew.
+    yield* stop(turn, args.requestRuntimeRestart === true && args.replyOnly !== true);
     return Deferred.await(turn.done);
   });
 

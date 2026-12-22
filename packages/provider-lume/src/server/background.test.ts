@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import {
   isTerminal,
@@ -126,6 +127,53 @@ describe("lume background roster", () => {
         });
         assert.equal(session.stops.length, 1);
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "a Stop for everything ends the work beside a reply, also after one for the reply",
+    () =>
+      Effect.gen(function* () {
+        const host = new TestLumeHost();
+        const opened = yield* open(host);
+        const { key, providerTurn } = yield* sendTurn(host, opened);
+        const session = host.session();
+        const item = session.start(key);
+        const stop = (scope: { readonly replyOnly?: true }) =>
+          opened.runtime
+            .interruptTurn({
+              providerThread: opened.providerThread,
+              providerTurnId: providerTurn.id,
+              requestRuntimeRestart: true,
+              ...scope,
+            })
+            .pipe(Effect.forkScoped);
+        yield* stop({ replyOnly: true });
+        yield* Effect.promise(() => host.until(() => session.aborted.length === 1));
+        assert.equal(session.stops.length, 0);
+        const everything = yield* stop({});
+        yield* Effect.promise(() => host.until(() => session.stops.length === 1));
+        session.write((log) =>
+          log.end(item, { failure: { kind: "aborted", message: "Stopped.", retryable: false } }),
+        );
+        yield* Fiber.join(everything);
+        assert.equal(session.aborted.length, 1);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("a Stop for everything reaches earlier work while the message is not yet taken", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      yield* releasing(host, opened);
+      const { providerTurn } = yield* sendTurn(host, opened, 2);
+      yield* opened.runtime.interruptTurn({
+        providerThread: opened.providerThread,
+        providerTurnId: providerTurn.id,
+        requestRuntimeRestart: true,
+      });
+      assert.equal(host.session().stops.length, 1);
+      assert.deepEqual(host.session().aborted, []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("rebuilds the roster from the host's view when T3 opens the Session again", () =>

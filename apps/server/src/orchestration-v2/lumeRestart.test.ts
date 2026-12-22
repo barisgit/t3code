@@ -15,6 +15,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -41,7 +42,42 @@ const threadId = ThreadId.make("thread:restart");
 const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
 const modelSelection: ModelSelection = { instanceId: LUME, model: "default" };
 
-const registry = (host: TestLumeHost, other: TestLumeHost, workOutlivesServer: boolean) =>
+/** What a test sees and sets of the T3 processes themselves. */
+interface Server {
+  /** Set by a test: lume's instance is being rebuilt for new settings. */
+  rebuilding: boolean;
+  /** Done once lume's instance was looked for meanwhile. */
+  readonly missed: Deferred.Deferred<void>;
+  /** Set by a test: what comes between T3 sending a Stop on and it reaching lume's adapter. */
+  beforeInterrupt: Effect.Effect<void>;
+  /** Done once lume's adapter has answered a Stop. */
+  readonly interrupted: Deferred.Deferred<void>;
+}
+
+/** The registry with a gap where the instance is while its settings change. */
+const layerWhileRebuilding = (server: Server) =>
+  Layer.effect(
+    ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+    Effect.map(ProviderAdapterRegistry.ProviderAdapterRegistryV2, (adapters) => ({
+      ...adapters,
+      get: (instanceId) =>
+        Effect.suspend(() => {
+          if (instanceId !== LUME || !server.rebuilding) return adapters.get(instanceId);
+          return Deferred.succeed(server.missed, undefined).pipe(
+            Effect.andThen(
+              new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
+            ),
+          );
+        }),
+    })),
+  );
+
+const registry = (
+  host: TestLumeHost,
+  other: TestLumeHost,
+  server: Server,
+  workOutlivesServer: boolean,
+) =>
   ProviderAdapterRegistry.layerFromAdaptersEffect(
     Effect.gen(function* () {
       const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
@@ -53,7 +89,19 @@ const registry = (host: TestLumeHost, other: TestLumeHost, workOutlivesServer: b
           connector,
           continuationRequests,
         });
-      const lume = yield* adapter(LUME, host);
+      const own = yield* adapter(LUME, host);
+      const lume: typeof own = {
+        ...own,
+        openSession: (input) =>
+          Effect.map(own.openSession(input), (runtime) => ({
+            ...runtime,
+            interruptTurn: (args) =>
+              Effect.suspend(() => server.beforeInterrupt).pipe(
+                Effect.andThen(runtime.interruptTurn(args)),
+                Effect.tap(() => Deferred.succeed(server.interrupted, undefined)),
+              ),
+          })),
+      };
       return [
         workOutlivesServer ? lume : Struct.omit(lume, ["workOutlivesServer"]),
         Struct.omit(yield* adapter(OTHER, other), ["workOutlivesServer"]),
@@ -95,11 +143,11 @@ const controls = Effect.gen(function* () {
     });
   const waits = threadWaits(orchestrator, threadId);
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
-  /** Closes the thread's session, as when it was idle for long. */
+  /** Closes the thread's lume session, as when it was idle for long. */
   const letGo = Effect.gen(function* () {
     const { providerThreads } = yield* waits.projection;
-    for (const { providerSessionId } of providerThreads)
-      if (providerSessionId !== null)
+    for (const { providerInstanceId, providerSessionId } of providerThreads)
+      if (providerInstanceId === LUME && providerSessionId !== null)
         yield* providerSessions
           .release({ providerSessionId, reason: "idle_timeout" })
           .pipe(Effect.orDie);
@@ -143,13 +191,19 @@ type Step =
 const processes = (
   name: string,
   options: { readonly continues: boolean; readonly workEnds?: true },
-  steps: (host: TestLumeHost, other: TestLumeHost) => ReadonlyArray<Step>,
+  steps: (host: TestLumeHost, other: TestLumeHost, server: Server) => ReadonlyArray<Step>,
 ) =>
   Effect.gen(function* () {
     const database = yield* Layer.build(SqlitePersistence.layerMemory);
     const host = new TestLumeHost();
     const other = new TestLumeHost();
-    for (const [index, step] of steps(host, other).entries()) {
+    const server: Server = {
+      rebuilding: false,
+      missed: yield* Deferred.make<void>(),
+      beforeInterrupt: Effect.void,
+      interrupted: yield* Deferred.make<void>(),
+    };
+    for (const [index, step] of steps(host, other, server).entries()) {
       if (typeof step === "object") {
         step.away();
         continue;
@@ -166,7 +220,9 @@ const processes = (
         Effect.provide(
           ProviderReplayHarness.layerWithRegistry(
             { name },
-            registry(host, other, !options.workEnds),
+            layerWhileRebuilding(server).pipe(
+              Layer.provide(registry(host, other, server, !options.workEnds)),
+            ),
             {
               databaseLayer: Layer.succeedContext(database),
               recoverOnStartup: true,
@@ -700,28 +756,31 @@ describe("restarting T3 Code while lume runs on", () => {
   );
 
   /** Starts agent `child-one` from a turn that then ends, with the agent still at work. */
-  const leaveAgent = (host: TestLumeHost, child: { item: string }) => (t: Controls) =>
-    Effect.gen(function* () {
-      yield* t.send("ONE");
-      const sent = yield* prompted(host, "ONE");
-      const session = host.session();
-      const item = session.start(sent.key);
-      session.write((log) =>
-        log.tool(item, "tool/1/a", "agent", { run: [{ label: "Agent one", task: "one" }] }),
-      );
-      const agent = host.add("child-one");
-      session.bear(item, "tool/1/a", agent.id);
-      agent.write((log) => {
-        child.item = log.send("one", { key: "kernel/start", from: "parent" } as never);
-        log.start(child.item);
+  const leaveAgent =
+    (host: TestLumeHost, child: { item: string }, beside = false) =>
+    (t: Controls) =>
+      Effect.gen(function* () {
+        yield* t.send("ONE");
+        const sent = yield* prompted(host, "ONE");
+        const session = host.session();
+        const item = session.start(sent.key);
+        if (beside) release(session, item);
+        session.write((log) =>
+          log.tool(item, "tool/1/a", "agent", { run: [{ label: "Agent one", task: "one" }] }),
+        );
+        const agent = host.add("child-one");
+        session.bear(item, "tool/1/a", agent.id);
+        agent.write((log) => {
+          child.item = log.send("one", { key: "kernel/start", from: "parent" } as never);
+          log.start(child.item);
+        });
+        session.write((log) => {
+          log.settle(item, "tool/1/a", { status: "done", value: 1, text: "Started." });
+          log.end(item);
+        });
+        yield* t.settled(1);
+        yield* t.until((thread) => (agentStates(thread).join() === "running" ? true : undefined));
       });
-      session.write((log) => {
-        log.settle(item, "tool/1/a", { status: "done", value: 1, text: "Started." });
-        log.end(item);
-      });
-      yield* t.settled(1);
-      yield* t.until((thread) => (agentStates(thread).join() === "running" ? true : undefined));
-    });
   const agentStates = (thread: OrchestrationV2ThreadProjection) =>
     thread.turnItems.flatMap((item) => (item.type === "subagent" ? [item.status] : []));
   const agentAnswers = (host: TestLumeHost, child: { item: string }) =>
@@ -741,8 +800,31 @@ describe("restarting T3 Code while lume runs on", () => {
     });
   };
 
-  // Lume keeps what a run left at work through an abort of that run only from the version after
-  // the one in packages/lume-source.json; the test host stands in for it.
+  /** Has the thread's running turn hand a task to an agent on `instanceId`, in a thread of its own. */
+  const delegate = (t: Controls, instanceId: ProviderInstanceId) =>
+    Effect.gen(function* () {
+      const { runs } = yield* t.projection;
+      const run = runs.at(-1)!;
+      yield* t.orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make(`delegate:${++seq}`),
+        parentThreadId: threadId,
+        parentRunId: run.id,
+        parentNodeId: run.rootNodeId!,
+        task: "DELEGATED",
+        modelSelection: { ...modelSelection, instanceId },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+    });
+  /** Ends run `item` as lume does once it took a Stop. */
+  const endStopped = (session: TestLumeSession, item: string) =>
+    session.write((log) =>
+      log.end(item, { failure: { kind: "aborted", message: "Stopped.", retryable: false } }),
+    );
+
   it.live("Stop during a reply ends that reply, and a second Stop the work beside it", () =>
     processes("stop-reply", { continues: true }, (host, other) => [
       (t) =>
@@ -763,24 +845,12 @@ describe("restarting T3 Code while lume runs on", () => {
           session.write((log) =>
             log.settle(item, "tool/1/a", { status: "done", value: 1, text: "Started." }),
           );
-          const { runs } = yield* t.until((thread) =>
+          yield* t.until((thread) =>
             agentStates(thread).join() === "running" && lists("make all", "bun run dev")(thread)
-              ? thread
+              ? true
               : undefined,
           );
-          yield* t.orchestrator.dispatch({
-            type: "delegated_task.request",
-            commandId: CommandId.make(`delegate:${++seq}`),
-            parentThreadId: threadId,
-            parentRunId: runs[0]!.id,
-            parentNodeId: runs[0]!.rootNodeId!,
-            task: "DELEGATED",
-            modelSelection: { ...modelSelection, instanceId: OTHER },
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            createdBy: "agent",
-            creationSource: "mcp",
-          });
+          yield* delegate(t, OTHER);
           const delegated = yield* prompted(other, "DELEGATED");
           other.session().start(delegated.key);
           yield* t.stop;
@@ -813,10 +883,94 @@ describe("restarting T3 Code while lume runs on", () => {
           assert.deepEqual(calls(later), ["completed", "running", "completed"]);
           yield* t.stop;
           yield* asked(host, () => session.stops.length === 1);
-          yield* asked(other, () => other.session().aborted.length === 1);
+          yield* asked(other, () => other.session().stops.length === 1);
         }),
     ]),
   );
+
+  it.live("Stop leaves the work alone when the reply ends just before it", () =>
+    processes("stop-late", { continues: true }, (host, _other, server) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* t.send("ONE");
+          const sent = yield* prompted(host, "ONE");
+          const session = host.session();
+          const item = session.start(sent.key);
+          release(session, item);
+          yield* t.until(lists("make all", "bun run dev"));
+          server.beforeInterrupt = Effect.suspend(() => {
+            end(session, item);
+            return t.settled(1);
+          }).pipe(Effect.asVoid, Effect.orDie);
+          yield* t.stop;
+          yield* Deferred.await(server.interrupted);
+          assert.deepEqual([...session.stops, ...session.aborted], []);
+          // Sent on once T3 is done with the Stop.
+          yield* t.send("TWO");
+          yield* prompted(host, "TWO");
+          const thread = yield* t.projection;
+          assert.deepEqual(listed(thread), ["make all", "bun run dev"]);
+          assert.deepEqual(calls(thread), ["running", "running"]);
+        }),
+    ]),
+  );
+
+  it.live("Stop everything also ends what a delegated lume agent left running mid-reply", () =>
+    processes("stop-all-delegate", { continues: true }, (host) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* t.send("ONE");
+          const sent = yield* prompted(host, "ONE");
+          const session = host.session();
+          const item = session.start(sent.key);
+          yield* t.followed(1);
+          yield* delegate(t, LUME);
+          const child = yield* asked(host, () => {
+            const own = host.sessions.get("session-2");
+            return own?.sends[0] && own;
+          });
+          const task = child.start(child.sends[0]!.key);
+          release(child, task);
+          end(session, item);
+          yield* t.settled(1);
+          yield* t.stop;
+          yield* asked(host, () => child.stops.length === 1);
+          assert.deepEqual(child.aborted, []);
+          endStopped(child, task);
+          yield* t.until((thread) =>
+            agentStates(thread).join() === "interrupted" ? true : undefined,
+          );
+        }),
+    ]),
+  );
+
+  it.live("lists an agent alone at work, and Stop on it ends all the session left", () => {
+    const child = { item: "" };
+    return processes("stop-agents-alone", { continues: true }, (host) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveAgent(host, child)(t);
+          const background = t.orchestrator
+            .getThreadShell(threadId)
+            .pipe(Effect.map((shell) => shell?.pendingBackgroundTasks?.map(({ kind }) => kind)));
+          assert.deepEqual(yield* background, ["subagent"]);
+          const session = host.session("session-1");
+          const agent = host.session("child-one");
+          yield* t.stop;
+          yield* asked(host, () => session.stops.length === 1);
+          assert.deepEqual([...session.aborted, ...agent.stops], []);
+          agent.write((log) =>
+            log.end(child.item, {
+              failure: { kind: "aborted", message: "Stopped.", retryable: false },
+            }),
+          );
+          yield* t.until((thread) =>
+            agentStates(thread).join() === "interrupted" ? true : undefined,
+          );
+          assert.deepEqual((yield* background) ?? [], []);
+        }),
+    ]);
+  });
 
   it.live("follows an agent still at work after a restart, with nothing sent", () => {
     const child = { item: "" };
@@ -924,6 +1078,88 @@ describe("restarting T3 Code while lume runs on", () => {
           yield* t.until((thread) =>
             agentStates(thread).join() === "completed" ? true : undefined,
           );
+        }),
+    ]);
+  });
+
+  it.live("keeps lume's answer to its work for when the thread is back on lume", () =>
+    processes("moved-work-answer", { continues: true }, (host, other) => [
+      (t) => leaveWork(host)(t).pipe(Effect.andThen(moveAway(other)(t))),
+      (t) =>
+        Effect.gen(function* () {
+          const session = host.session();
+          // Once T3 shows the server ended, it has read the history that was there before.
+          yield* asked(host, () => session.opened === 2);
+          session.write((log) => log.settle(itemOf(session), "server", { status: "cancelled" }));
+          yield* t.until(lists("make all"));
+          finishJob(session);
+          yield* t.until(lists());
+          yield* t.send("MORE", { type: "start_immediately" }, OTHER);
+          const more = yield* prompted(other, "MORE");
+          end(other.session(), other.session().start(more.key));
+          yield* t.settled(3);
+          assert.equal(other.session().sends.length, 2);
+          assert.lengthOf((yield* t.projection).runs, 3);
+          yield* t.send("BACK");
+          const back = yield* prompted(host, "BACK");
+          end(session, session.start(back.key));
+          yield* t.settled(4);
+          yield* t.until(shows("The build passed."));
+          yield* t.settled(5);
+          assert.deepEqual(
+            shape(yield* t.projection).map(({ texts }) => texts),
+            [[], [], [], [], ["The build passed."]],
+          );
+        }),
+    ]),
+  );
+
+  it.live("follows the work once lume's instance is back from a settings change", () =>
+    processes("rebuilt-work", { continues: true }, (host, _other, server) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveWork(host)(t);
+          server.rebuilding = true;
+          yield* t.letGo;
+          yield* Deferred.await(server.missed);
+          server.rebuilding = false;
+          yield* asked(host, () => host.session().opened === 2);
+          finishJob(host.session());
+          yield* t.until(lists("bun run dev"));
+        }),
+    ]),
+  );
+
+  it.live.each([
+    { name: "on lume", moved: false },
+    { name: "moved to another provider", moved: true },
+  ])("ends the work of a session lume deleted, with the thread $name", ({ moved }) => {
+    const child = { item: "" };
+    return processes("deleted-work", { continues: true }, (host, other) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveAgent(host, child, true)(t);
+          if (moved) yield* moveAway(other)(t);
+        }),
+      {
+        away: () => {
+          for (const id of ["session-1", "child-one"]) host.sessions.delete(id);
+          host.add("unrelated");
+        },
+      },
+      (t) =>
+        Effect.gen(function* () {
+          const thread = yield* t.until((now) =>
+            lists()(now) && !calls(now).includes("running") ? now : undefined,
+          );
+          assert.deepEqual(agentStates(thread), ["interrupted"]);
+          const { pendingBackgroundTasks } = (yield* t.orchestrator.getThreadShell(threadId))!;
+          assert.deepEqual(pendingBackgroundTasks ?? [], []);
+          yield* t.send("TWO");
+          const session = yield* asked(host, () => host.sessions.get("session-2"));
+          const sent = yield* asked(host, () => session.sends[0]);
+          end(session, session.start(sent.key));
+          assert.equal((yield* t.settled(moved ? 3 : 2)).status, "completed");
         }),
     ]);
   });

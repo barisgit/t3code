@@ -7,6 +7,7 @@ export {
   describeLumeSelection,
   lumePickerCapabilities,
   normalizeLumeSelection,
+  sentLumeSelection,
   switchLumeModel,
 } from "./modelSelection.ts";
 

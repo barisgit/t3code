@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import { LumeSettings } from "../../../../packages/provider-lume/src/settings.ts";
+import { sentLumeSelection } from "../../../../packages/provider-lume/src/modelSelection.ts";
 import { makeLumeAdapterV2 } from "../../../../packages/provider-lume/src/server/adapter.ts";
 import { RemoteError } from "../../../../packages/lume-wire/dist/index.mjs";
 import {
@@ -269,6 +270,53 @@ describe("switching a thread between providers", () => {
         assert.equal(next.session.id, first.session.id);
         assert.equal(lume.sessions.size, 1);
         assert.equal(count(next.prompt, "OTHER-TWO"), 1);
+      }),
+    ),
+  );
+
+  it.live("a message notes a model change only when the user changed it", () =>
+    scenario("switch-note", (t, { lume }) =>
+      Effect.gen(function* () {
+        const resolved = { ...select(LUME, "p/head"), options: [{ id: "thinking", value: "low" }] };
+        /** Sends as the web app does, and reads the change the message notes. */
+        const noted = Effect.fnUntraced(function* (
+          ordinal: number,
+          auto: { readonly model: boolean; readonly thinking: boolean } | undefined,
+        ) {
+          const live = auto && {
+            resolved,
+            autoModel: auto.model,
+            autoThinking: auto.thinking,
+            preview: false,
+          };
+          const { thread } = yield* t.projection;
+          const text = `MESSAGE-${ordinal}`;
+          yield* t.turn(
+            lume,
+            ordinal,
+            text,
+            sentLumeSelection(resolved, live, thread.modelSelection),
+          );
+          const name = ({ model, options }: ModelSelection) =>
+            [model, ...(options ?? []).map(({ value }) => value)].join(" ");
+          return (yield* t.projection).turnItems.flatMap((item) =>
+            item.type === "user_message" && item.text === text && item.modelSwitch
+              ? [`${name(item.modelSwitch.from)} → ${name(item.modelSwitch.to)}`]
+              : [],
+          );
+        });
+        const both = { model: true, thinking: true };
+        yield* t.turn(lume, 1, "LUME-ONE", select(LUME));
+        assert.deepEqual(yield* noted(2, both), []);
+        assert.deepEqual(yield* noted(3, undefined), []);
+        assert.deepEqual(yield* noted(4, { model: true, thinking: false }), [
+          "default → default low",
+        ]);
+        assert.deepEqual(yield* noted(5, { model: false, thinking: true }), [
+          "default low → p/head",
+        ]);
+        assert.deepEqual(yield* noted(6, undefined), []);
+        assert.deepEqual(yield* noted(7, both), ["p/head → default"]);
       }),
     ),
   );

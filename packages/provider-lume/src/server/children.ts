@@ -677,6 +677,19 @@ export function makeLumeChildren(context: LumeChildContext) {
     }
   });
 
+  /** Ends the expected children T3 still shows open: lume no longer has the Session they were of. */
+  const lose = Effect.fnUntraced(function* () {
+    for (const child of known.values()) {
+      if (child.finished === true) continue;
+      const lost = yield* followKnown(child);
+      if (lost === undefined) continue;
+      lost.status = "interrupted";
+      lost.completedAt = yield* DateTime.now;
+      yield* publish(lost);
+      yield* release(lost);
+    }
+  });
+
   /** Stops following a child: T3 shows it as it last stood, with nothing left running. */
   const release = Effect.fnUntraced(function* (child: LumeChild) {
     child.released = true;
@@ -927,6 +940,7 @@ export function makeLumeChildren(context: LumeChildContext) {
     show: (turn: LumeTurn, part: ToolPart) => show({ turn, appThread: turn.input.appThread }, part),
     expect,
     resume,
+    lose,
     stop,
     project: projectAll,
     detach,
