@@ -197,6 +197,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   >();
   /** The turns T3 ended before this session, whose runs or released Calls lume may have run on. */
   let cutTurns: ReadonlyArray<ProviderAdapter.ProviderAdapterCutTurn> = [];
+  /** When the newest run T3 stored started, on lume's clock; undefined when it stored none. */
+  let storedThrough: string | undefined;
   /** The run T3 is to start to go on with the last of them, so that run is not offered. */
   let restartRunId: RunId | undefined;
   /** Done once the Session's history was projected. */
@@ -510,9 +512,19 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   };
 
   /**
+   * Whether `run` of `view` ended while T3 was closed and T3 stored no turn for it. What T3 sent
+   * itself is a cut turn's, or adopted by its key.
+   */
+  const missed = (view: TurnView, run: LumeRun) =>
+    storedThrough !== undefined &&
+    (run.startedAt ?? "") > storedThrough &&
+    !shownBefore.has(run.item) &&
+    !(run === view && lumeOwnInput(view.key));
+
+  /**
    * Offers the runs of `view` no T3 turn shows that started, as wakes: running ones, and ones
-   * that started and ended while the link was down. Runs that had ended before the first
-   * projection are history, which `history` marks offered instead.
+   * that started and ended while the link was down or T3 was closed. Other runs that had ended
+   * before the first projection are history, which `history` marks offered instead.
    */
   const offerWakes = Effect.fnUntraced(function* (view: TurnView, history: boolean) {
     const shown = (run: LumeRun) => active !== undefined && lumeRunOf(active.source, view) === run;
@@ -522,7 +534,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       const id = wakeIdOf(source);
       const outcome = lumeTurnOutcome(run);
       const late = run === view && unconfirmedBeforeCatchUp.has(view.key);
-      if (history && !late && outcome !== undefined) offered.add(id);
+      if (history && !late && outcome !== undefined && !missed(view, run)) offered.add(id);
       if (!STARTED.has(run.state) || shown(run)) continue;
       if (restartRunId !== undefined && run === restartedRunIn(view)) continue;
       // The next message cancels a held run, which leaves nothing more to show.
@@ -612,6 +624,11 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   const project = Effect.fnUntraced(function* (view: TranscriptView) {
     const previous = turns;
     turns = view.turns;
+    if (previous === undefined)
+      for (const turnView of view.turns)
+        for (const { item, startedAt } of runsOf(turnView))
+          if (shownBefore.has(item) && (startedAt ?? "") > (storedThrough ?? ""))
+            storedThrough = startedAt;
     const changed =
       previous === undefined
         ? Array.from({ length: view.turns.length }, (_, index) => index)
@@ -1038,6 +1055,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       yield* abandon();
       turns = undefined;
       cutTurns = [];
+      storedThrough = undefined;
       restartRunId = undefined;
       caughtUp = Deferred.makeUnsafe<void>();
       for (const seen of [sent, unconfirmedBeforeCatchUp, offered, wakes, shownBefore])

@@ -968,7 +968,8 @@ export interface ProviderAdapterSessionRuntime {
     readonly threadId?: ThreadId;
     readonly modelSelection?: ModelSelection;
     readonly knownChildren?: ReadonlyArray<ProviderAdapterKnownChild>;
-    readonly storedTurns?: ProviderAdapterStoredTurns;
+    /** Reads them; only a load of a thread the session does not hold needs them. */
+    readonly storedTurns?: Effect.Effect<ProviderAdapterStoredTurns>;
     readonly runtimePolicy?: ProviderAdapterRuntimePolicy;
     /** The native session is the only copy of the thread's imported history: fail when it is gone. */
     readonly importedNativeSession?: boolean;

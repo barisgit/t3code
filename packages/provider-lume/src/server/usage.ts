@@ -245,6 +245,14 @@ const readStore = Effect.fn("lumeUsageReader.readStore")(function* (
     const heads = yield* sql.unsafe<{ readonly log: string; readonly last_seq: number }>(
       "SELECT log, last_seq FROM sessions",
     );
+    const listed = new Set(heads.map(({ log }) => log));
+    for (const [log, usage] of store.logs) {
+      const steps = usage.steps.filter(([, startedAt]) => startedAt >= sinceMs);
+      if (!listed.has(log)) store.logs.delete(log);
+      else if (steps.length < usage.steps.length) store.logs.set(log, { ...usage, steps });
+      else continue;
+      if (stateDir !== undefined) unsavedStateDirs.add(stateDir);
+    }
     for (const { log, last_seq: head } of heads) {
       const { through, steps } = store.logs.get(log) ?? { through: 0, steps: [] };
       if (head <= through) continue;

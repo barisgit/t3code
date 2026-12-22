@@ -58,7 +58,9 @@ exited. lume's host supervisor runs detached from the entry and stays up.
 The newest 2 KB of stderr appear only in the "lume is unreachable" error, never in logs.
 
 A thread maps to one lume Session, opened with the checkout `{ folder }`, the thread's working
-directory; with no `target` lume opens it on the host's own machine. The provider reads no live
+directory; with no `target` lume opens it on the host's own machine. When T3 names the native session
+that delegated the thread, the Session opens with it as `parent`; if lume refuses that, it opens
+without one. The provider reads no live
 Session catalog, which would still need a full checkout. The adapter watches the Session with the `transcript` fold and projects its turns onto T3 turn items.
 Tests replace the stdio entry with an in-memory backend through the adapter's `connector` option
 (`src/server/lumeHost.testkit.ts`).
@@ -99,9 +101,12 @@ names the attempt that showed it, because T3 drops a message id it has seen.
 
 The adapter declares `workOutlivesServer`, since lume's host does not end with T3's server. T3 then
 stores no background work as cancelled when it stops, and tells the model of none. After a restart
-it loads the thread's session if the thread lists background work (`reattachOutlivingWork`), and a
-Stop does so first if the session is not live (`reattach`). `storedTurns` includes the turns such
-work belongs to; the first projection shows how it stands and publishes the thread's list again.
+it loads the thread's session if the thread lists background work or shows an agent still open
+(`reattachOutlivingWork`), again with growing waits while lume does not answer, and a Stop does so
+first if the session is not live (`reattach`). `storedTurns` includes the turns such work belongs
+to; the first projection shows how it stands and publishes the thread's list again. A run that
+started and ended meanwhile, after the newest one T3 stored, is offered as a wake. A question lume
+waits on does not keep a cut run from its restart continuation, which adopts the run and asks again.
 
 Waits of other schemas are logged once and not shown: lume's runtime policy asks no approvals, so
 the approval capabilities stay off. The picker catalogue comes from `host.list({ topics:

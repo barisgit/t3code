@@ -652,6 +652,32 @@ describe("lume runs", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("reads the turns T3 stored only for a thread whose Session it does not hold", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      let reads = 0;
+      const load = {
+        providerThread: opened.providerThread,
+        storedTurns: Effect.sync(() => {
+          reads += 1;
+          return { providerTurns: [], cut: [] };
+        }),
+      };
+      yield* opened.runtime.resumeThread(load);
+      assert.equal(reads, 0);
+
+      const later = yield* opened.adapter.openSession({
+        threadId: THREAD_ID,
+        providerSessionId: ProviderSessionId.make("provider-session-later"),
+        modelSelection: { instanceId: INSTANCE_ID, model: "default" },
+        runtimePolicy,
+      });
+      yield* later.resumeThread(load);
+      assert.equal(reads, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("settles a card on resume for a child that ended while T3 was closed", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();

@@ -43,6 +43,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
@@ -434,6 +435,8 @@ export class ProviderReattachError extends Schema.TaggedError<ProviderReattachEr
 
 /** How many threads load their session at a time after a restart. */
 const REATTACH_CONCURRENCY = 4;
+/** A provider that starts with the machine can take minutes to answer: the last try is after 4. */
+const REATTACH_RETRY = { schedule: Schedule.exponential("1 second"), times: 8 } as const;
 
 const RESUME_PROMPT = "Continue where you left off.";
 
@@ -3052,7 +3055,6 @@ export const layer: Layer.Layer<
         const knownChildren = outlives
           ? yield* knownDurableChildren(projection, run, providerThread)
           : [];
-        const stored = outlives ? yield* storedTurns(projection, run, providerThread) : undefined;
         const resumed = yield* Effect.result(
           uncertainDelivery ||
             (nativeSessionLacksKeptTurns && !nativeSessionUnprompted) ||
@@ -3076,7 +3078,10 @@ export const layer: Layer.Layer<
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,
                 ...(knownChildren.length === 0 ? {} : { knownChildren }),
-                ...(stored === undefined ? {} : { storedTurns: stored }),
+                // A failed read must fail this start: a failed resume would give up the native thread.
+                ...(outlives
+                  ? { storedTurns: Effect.orDie(storedTurns(projection, run, providerThread)) }
+                  : {}),
                 importedNativeSession,
                 ...(run.restartContinuationOfRunId === undefined
                   ? {}
@@ -4143,54 +4148,86 @@ export const layer: Layer.Layer<
             runtimePolicy: policy,
           }),
         );
-        yield* session.resumeThread({
+        const resumed = {
           providerThread,
           threadId,
           modelSelection,
           runtimePolicy: policy,
           knownChildren: yield* knownDurableChildren(projection, run, providerThread),
-          storedTurns: yield* storedTurns(projection, undefined, providerThread),
-        });
+          storedTurns: Effect.orDie(storedTurns(projection, undefined, providerThread)),
+        };
+        // A session left open without its thread would look followed to the next try.
+        yield* session.resumeThread(resumed).pipe(
+          Effect.onError(() =>
+            providerSessions
+              .releaseUnlessBusy({
+                providerSessionId,
+                ownProviderThreadIds: [],
+                throughRunOrdinal: run.ordinal,
+                reason: "manual_shutdown",
+              })
+              .pipe(Effect.ignore),
+          ),
+        );
       },
       (effect, threadId) =>
         effect.pipe(Effect.mapError((cause) => new ProviderReattachError({ threadId, cause }))),
     );
 
+    const followOutlivingWork = Effect.fn("ProviderTurnStartService.followOutlivingWork")(
+      function* (threadId: ThreadId) {
+        const { thread, runs, providerThreads, subagents } =
+          yield* projectionStore.getThreadRecords(threadId, [
+            "runs",
+            "providerThreads",
+            "subagents",
+          ]);
+        const { activeProviderThreadId } = thread;
+        if (activeProviderThreadId === null) return;
+        const works =
+          providerThreads.some(
+            ({ id, pendingBackgroundTasks }) =>
+              id === activeProviderThreadId && (pendingBackgroundTasks?.length ?? 0) > 0,
+          ) ||
+          subagents.some(
+            (subagent) =>
+              subagent.providerThreadId === activeProviderThreadId &&
+              isOpenDurableSubagent(subagent),
+          );
+        if (!works || thread.archivedAt !== null || thread.deletedAt !== null) return;
+        // The run that goes on with a cut one loads the session for itself.
+        const run = latestStartedRun(runs, activeProviderThreadId);
+        const continuation = yield* outbox.get(`effect:restart-continuation:${run?.id}`);
+        if (Option.exists(continuation, ({ status }) => ["pending", "running"].includes(status)))
+          return;
+        yield* reattach(threadId);
+      },
+    );
+
     const reattachOutlivingWork = Effect.gen(function* () {
-      const threadIds = yield* projectionStore.getRecoveryThreadIds("runtime");
-      yield* Effect.forEach(
-        threadIds,
-        (threadId) =>
-          Effect.gen(function* () {
-            const { thread, runs, providerThreads } = yield* projectionStore.getThreadRecords(
-              threadId,
-              ["runs", "providerThreads"],
-            );
-            const listed = providerThreads.some(
-              ({ id, pendingBackgroundTasks }) =>
-                id === thread.activeProviderThreadId && (pendingBackgroundTasks?.length ?? 0) > 0,
-            );
-            if (!listed || thread.archivedAt !== null || thread.deletedAt !== null) return;
-            // The run that goes on with a cut one loads the session for itself.
-            const run = latestStartedRun(runs, thread.activeProviderThreadId);
-            const continuation = yield* outbox.get(`effect:restart-continuation:${run?.id}`);
-            if (
-              Option.exists(continuation, ({ status }) => ["pending", "running"].includes(status))
-            )
-              return;
-            yield* reattach(threadId);
-          }).pipe(
-            Effect.catchCauseIf(
-              (cause) => !Cause.hasInterruptsOnly(cause),
-              (cause) =>
-                Effect.logWarning("Could not follow a thread's background work again", {
-                  threadId,
-                  cause,
-                }),
+      let left = yield* projectionStore.getRecoveryThreadIds("runtime");
+      yield* Effect.suspend(() => {
+        const threadIds = left;
+        const failed: Array<ThreadId> = [];
+        left = failed;
+        return Effect.forEach(
+          threadIds,
+          (threadId) =>
+            followOutlivingWork(threadId).pipe(
+              Effect.catchCauseIf(
+                (cause) => !Cause.hasInterruptsOnly(cause),
+                (cause) => {
+                  failed.push(threadId);
+                  return Effect.logWarning("Could not follow a thread's background work again", {
+                    threadId,
+                    cause,
+                  });
+                },
+              ),
             ),
-          ),
-        { concurrency: REATTACH_CONCURRENCY, discard: true },
-      );
+          { concurrency: REATTACH_CONCURRENCY, discard: true },
+        );
+      }).pipe(Effect.repeat({ ...REATTACH_RETRY, while: () => left.length > 0 }));
     }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Could not look for background work to follow again", cause),
