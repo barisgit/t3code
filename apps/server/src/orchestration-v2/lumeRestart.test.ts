@@ -819,6 +819,12 @@ describe("restarting T3 Code while lume runs on", () => {
         creationSource: "mcp",
       });
     });
+  /** Ends run `item` as lume does once it took a Stop. */
+  const endStopped = (session: TestLumeSession, item: string) =>
+    session.write((log) =>
+      log.end(item, { failure: { kind: "aborted", message: "Stopped.", retryable: false } }),
+    );
+
   it.live("Stop during a reply ends that reply, and a second Stop the work beside it", () =>
     processes("stop-reply", { continues: true }, (host, other) => [
       (t) =>
@@ -877,7 +883,7 @@ describe("restarting T3 Code while lume runs on", () => {
           assert.deepEqual(calls(later), ["completed", "running", "completed"]);
           yield* t.stop;
           yield* asked(host, () => session.stops.length === 1);
-          yield* asked(other, () => other.session().aborted.length === 1);
+          yield* asked(other, () => other.session().stops.length === 1);
         }),
     ]),
   );
@@ -905,6 +911,35 @@ describe("restarting T3 Code while lume runs on", () => {
           const thread = yield* t.projection;
           assert.deepEqual(listed(thread), ["make all", "bun run dev"]);
           assert.deepEqual(calls(thread), ["running", "running"]);
+        }),
+    ]),
+  );
+
+  it.live("Stop everything also ends what a delegated lume agent left running mid-reply", () =>
+    processes("stop-all-delegate", { continues: true }, (host) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* t.send("ONE");
+          const sent = yield* prompted(host, "ONE");
+          const session = host.session();
+          const item = session.start(sent.key);
+          yield* t.followed(1);
+          yield* delegate(t, LUME);
+          const child = yield* asked(host, () => {
+            const own = host.sessions.get("session-2");
+            return own?.sends[0] && own;
+          });
+          const task = child.start(child.sends[0]!.key);
+          release(child, task);
+          end(session, item);
+          yield* t.settled(1);
+          yield* t.stop;
+          yield* asked(host, () => child.stops.length === 1);
+          assert.deepEqual(child.aborted, []);
+          endStopped(child, task);
+          yield* t.until((thread) =>
+            agentStates(thread).join() === "interrupted" ? true : undefined,
+          );
         }),
     ]),
   );
