@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ThreadProjection,
   ProjectId,
   ProviderInstanceId,
+  ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1241,6 +1242,226 @@ describe("restarting T3 Code while lume runs on", () => {
             assert.deepEqual(server.issued, [LUME, OTHER, LUME]);
           }),
       ]),
+  );
+
+  /** Ends work `call` with no answer of lume's to it. */
+  const endWork = (host: TestLumeHost, call: string) => (t: Controls) =>
+    Effect.gen(function* () {
+      const session = host.session("session-1");
+      const before = listed(yield* t.projection).length;
+      session.write((log) => log.settle(itemOf(session), call, { status: "cancelled" }));
+      yield* t.until((thread) => (listed(thread).length < before ? true : undefined));
+    });
+  /** Until `instanceId`'s idle thread was written last, as T3 then takes it for the active one. */
+  const lastWritten = (instanceId: ProviderInstanceId) => (t: Controls) =>
+    t.until(({ thread, providerThreads }) =>
+      providerThreads.some(
+        (own) =>
+          own.id === thread.activeProviderThreadId &&
+          own.providerInstanceId === instanceId &&
+          own.status === "idle",
+      )
+        ? true
+        : undefined,
+    );
+  /** The thread goes on with the other provider and then lume; each is told once what it missed. */
+  const catchesUp = (host: TestLumeHost, other: TestLumeHost) => (t: Controls) =>
+    Effect.gen(function* () {
+      const turn = Effect.fnUntraced(function* (on: TestLumeHost, ordinal: number, text: string) {
+        const session = on.session("session-1");
+        const before = session.sends.length;
+        // T3 queues a message until the checkpoint of the run before it is stored.
+        yield* t.until(({ runs }) =>
+          runs.every(({ checkpointId }) => checkpointId !== null) ? true : undefined,
+        );
+        yield* t.send(text, { type: "start_immediately" }, on === host ? LUME : OTHER);
+        const sent = yield* asked(on, () => session.sends[before]);
+        end(session, session.start(sent.key));
+        yield* t.settled(ordinal);
+        const prompt = JSON.stringify(sent.input);
+        return ["ONE", "AWAY", "BACK", "AGAIN", "HOME", "LAST"].filter((told) =>
+          prompt.includes(told),
+        );
+      });
+      assert.deepEqual(yield* turn(host, 3, "BACK"), ["AWAY", "BACK"]);
+      assert.deepEqual(yield* turn(other, 4, "AGAIN"), ["BACK", "AGAIN"]);
+      yield* lastWritten(OTHER)(t);
+      yield* endWork(host, "job")(t);
+      yield* lastWritten(LUME)(t);
+      assert.deepEqual(yield* turn(host, 5, "HOME"), ["AGAIN", "HOME"]);
+      assert.deepEqual(yield* turn(host, 6, "LAST"), ["LAST"]);
+    });
+
+  it.live("tells lume what it missed when its work ended while the thread was away", () =>
+    processes("away-work-ended", { continues: true }, (host, other) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveWork(host)(t);
+          yield* moveAway(other)(t);
+          yield* lastWritten(OTHER)(t);
+          yield* endWork(host, "server")(t);
+          yield* lastWritten(LUME)(t);
+          yield* catchesUp(host, other)(t);
+        }),
+    ]),
+  );
+
+  it.live("tells lume what it missed when T3 restarted while the thread was away", () =>
+    processes("away-restarted", { continues: true }, (host, other) => [
+      (t) =>
+        leaveWork(host)(t).pipe(
+          Effect.andThen(moveAway(other)(t)),
+          Effect.andThen(lastWritten(OTHER)(t)),
+        ),
+      (t) =>
+        Effect.gen(function* () {
+          yield* asked(host, () => host.session().opened === 2);
+          yield* lastWritten(LUME)(t);
+          yield* catchesUp(host, other)(t);
+        }),
+    ]),
+  );
+
+  it.live("tells lume what it missed when its session was followed again meanwhile", () =>
+    processes("away-followed", { continues: true }, (host, other) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveWork(host)(t);
+          yield* moveAway(other)(t);
+          yield* lastWritten(OTHER)(t);
+          yield* t.letGo;
+          yield* asked(host, () => host.session().opened === 2);
+          yield* lastWritten(LUME)(t);
+          yield* catchesUp(host, other)(t);
+        }),
+    ]),
+  );
+
+  /** Sends lume a message once T3 would start it at once; returns the prompt lume received. */
+  const tell = Effect.fnUntraced(function* (
+    host: TestLumeHost,
+    t: Controls,
+    text: string,
+    more: { readonly freshContext?: true; readonly scheduledTaskId?: ScheduledTaskId } = {},
+    to = threadId,
+  ) {
+    const waits = threadWaits(t.orchestrator, to);
+    yield* waits.until(({ runs }) =>
+      runs.every(({ checkpointId }) => checkpointId !== null) ? true : undefined,
+    );
+    yield* t.orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`send:${++seq}`),
+      threadId: to,
+      messageId: MessageId.make(`message:${seq}`),
+      text,
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+      ...more,
+    });
+    const { session, sent } = yield* asked(host, () =>
+      [...host.sessions.values()]
+        .flatMap((session) => session.sends.map((sent) => ({ session, sent })))
+        .find(({ sent }) => JSON.stringify(sent.input).includes(text)),
+    );
+    end(session, session.start(sent.key));
+    yield* waits.until(({ runs }) =>
+      runs.every(({ status }) => status === "completed") ? true : undefined,
+    );
+    const { content } = sent.input as unknown as { content: ReadonlyArray<{ text: string }> };
+    return { prompt: content[0]!.text, session: session.id };
+  });
+
+  it.live("sends no summary to a thread that never left lume", () =>
+    processes("stayed", { continues: true }, (host) => [
+      (t) => leaveWork(host)(t),
+      (t) =>
+        Effect.gen(function* () {
+          yield* asked(host, () => host.session().opened === 2);
+          assert.equal((yield* tell(host, t, "TWO")).prompt, "TWO");
+          yield* endWork(host, "server")(t);
+          assert.equal((yield* tell(host, t, "THREE")).prompt, "THREE");
+        }),
+    ]),
+  );
+
+  it.live("sends no summary to a conversation started afresh after lume's work ended", () =>
+    processes("away-cleared", { continues: true }, (host, other) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveWork(host)(t);
+          yield* moveAway(other)(t);
+          yield* lastWritten(OTHER)(t);
+          yield* endWork(host, "server")(t);
+          yield* endWork(host, "job")(t);
+          yield* lastWritten(LUME)(t);
+          const cleared = yield* tell(host, t, "CLEARED", { freshContext: true });
+          assert.equal(cleared.prompt, "CLEARED");
+          const next = yield* tell(host, t, "NEXT");
+          assert.deepEqual(next, { prompt: "NEXT", session: cleared.session });
+        }),
+    ]),
+  );
+
+  it.live.each([
+    { name: "on lume", moved: false },
+    { name: "away", moved: true },
+  ])("keeps to lume's first session when a scheduled run ran last, thread $name", ({ moved }) =>
+    processes("scheduled-last", { continues: true }, (host, other) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveWork(host)(t);
+          if (moved) yield* moveAway(other)(t);
+          const scheduled = yield* tell(host, t, "SCHEDULED", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:nightly"),
+          });
+          assert.notInclude(scheduled.prompt, "ONE");
+          assert.notEqual(scheduled.session, "session-1");
+          yield* endWork(host, "server")(t);
+          yield* t.until(({ thread, providerThreads }) =>
+            providerThreads.some(
+              (own) => own.id === thread.activeProviderThreadId && own.firstRunOrdinal === 1,
+            )
+              ? true
+              : undefined,
+          );
+          const next = yield* tell(host, t, "NEXT");
+          assert.equal(next.session, "session-1");
+          if (!moved) assert.equal(next.prompt, "NEXT");
+          const last = yield* tell(host, t, "LAST");
+          assert.deepEqual(last, { prompt: "LAST", session: "session-1" });
+        }),
+    ]),
+  );
+
+  it.live("sends a fork the source's history once, and the source nothing", () =>
+    processes("forked", { continues: true }, (host) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveWork(host)(t);
+          const fork = ThreadId.make("thread:fork");
+          yield* t.orchestrator.dispatch({
+            type: "thread.fork",
+            commandId: CommandId.make(`fork:${++seq}`),
+            sourceThreadId: threadId,
+            targetThreadId: fork,
+            sourcePoint: { type: "latest_stable" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* endWork(host, "server")(t);
+          const first = yield* tell(host, t, "FORKED", {}, fork);
+          assert.lengthOf(first.prompt.split("ONE"), 2);
+          const next = yield* tell(host, t, "NEXT", {}, fork);
+          assert.deepEqual(next, { prompt: "NEXT", session: first.session });
+          const source = yield* tell(host, t, "SOURCE");
+          assert.deepEqual(source, { prompt: "SOURCE", session: "session-1" });
+        }),
+    ]),
   );
 
   it.live("keeps lume's answer to its work for when the thread is back on lume", () =>

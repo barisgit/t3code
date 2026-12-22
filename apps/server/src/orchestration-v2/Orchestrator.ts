@@ -1751,12 +1751,13 @@ function appendContextHandoffId(
 }
 
 /** The provider thread a message continues: the active one, unless a fresh-session schedule run started it or it predates the latest fresh start. */
-function conversationProviderThread(
+const conversationProviderThread = Effect.fnUntraced(function* (
+  adapters: ProviderAdapterRegistryV2["Service"],
   projection: Pick<
     OrchestrationV2ThreadProjection,
     "thread" | "providerThreads" | "runs" | "turnItems"
   >,
-): OrchestrationV2ProviderThread | undefined {
+) {
   const freshScheduleIds = new Set(
     projection.runs
       .filter(
@@ -1778,10 +1779,16 @@ function conversationProviderThread(
             providerThread.lastRunOrdinal === run.ordinal &&
             freshScheduleIds.has(scheduledRunTaskId(run, projection.turnItems)))),
     );
-  const active = projection.providerThreads.find(
+  let active = projection.providerThreads.find(
     (candidate) => candidate.id === projection.thread.activeProviderThreadId,
   );
   if (active === undefined) return active;
+  // Work that outlives its reply updates its provider thread after the conversation moved on.
+  if (yield* workOutlivesServer(adapters, active.providerInstanceId)) {
+    const latestId = latestExecutedRun(projection.runs)?.providerThreadId;
+    const latest = projection.providerThreads.find(({ id }) => id === latestId);
+    if (latest !== undefined && !startedByScheduledFreshRun(latest)) active = latest;
+  }
   const boundary = contextBoundaryOrdinal(projection);
   // A pre-clear session that is still alive (background work) can become active again on its updates.
   if (!startedByScheduledFreshRun(active) && !providerThreadPredatesBoundary(active, boundary)) {
@@ -1800,20 +1807,21 @@ function conversationProviderThread(
       .toSorted((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ??
     active
   );
-}
+});
 
 /**
  * Wakes and fresh starts act on the active session; a message continues the conversation. A
  * delegated task's completion goes back to the session its dispatching run ran on.
  */
-function dispatchProviderThread(
+const dispatchProviderThread = Effect.fnUntraced(function* (
+  adapters: ProviderAdapterRegistryV2["Service"],
   projection: Pick<
     OrchestrationV2ThreadProjection,
     "thread" | "providerThreads" | "runs" | "turnItems"
   >,
   message: Pick<OrchestrationV2ConversationMessage, "notification" | "delegatedCompletion">,
   freshContext: boolean,
-): OrchestrationV2ProviderThread | undefined {
+) {
   if (freshContext || message.notification !== undefined) {
     return projection.providerThreads.find(
       (candidate) => candidate.id === projection.thread.activeProviderThreadId,
@@ -1830,8 +1838,8 @@ function dispatchProviderThread(
   return parentProviderThread !== undefined &&
     !providerThreadPredatesBoundary(parentProviderThread, contextBoundaryOrdinal(projection))
     ? parentProviderThread
-    : conversationProviderThread(projection);
-}
+    : yield* conversationProviderThread(adapters, projection);
+});
 
 /** Threads with no started run (imported, or reserved by another queued run) never cross it. */
 function providerThreadPredatesBoundary(
@@ -3169,7 +3177,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         freshContext && queuedMessage.scheduledTaskId === undefined
           ? pendingForkTransferForThread(projection)
           : undefined;
-      const activeProviderThread = dispatchProviderThread(projection, queuedMessage, freshContext);
+      const activeProviderThread = yield* dispatchProviderThread(
+        providerAdapters,
+        projection,
+        queuedMessage,
+        freshContext,
+      );
       const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
       // Read at delivery: another instance may have compacted since this run reserved its session.
       const retiredByCompaction = yield* readProviderThreadsRetiredByCompaction(projection);
@@ -8645,7 +8658,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (transfer.type === "fork" || transfer.type === "merge_back"),
       ) ||
         [
-          dispatchProviderThread(projection, command, command.freshContext === true),
+          yield* dispatchProviderThread(
+            providerAdapters,
+            projection,
+            command,
+            command.freshContext === true,
+          ),
           projection.providerThreads.find(
             (candidate) => candidate.id === projection.thread.activeProviderThreadId,
           ),
@@ -9445,7 +9463,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
 
-    const activeProviderThread = dispatchProviderThread(
+    const activeProviderThread = yield* dispatchProviderThread(
+      providerAdapters,
       projection,
       { ...command, delegatedCompletion },
       freshContext,
