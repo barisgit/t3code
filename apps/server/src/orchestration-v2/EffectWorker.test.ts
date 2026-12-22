@@ -92,13 +92,17 @@ function makeExecutorLayer(input: {
       Layer.provide(McpAppModelContext.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provide(baseRuntime),
     ),
-    Layer.succeed(
+    Layer.effect(
       ProviderTurnStartService.ProviderTurnStartServiceV2,
-      ProviderTurnStartService.ProviderTurnStartServiceV2.of({
-        failStartingRun: () => Effect.void,
-        start: () => Effect.void,
+      Effect.gen(function* () {
+        const turnStart = yield* ProviderTurnStartService.ProviderTurnStartServiceV2;
+        return ProviderTurnStartService.ProviderTurnStartServiceV2.of({
+          ...turnStart,
+          failStartingRun: () => Effect.void,
+          start: () => Effect.void,
+        });
       }),
-    ),
+    ).pipe(Layer.provide(baseRuntime)),
     Layer.succeed(
       RunFinalizationService.RunFinalizationService,
       RunFinalizationService.RunFinalizationService.of({ finalize: () => Effect.void }),

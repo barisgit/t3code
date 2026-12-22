@@ -10,10 +10,19 @@ import { makeProviderClientRegistry, type ProviderIcon } from "@t3tools/provider
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { cursorClient } from "@t3tools/provider-cursor/client";
 import { fxClient } from "@t3tools/provider-fx/client";
+import { lumeClient } from "@t3tools/provider-lume/client";
 import { kiroClient } from "@t3tools/provider-kiro/client";
 import { museClient } from "@t3tools/provider-muse/client";
 import { openCodeClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
+
+export {
+  changeLumePreset,
+  describeLumeSelection,
+  lumePickerCapabilities,
+  normalizeLumeSelection,
+  switchLumeModel,
+} from "@t3tools/provider-lume/client";
 
 // OpenRouter's Ink and Cloud glyphs from https://openrouter.ai/brand.
 export const openRouterIcon: ProviderIcon = {
@@ -74,6 +83,7 @@ export const providerClients = makeProviderClientRegistry([
     nativeCommandsShadowSkills: true,
   },
   kiroClient,
+  lumeClient,
   museClient,
   piClient,
   acpRegistryClient,

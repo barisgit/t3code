@@ -87,6 +87,10 @@ export function getComposerProviderState(input: ComposerProviderStateInput): Com
     promptInjectionState = "none",
     includePlanAgent,
   } = input;
+  // The lume host validates combinations across descriptors and may not have published them yet.
+  if (provider === "lume") {
+    return { provider, promptEffort: null, modelOptionsForDispatch: modelOptions ?? undefined };
+  }
   if (keepsUnavailableModelOptions(provider, model)) {
     if (resolveSelectableModel(provider, model, models) === null) {
       const preservedOptions = modelOptions?.filter(

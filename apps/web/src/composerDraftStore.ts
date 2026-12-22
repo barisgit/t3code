@@ -1,3 +1,5 @@
+import { resolveSavedLumeAcpSelection } from "@t3tools/shared/model";
+import { normalizeLumeSelection } from "@t3tools/client-runtime/provider-clients";
 import {
   composerFileAttachmentMimeType,
   composerImageDedupKey,
@@ -1383,6 +1385,7 @@ function composerModelIdentity(
 }
 
 export function deriveEffectiveComposerModelState(input: {
+  nativeSelection?: ModelSelection | null | undefined;
   draft:
     | Pick<
         ComposerThreadDraftState,
@@ -1405,6 +1408,22 @@ export function deriveEffectiveComposerModelState(input: {
   const instanceSelection = selectedInstanceId
     ? draft?.modelSelectionByProvider?.[selectedInstanceId]
     : undefined;
+  if (input.selectedProvider === "lume" && selectedInstanceId) {
+    const source =
+      input.nativeSelection !== undefined
+        ? input.nativeSelection
+        : draft?.modelSelectionExplicit
+          ? instanceSelection
+          : undefined;
+    const selection =
+      source?.instanceId === selectedInstanceId
+        ? normalizeLumeSelection(source)
+        : { instanceId: selectedInstanceId, model: "default" };
+    return {
+      selectedModel: selection.model,
+      modelOptions: modelSelectionByProviderToOptions(selectionsByInstance(selection)),
+    };
+  }
   const fallbackSource =
     requestedInstanceId &&
     selectedInstanceId &&
@@ -1455,6 +1474,21 @@ export function deriveEffectiveComposerModelState(input: {
       ? undefined
       : draft?.modelSelectionByProvider?.[ProviderInstanceId.make(input.selectedProvider)];
   const activeSelection = instanceSelection ?? legacySelection;
+  // The host publishes the catalog only after a thread opens. Keep the saved choice meanwhile.
+  const saved = activeSelection ?? input.threadModelSelection ?? input.projectModelSelection;
+  if (
+    input.selectedProvider === "acpRegistry" &&
+    saved &&
+    saved.instanceId === input.selectedInstanceId
+  ) {
+    const selection = resolveSavedLumeAcpSelection(saved);
+    if (selection !== saved) {
+      return {
+        selectedModel: selection.model,
+        modelOptions: modelSelectionByProviderToOptions(selectionsByInstance(selection)),
+      };
+    }
+  }
   const activeSelectionInstanceId = instanceSelection
     ? (input.selectedInstanceId ?? ProviderInstanceId.make(input.selectedProvider))
     : ProviderInstanceId.make(input.selectedProvider);

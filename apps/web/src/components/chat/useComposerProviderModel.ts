@@ -37,6 +37,7 @@ export function useComposerProviderModel(
     readonly projectModelSelection: ModelSelection | null | undefined;
     readonly promptInjectionState: ReturnType<typeof getComposerPromptInjectionState>;
     readonly threadStarted: boolean;
+    readonly nativeSelection?: ModelSelection | null | undefined;
   },
 ) {
   const {
@@ -76,6 +77,7 @@ export function useComposerProviderModel(
   const modelState = deriveEffectiveComposerModelState({
     draft: draftModelState,
     threadStarted,
+    nativeSelection: input.nativeSelection,
     providers: providerStatuses,
     selectedProvider,
     selectedInstanceId,

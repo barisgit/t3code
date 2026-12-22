@@ -290,7 +290,7 @@ export const layerExecutor: Layer.Layer<
             );
           case "provider-turn.interrupt": {
             const request = effect.request;
-            return providerTurnControl
+            const interrupt = providerTurnControl
               .interrupt({
                 threadId: effect.threadId,
                 providerSessionId: request.providerSessionId,
@@ -367,6 +367,21 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+            // Outside what settles the work: a session that did not load says nothing about it.
+            return providerSessions.isLive(request.providerSessionId).pipe(
+              Effect.flatMap((live) =>
+                live ? Effect.void : providerTurnStart.reattach(effect.threadId),
+              ),
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: request.type,
+                    cause,
+                  }),
+              ),
+              Effect.andThen(interrupt),
+            );
           }
           case "provider-turn.steer":
             return providerTurnControl
