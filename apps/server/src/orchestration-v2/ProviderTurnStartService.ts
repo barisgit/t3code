@@ -4210,7 +4210,7 @@ export const layer: Layer.Layer<
           ]);
         if (thread.archivedAt !== null || thread.deletedAt !== null) return;
         // The thread may have moved to another provider since.
-        for (const { id, pendingBackgroundTasks } of providerThreads) {
+        for (const { id, pendingBackgroundTasks, providerInstanceId } of providerThreads) {
           const works =
             (pendingBackgroundTasks?.length ?? 0) > 0 ||
             subagents.some(
@@ -4222,6 +4222,10 @@ export const layer: Layer.Layer<
           const continuation = yield* outbox.get(`effect:restart-continuation:${run?.id}`);
           if (Option.exists(continuation, ({ status }) => ["pending", "running"].includes(status)))
             continue;
+          // An instance whose settings change is gone for a moment, so its absence is retried.
+          yield* adapters
+            .get(providerInstanceId)
+            .pipe(Effect.mapError((cause) => new ProviderReattachError({ threadId, cause })));
           yield* reattach(threadId, id);
         }
       },

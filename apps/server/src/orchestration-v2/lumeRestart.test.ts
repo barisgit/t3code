@@ -1114,6 +1114,22 @@ describe("restarting T3 Code while lume runs on", () => {
     ]),
   );
 
+  it.live("follows the work once lume's instance is back from a settings change", () =>
+    processes("rebuilt-work", { continues: true }, (host, _other, server) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveWork(host)(t);
+          server.rebuilding = true;
+          yield* t.letGo;
+          yield* Deferred.await(server.missed);
+          server.rebuilding = false;
+          yield* asked(host, () => host.session().opened === 2);
+          finishJob(host.session());
+          yield* t.until(lists("bun run dev"));
+        }),
+    ]),
+  );
+
   it.live("shows an agent's report the parent answered while T3 was closed", () => {
     const child = { item: "" };
     return processes("restart-agent-report", { continues: true }, (host) => [
