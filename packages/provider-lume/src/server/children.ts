@@ -16,13 +16,16 @@ import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import type * as Scope from "effect/Scope";
 
-import type { ProviderAdapterKnownChild } from "@t3tools/provider-core/server/ProviderAdapter";
+import type {
+  ProviderAdapterKnownChild,
+  ProviderAdapterSubagentOutcome,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   makeSubagentChildThread,
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
 import type { LumeLink } from "./connection.ts";
-import { lumeCall } from "./errors.ts";
+import { lumeCall, lumeProtocolError } from "./errors.ts";
 import { pickerFacts } from "./liveSelection.ts";
 import { lumeInputRows, lumeTurnOutcome } from "./projection.ts";
 import {
@@ -882,6 +885,32 @@ export function makeLumeChildren(context: LumeChildContext) {
     for (const child of children.values()) yield* project(child);
   });
 
+  /**
+   * Stops child Session `sessionId` with what it started, and nothing else of the thread. Resolves
+   * with its end when it had ended; the end of one stopped now comes from its own transcript.
+   */
+  const stop = Effect.fnUntraced(function* (sessionId: string, requestedAt?: DateTime.Utc) {
+    const child = children.get(sessionId);
+    if (child === undefined) return yield* lumeProtocolError("T3 Code does not follow this agent");
+    // Its caller gave it another task after this Stop was asked for.
+    if (requestedAt !== undefined && DateTime.isGreaterThan(child.startedAt, requestedAt)) return;
+    const { status, completedAt, result } = child;
+    if (completedAt !== null && !isOrchestrationV2WorkActive(status))
+      return {
+        status: status === "completed" || status === "failed" ? status : "cancelled",
+        completedAt,
+        result,
+      } satisfies ProviderAdapterSubagentOutcome;
+    yield* lumeCall("session.stop", async () => {
+      const session = await (await context.link.client()).sessions.get(sessionId);
+      try {
+        await session.stop("Stopped from T3 Code.");
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
   // Neither closing T3 nor losing the parent feed tells us that the host stopped a child.
   const detach = Effect.fnUntraced(function* () {
     for (const child of children.values()) {
@@ -898,6 +927,7 @@ export function makeLumeChildren(context: LumeChildContext) {
     show: (turn: LumeTurn, part: ToolPart) => show({ turn, appThread: turn.input.appThread }, part),
     expect,
     resume,
+    stop,
     project: projectAll,
     detach,
     /** Whether a child T3 shows still runs, or may: one just continued is read again first. */

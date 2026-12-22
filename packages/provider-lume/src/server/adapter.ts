@@ -762,6 +762,10 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
                 }),
             ),
           ),
+        stopSubagent: (args) =>
+          registration.valid(args.providerThread)
+            ? children.stop(args.nativeTaskId, args.requestedAt)
+            : lumeProtocolError("This lume thread is not loaded"),
         // lume's runtime policy asks no approvals, so only questions reach T3 as requests.
         respondToRuntimeRequest: (args) =>
           waits.respond(registration.session, args).pipe(

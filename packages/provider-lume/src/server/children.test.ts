@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { sessionCursor } from "@repo/session-model";
 import { transcript } from "@repo/transcript";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -97,6 +98,62 @@ const untilEnd = Effect.fnUntraced(function* (opened: Opened) {
   yield* TestClock.adjust("2 seconds").pipe(Effect.forever, Effect.forkScoped);
   return yield* opened.takeUntil(
     (event) => itemOf("subagent")(event) && event.turnItem.status !== "running",
+  );
+});
+
+describe("Stop on one lume agent", () => {
+  const aborted = { failure: { kind: "aborted", message: "Stopped.", retryable: false } } as const;
+
+  it.effect("stops that agent alone, and shows the end its transcript records", () =>
+    Effect.gen(function* () {
+      const { opened, parent, children, cards } = yield* withChildren("one", "two");
+      const [first, second] = children;
+      const tasks = children.map((child) => {
+        let task = "";
+        child.write((log) => {
+          task = log.send("Work", TASK);
+          log.start(task);
+        });
+        return task;
+      });
+      const stopped = yield* opened.runtime.stopSubagent!({
+        providerThread: opened.providerThread,
+        nativeTaskId: first!.id,
+      });
+      assert.equal(stopped, undefined);
+      assert.deepEqual(first!.stops, ["Stopped from T3 Code."]);
+      assert.deepEqual([...second!.stops, ...parent.stops, ...parent.aborted], []);
+
+      first!.write((log) => log.end(tasks[0]!, aborted));
+      const events = yield* untilEnd(opened);
+      const last = events.findLast(itemOf("subagent"))!.turnItem;
+      assert.deepEqual([last.id, last.status], [cards[0]!.id, "interrupted"]);
+      assert.isFalse(events.some(isTerminal));
+
+      const again = yield* opened.runtime.stopSubagent!({
+        providerThread: opened.providerThread,
+        nativeTaskId: first!.id,
+      });
+      assert.equal(again?.status, "cancelled");
+      assert.equal(first!.stops.length, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("leaves a task given after the Stop alone, and refuses an agent it does not know", () =>
+    Effect.gen(function* () {
+      const { opened, child } = yield* withChild();
+      yield* opened.runtime.stopSubagent!({
+        providerThread: opened.providerThread,
+        nativeTaskId: child.id,
+        requestedAt: DateTime.makeUnsafe(-1),
+      });
+      assert.deepEqual(child.stops, []);
+      const unknown = yield* opened.runtime.stopSubagent!({
+        providerThread: opened.providerThread,
+        nativeTaskId: "child-9",
+      }).pipe(Effect.result);
+      assert.equal(unknown._tag, "Failure");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });
 
