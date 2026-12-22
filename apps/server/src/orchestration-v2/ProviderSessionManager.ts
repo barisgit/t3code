@@ -565,11 +565,7 @@ function makeReattachedChildren(): ReattachedChildren {
             )
               continue;
             live.delete(id);
-            if (
-              event.status === "completed" ||
-              (event.status === "failed" && event.childTurnsContinue)
-            )
-              continue;
+            if (event.status === "completed" || event.childTurnsContinue) continue;
             const nativeId = card.nativeItemRef?.nativeId;
             if (nativeId) register(card.threadId, card, nativeId);
           }

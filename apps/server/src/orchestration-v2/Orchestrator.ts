@@ -16133,6 +16133,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (runs.some((run) => run.id !== stoppedRun.id && isLiveRun(run))) {
         return;
       }
+      // A Stop that ended a reply leaves work that outlives the server running, and its provider
+      // still reports it. Force stop gives up on the provider.
+      if (
+        command.reason === undefined &&
+        (yield* workOutlivesServer(providerAdapters, stoppedRun.providerInstanceId))
+      ) {
+        const { turnItems: requests } = yield* loadProjectionForCommand(command, ["turnItems"], {
+          turnItemTypes: ["run_interrupt_request"],
+          turnItemRunIds: [stoppedRun.id],
+        });
+        const { completedAt } = providerTurn;
+        if (
+          completedAt === null ||
+          requests.some(({ updatedAt }) => DateTime.isLessThanOrEqualTo(updatedAt, completedAt))
+        )
+          return cancellation;
+      }
       const { nodes } = yield* loadProjectionForCommand(command, ["nodes"], {
         nodeIds: projection.turnItems.flatMap((item) =>
           item.type === "subagent" ? [item.subagentId] : [],

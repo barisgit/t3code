@@ -491,7 +491,7 @@ describe("restarting T3 Code while lume runs on", () => {
         threadId,
         runId: runs.at(-1)!.id,
       });
-      const session = host.session();
+      const session = host.session("session-1");
       yield* asked(host, () => session.stops.length === 1);
       session.write((log) => {
         for (const call of ["job", "server"])
@@ -657,6 +657,68 @@ describe("restarting T3 Code while lume runs on", () => {
       log.end(result);
     });
   };
+
+  // Lume keeps what a run left at work through an abort of that run only from the version after
+  // the one in packages/lume-source.json; the test host stands in for it.
+  it.live("Stop during a reply ends that reply, and a second Stop the work beside it", () =>
+    processes("stop-reply", { continues: true }, (host) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* t.send("ONE");
+          const sent = yield* prompted(host, "ONE");
+          const session = host.session();
+          const item = session.start(sent.key);
+          release(session, item);
+          session.write((log) => log.tool(item, "tool/1/a", "agent", { run: [{ task: "one" }] }));
+          const agent = host.add("child-one");
+          session.bear(item, "tool/1/a", agent.id);
+          let task = "";
+          agent.write((log) => {
+            task = log.send("one", { key: "kernel/start", from: "parent" } as never);
+            log.start(task);
+          });
+          session.write((log) =>
+            log.settle(item, "tool/1/a", { status: "done", value: 1, text: "Started." }),
+          );
+          const { runs } = yield* t.until((thread) =>
+            agentStates(thread).join() === "running" && lists("make all", "bun run dev")(thread)
+              ? thread
+              : undefined,
+          );
+          yield* t.orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make(`stop:${++seq}`),
+            threadId,
+            runId: runs[0]!.id,
+          });
+          yield* asked(host, () => session.aborted.length === 1);
+          session.write((log) =>
+            log.end(item, {
+              failure: { kind: "aborted", message: "Stopped.", retryable: false },
+            }),
+          );
+          const stopped = yield* t.until((thread) =>
+            thread.runs[0]?.status === "interrupted" ? thread : undefined,
+          );
+          assert.deepEqual(listed(stopped), ["make all", "bun run dev"]);
+          assert.deepEqual(agentStates(stopped), ["running"]);
+          assert.deepEqual([...session.stops, ...agent.stops, ...agent.aborted], []);
+
+          agent.write((log) => {
+            log.step(task, "c1", ["Answer one."]);
+            log.end(task);
+          });
+          session.write((log) =>
+            log.settle(item, "job", { status: "done", value: 0, text: "Built." }),
+          );
+          const later = yield* t.until((thread) =>
+            agentStates(thread).join() === "completed" ? lists("bun run dev")(thread) : undefined,
+          );
+          assert.deepEqual(calls(later), ["completed", "running", "completed"]);
+          yield* stopWork(host, t);
+        }),
+    ]),
+  );
 
   it.live("follows an agent still at work after a restart, with nothing sent", () => {
     const child = { item: "" };

@@ -75,6 +75,7 @@ export function makeLumeRecords(context: LumeRecordsContext) {
     publishSession,
     updateSession,
     updateThread,
+    pendingBackgroundWork: context.pendingBackgroundWork,
   };
 }
 

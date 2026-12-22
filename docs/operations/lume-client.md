@@ -108,6 +108,11 @@ to; the first projection shows how it stands and publishes the thread's list aga
 started and ended meanwhile, after the newest one T3 stored, is offered as a wake. A question lume
 waits on does not keep a cut run from its restart continuation, which adopts the run and asks again.
 
+A Stop of a running turn aborts its input's run, and the terminal event says `childTurnsContinue`
+when work is left, so T3 keeps following it. This relies on lume's abort leaving released Calls and
+children running. A Stop once the turn ended calls `session.stop`, and an agent's Stop calls it on
+the child Session alone (`stopSubagent`).
+
 Waits of other schemas are logged once and not shown: lume's runtime policy asks no approvals, so
 the approval capabilities stay off. The picker catalogue comes from `host.list({ topics:
 ["models"] })`, `roles.catalogue({})` for the presets, and `roles.catalogue({ preset })` for each
