@@ -1,3 +1,5 @@
+import { describeLumeSelection } from "@t3tools/client-runtime/provider-clients";
+import { PROJECT_ICON_COLORS } from "../../projectIconColors";
 import type { ChatComposerProps } from "./ChatComposer";
 import type { PromptUltrathink } from "./TraitsPicker";
 import type { ProviderInstanceEntry } from "../../providerInstances";
@@ -32,6 +34,12 @@ import {
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 
+// Host colors are palette names (not CSS values); in particular, the default is “sky”.
+function roleColor(color: string | undefined) {
+  const hue = color === "magenta" ? "fuchsia" : color;
+  return PROJECT_ICON_COLORS.find((entry) => entry.value === hue)?.className;
+}
+
 /**
  * The composer footer controls: the model picker (which also holds effort, speed and
  * permissions), mode controls and the overflow menu for blocks that do not fit. Rendered in the
@@ -51,6 +59,7 @@ export function ComposerControlsBar(props: {
   selectedModel: string;
   selectedProviderModels: ServerProvider["models"];
   composerModelOptions: ReturnType<typeof useComposerProviderModel>["composerModelOptions"];
+  picker?: ChatComposerProps["livePicker"];
   reportedModelSelection: ChatComposerProps["reportedModelSelection"];
   promptUltrathink: PromptUltrathink;
   onPromptEdit: (edit: (prompt: string) => string) => void;
@@ -152,6 +161,9 @@ export function ComposerControlsBar(props: {
   const m = useMessages();
   const applyThreadModelPick = useApplyThreadModelPick();
   const applyRouteThreadModelPick = useStableCallback(() => applyThreadModelPick(routeThreadRef));
+  const picker = props.picker;
+  const options = composerModelOptions?.[selectedInstanceId];
+  const shown = picker?.resolved;
   const traitsInput = resolveComposerTraitsInput({
     provider: selectedProvider,
     instanceId: selectedInstanceId,
@@ -161,12 +173,39 @@ export function ComposerControlsBar(props: {
     ...(routeKind === "draft" && draftId ? { draftId } : {}),
     model: selectedModel,
     models: selectedProviderModels,
-    modelOptions: composerModelOptions?.[selectedInstanceId],
-    reportedModelSelection,
+    modelOptions:
+      picker?.autoThinking && !picker.preview
+        ? [
+            ...(options ?? []).filter((o) => o.id !== "thinking"),
+            { id: "thinking", value: "@inherit" },
+          ]
+        : options,
+    reportedModelSelection: picker?.preview
+      ? {
+          ...picker.resolved,
+          model: selectedModel,
+          options: (picker.resolved.options ?? []).filter((o) => o.id !== "thinking"),
+        }
+      : reportedModelSelection,
     promptUltrathink,
     onPromptEdit,
   });
-  const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
+  const lume =
+    selectedProvider === "lume" && !multipleModelSelections && !providerCatalogPending
+      ? describeLumeSelection(
+          selectedProviderModels,
+          shown?.model ?? selectedModel,
+          shown?.options ?? options,
+          routeKind === "draft",
+          picker ?? undefined,
+        )
+      : null;
+  const effort = describeComposerEffort(
+    lume ? null : traitsInput,
+    props.effortDisplay,
+    controlSize,
+    m,
+  );
   const restingBlockDefs = showModeBlock
     ? [
         {
@@ -221,6 +260,34 @@ export function ComposerControlsBar(props: {
         MODEL_TRIGGER_STATES,
         composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
       )}
+      {...(lume
+        ? {
+            triggerAriaLabel: [
+              lume.preset && `Preset: ${lume.preset}`,
+              lume.role && `Role: ${lume.role}`,
+              lume.model && `Model: ${lume.model}`,
+              lume.thinking && `Thinking: ${lume.thinking}`,
+            ]
+              .filter(Boolean)
+              .join(", "),
+            triggerContent: (
+              <span className="flex min-w-0 items-center gap-1.5">
+                {lume.preset && (
+                  <span className={cn("truncate", roleColor(lume.presetColor))}>{lume.preset}</span>
+                )}
+                {lume.role && (
+                  <span className={cn("truncate", roleColor(lume.roleColor))}>{lume.role}</span>
+                )}
+                {lume.model && (
+                  <span className={cn("truncate", roleColor("violet"))}>{lume.model}</span>
+                )}
+                {lume.thinking && (
+                  <span className="shrink-0 text-warning-foreground">{lume.thinking}</span>
+                )}
+              </span>
+            ),
+          }
+        : {})}
       triggerSuffix={effort.suffix}
       triggerDetail={effort.detail}
       triggerShortcuts={

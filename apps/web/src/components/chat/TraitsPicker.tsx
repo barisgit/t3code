@@ -1,8 +1,9 @@
+import { changeLumePreset, lumePickerCapabilities } from "@t3tools/client-runtime/provider-clients";
 import {
   buildTraitsTriggerDisplay,
   getDescriptorStringValue,
+  getTraitEditSelections,
   getTraitSelectChange,
-  replaceDescriptorCurrentValue,
   selectableProviderOptionChoices,
   isReasoningSelect,
 } from "@t3tools/client-runtime/model-traits";
@@ -16,14 +17,14 @@ import {
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import {
-  buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
   isClaudeUltrathinkPrompt,
   resolveSelectableModel,
 } from "@t3tools/shared/model";
 import { type M, mSource, msg, T, useMessages, type Msg } from "gt-react";
-import { memo } from "react";
+import { memo, useContext } from "react";
+import { NativeSelectionContext } from "./nativeSelection";
 import { GaugeIcon } from "lucide-react";
 import {
   Menu,
@@ -125,6 +126,7 @@ function getSelectedTraits(
   allowPromptInjectedEffort: boolean,
   includePlanAgent: boolean | undefined,
   resolve: MessageResolver = mSource,
+  draft = false,
 ) {
   const caps = getProviderModelCapabilities(models, model, provider, includePlanAgent);
   const modelIsUnavailable =
@@ -138,7 +140,8 @@ function getSelectedTraits(
         resolve,
       )
     : getProviderOptionDescriptors({
-        caps,
+        caps:
+          provider === "lume" ? lumePickerCapabilities(models, caps, modelOptions, draft) : caps,
         selections: modelOptions,
       });
   const selectDescriptors = descriptors.filter(
@@ -178,6 +181,7 @@ function getSelectedTraits(
   return {
     caps,
     descriptors,
+    selections: modelOptions,
     selectDescriptors,
     booleanDescriptors,
     primarySelectDescriptor,
@@ -197,6 +201,7 @@ function getSelectedTraits(
 }
 
 export function getTraitsSectionVisibility(input: {
+  draftId?: DraftId | undefined;
   provider: ProviderDriverKind;
   models: ReadonlyArray<ServerProviderModel>;
   model: string | null | undefined;
@@ -215,6 +220,7 @@ export function getTraitsSectionVisibility(input: {
     input.allowPromptInjectedEffort ?? true,
     input.includePlanAgent,
     input.resolve,
+    input.draftId !== undefined,
   );
 
   const showEffort = selected.primarySelectDescriptor !== null;
@@ -327,6 +333,7 @@ export function useTraitsSelection({
   triggerClassName: _triggerClassName,
   ...persistence
 }: TraitsSelectionInput) {
+  const editNativeSelection = useContext(NativeSelectionContext);
   const modelSelection =
     instanceId && model ? { instanceId, model, options: modelOptions ?? [] } : null;
   const setProviderModelOptions = useComposerDraftStore((store) => store.setProviderModelOptions);
@@ -343,11 +350,13 @@ export function useTraitsSelection({
     setProviderModelOptions(threadTarget, provider, nextOptions, {
       ...(instanceId ? { instanceId } : {}),
       model,
-      persistSticky: true,
+      persistSticky: provider !== "lume",
     });
     persistence.onDraftModelOptionsChange?.();
   };
+  const draftId = "draftId" in persistence ? persistence.draftId : undefined;
   const selected = getTraitsSectionVisibility({
+    draftId,
     provider,
     models,
     model,
@@ -370,19 +379,30 @@ export function useTraitsSelection({
       descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>,
       value: string,
     ) => {
+      if (provider === "lume" && editNativeSelection && !("onModelOptionsChange" in persistence)) {
+        const field = descriptor.id;
+        if (
+          (value !== "@inherit" || field === "thinking") &&
+          (field === "thinking" || field === "role" || field === "preset")
+        )
+          editNativeSelection(field, value);
+        return;
+      }
       // Whether a pick applies, and the options it writes, do not depend on the prompt text.
       const change = getTraitSelectChange(selected, descriptor, "", value);
       if (!change) return;
       onPromptEdit?.(
         (prompt) => getTraitSelectChange(selected, descriptor, prompt, value)?.prompt ?? prompt,
       );
-      updateModelOptions(change.modelOptions);
+      updateModelOptions(
+        provider === "lume" && descriptor.id === "preset"
+          ? changeLumePreset(models, change.modelOptions, draftId !== undefined)
+          : change.modelOptions,
+      );
     },
     changeBoolean: (descriptorId: string, value: boolean) => {
       updateModelOptions(
-        buildProviderOptionSelectionsFromDescriptors(
-          replaceDescriptorCurrentValue(selected.descriptors, descriptorId, value),
-        ),
+        getTraitEditSelections(selected.descriptors, modelOptions, { id: descriptorId, value }),
       );
     },
   };

@@ -1088,6 +1088,8 @@ export const make = Effect.gen(function* () {
     "GROK_HOME",
     "OPENCODE_DATA_DIR",
     "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "LOCALAPPDATA",
     "ANTIGRAVITY_DATA_DIR",
     "MUSE_HOME",
   ]);

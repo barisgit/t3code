@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "commit": "75643560185e5d9fb4cfdbcec60601a0f13781bb",
+  "packages": [
+    "@repo/data",
+    "@repo/fold",
+    "@repo/host-model",
+    "@repo/session-client",
+    "@repo/session-model",
+    "@repo/transcript",
+    "@repo/wire"
+  ]
+}

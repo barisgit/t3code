@@ -89,7 +89,24 @@ export const ServerProviderAuth = Schema.Struct({
 });
 export type ServerProviderAuth = typeof ServerProviderAuth.Type;
 
+const lumeChoice = {
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  color: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(Schema.String),
+  thinking: Schema.optionalKey(Schema.String),
+};
+
 export const ServerProviderModel = Schema.Struct({
+  lumeChoices: Schema.optionalKey(
+    Schema.Struct({
+      openingPreset: Schema.optionalKey(TrimmedNonEmptyString),
+      presets: Schema.Array(Schema.Struct({ ...lumeChoice, role: TrimmedNonEmptyString })),
+      roles: Schema.Array(
+        Schema.Struct({ ...lumeChoice, preset: Schema.optionalKey(TrimmedNonEmptyString) }),
+      ),
+    }),
+  ),
   slug: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
   shortName: Schema.optional(TrimmedNonEmptyString),

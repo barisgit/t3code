@@ -473,6 +473,21 @@ describe("handoff budget", () => {
       }),
       0,
     );
+    // A session that compacts itself takes the handoff however full it is.
+    assert.equal(
+      handoffBudget({
+        ...base,
+        compactsBeforePrompt: true,
+        providerThread: {
+          ...providerThread,
+          contextUsage: { usedTokens: 132_000 },
+        },
+      }),
+      handoffBudget({
+        ...base,
+        providerThread: { ...providerThread, contextUsage: { usedTokens: 0 } },
+      }),
+    );
     for (const sizeBytes of [100_000, 10 * 1024 * 1024]) {
       const attachments = [
         {

@@ -1,3 +1,4 @@
+import { isOpenDurableSubagent } from "@t3tools/provider-core/server/subagentProjection";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -79,6 +80,8 @@ export interface ProviderEventRoutingState {
   // After root settlement, new children belong to the live run unless their coordinator still holds this run open.
   readonly rootTurnEnded: boolean;
   readonly workflowMemberParents: ReadonlyMap<ThreadId, ThreadId>;
+  // Threads of durable children: they work on after the root ends, and may start children then.
+  readonly durableThreadIds: ReadonlySet<ThreadId>;
   readonly ownedProviderThreadIds: ReadonlySet<ProviderThreadId>;
   readonly ownedProviderTurns: ReadonlyMap<ProviderTurnId, ProviderThreadId>;
   readonly inheritedBackgroundTurnItems: ReadonlyMap<TurnItemId, OrchestrationV2Run["id"]>;
@@ -161,7 +164,9 @@ export function selectInheritedBackgroundTurnItems(input: {
     turnItem.runId !== null &&
     settledPriorRunIds.has(turnItem.runId) &&
     backgroundCapableTurnItemTypes.has(turnItem.type) &&
-    !isSettledTurnItemStatus(turnItem.status)
+    !isSettledTurnItemStatus(turnItem.status) &&
+    // A durable child reports outside any run once its session resumes it.
+    !(turnItem.type === "subagent" && turnItem.durable === true)
       ? [{ id: turnItem.id, runId: turnItem.runId }]
       : [],
   );
@@ -257,12 +262,21 @@ export const cascadeTerminalizeRunOwnedSubagents = Effect.fn(
       childThreadIds.add(item.childThreadId);
     }
   }
+  // A durable child and its runless transcript outlive an interrupted parent. Keep
+  // the existing terminal cascade for process-bound siblings on the same turn.
+  const durable = new Set<NodeId>();
+  for (const child of input.open.subagents.values()) {
+    if (!isOpenDurableSubagent(child)) continue;
+    durable.add(child.id);
+    if (child.childThreadId !== null) childThreadIds.delete(child.childThreadId);
+  }
   const keys = new Set<NodeId>([
     ...input.open.subagents.keys(),
     ...input.open.turnItems.keys(),
     ...input.open.nodes.keys(),
   ]);
   for (const key of keys) {
+    if (durable.has(key)) continue;
     const subagent = input.open.subagents.get(key);
     if (subagent !== undefined && !isSettledSubagentStatus(subagent.status)) {
       events.push({
@@ -400,6 +414,7 @@ export function makeProviderEventRoutingState(input: {
     ownedThreadIds: new Set([input.identity.threadId, ...(input.relatedThreadIds ?? [])]),
     rootTurnEnded: false,
     workflowMemberParents: new Map(),
+    durableThreadIds: new Set(),
     ownedProviderThreadIds: new Set([
       input.identity.providerThreadId,
       ...(input.relatedProviderThreadIds ?? []),
@@ -439,7 +454,7 @@ export function makeProviderSnapshotFilter(
         break;
       }
       case "subagent.updated":
-        if (event.subagent.runId === identity.runId && event.subagent.childThreadId !== null)
+        if (event.subagent.childThreadId !== null && possibleOwner(event.subagent))
           threads.add(event.subagent.childThreadId);
         break;
       case "provider_turn.updated":
@@ -501,6 +516,7 @@ export function routeProviderEvent(
         event.appThread.lineage.parentThreadId !== null &&
         ownsThread(event.appThread.lineage.parentThreadId) &&
         (!state.rootTurnEnded ||
+          state.durableThreadIds.has(event.appThread.lineage.parentThreadId) ||
           state.workflowMemberParents.get(event.appThread.id) ===
             event.appThread.lineage.parentThreadId);
       if (!isOwnedSubagent) {
@@ -570,19 +586,27 @@ export function routeProviderEvent(
       }
       const belongs = ownsRun(event.subagent.runId) || ownsChildThread(event.subagent.threadId);
       const coordinator = event.subagent;
+      const durable = coordinator.durable === true;
+      const withDurable =
+        durable && belongs && coordinator.childThreadId !== null
+          ? {
+              ...state,
+              durableThreadIds: new Set([...state.durableThreadIds, coordinator.childThreadId]),
+            }
+          : state;
       // Resumes reattribute child threads to the live run, which may not have observed their creation.
+      // A durable child's can arrive after the root ended, or come from another durable child.
       const adopted =
-        ownsRun(coordinator.runId) &&
-        !state.rootTurnEnded &&
+        (durable ? belongs : ownsRun(coordinator.runId) && !state.rootTurnEnded) &&
         isOrchestrationV2WorkActive(coordinator.status) &&
         coordinator.origin === "provider_native" &&
         coordinator.childThreadId !== null &&
         !ownsThread(coordinator.childThreadId)
           ? {
-              ...state,
+              ...withDurable,
               ownedThreadIds: new Set([...state.ownedThreadIds, coordinator.childThreadId]),
             }
-          : state;
+          : withDurable;
       if (
         !ownsRun(coordinator.runId) ||
         coordinator.workflow === undefined ||
@@ -715,6 +739,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly baseline?: Effect.Effect<void>;
   readonly providerTurnOrdinal: number;
   readonly nativeThreadHasTurns?: boolean;
+  readonly previousSelection?: ModelSelection | undefined;
   readonly resume?: boolean;
   readonly loadInheritedBackgroundTurnItems?: () => Effect.Effect<
     ReadonlyArray<InheritedBackgroundTurnItemRoute>,
@@ -2646,6 +2671,9 @@ export const layer: Layer.Layer<
           ...(input.nativeThreadHasTurns === undefined
             ? {}
             : { nativeThreadHasTurns: input.nativeThreadHasTurns }),
+          ...(input.previousSelection === undefined
+            ? {}
+            : { previousSelection: input.previousSelection }),
           ...(input.run.restartContinuationOfRunId === undefined
             ? {}
             : {

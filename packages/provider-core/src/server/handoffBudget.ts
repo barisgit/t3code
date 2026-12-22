@@ -118,6 +118,8 @@ export function handoffBudget(input: {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly nativeContextEstimate: number;
   readonly modelContextWindow?: number | undefined;
+  /** The native session makes room for a prompt itself, so what it holds takes none of it. */
+  readonly compactsBeforePrompt?: boolean;
 }): number {
   const usage = input.providerThread.contextUsage;
   const window = Math.min(
@@ -125,7 +127,9 @@ export function handoffBudget(input: {
     usage?.maxTokens ?? Infinity,
     usage?.autoCompactThreshold ?? Infinity,
   );
-  const native = usage?.usedTokens ?? input.nativeContextEstimate;
+  const native = input.compactsBeforePrompt
+    ? 0
+    : (usage?.usedTokens ?? input.nativeContextEstimate);
   const current =
     Buffer.byteLength(JSON.stringify(input.userText)) + attachmentTokenAllowance(input.attachments);
   // A measured native session keeps compacting on its own, so it needs room for one turn, not a

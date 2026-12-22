@@ -242,6 +242,15 @@
   ],
   "packageOverrides": [
     {
+      "name": "@cfworker/json-schema",
+      "version": "4.1.6",
+      "sourceUrl": "https://github.com/cfworker/cfworker",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) 2020 Jeremy Danyow"]
+      }
+    },
+    {
       "name": "entities",
       "version": "8.1.0",
       "license": "BSD-2-Clause",

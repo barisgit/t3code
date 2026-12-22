@@ -45,6 +45,7 @@ import { parseGrepOutput } from "@t3tools/shared/grepOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import {
+  resolveSavedLumeAcpSelection,
   modelSelectionsEqual,
   SLASH_COMMAND_PATTERN,
   trimMessageText,
@@ -10998,6 +10999,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const validateModelSelection = Effect.fn("AcpAdapter.validateModelSelection")(function* (
           modelSelection: ModelSelection,
         ) {
+          modelSelection = resolveSavedLumeAcpSelection(modelSelection);
           const model = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
           if (
             flavor.applyModelSelection !== undefined ||
@@ -11030,6 +11032,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           unsetOptionDefaults: NonNullable<ModelSelection["options"]> = [],
         ) {
           yield* Ref.set(activeSelection, null);
+          modelSelection = resolveSavedLumeAcpSelection(modelSelection);
           const requestedModel = flavor.resolveModelId?.(modelSelection) ?? modelSelection.model;
           // Invalid params is the agent refusing the value, and the runtime
           // raises the same code when the session's model option does not offer

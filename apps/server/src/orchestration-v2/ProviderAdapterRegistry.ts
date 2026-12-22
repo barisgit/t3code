@@ -65,6 +65,19 @@ export class ProviderAdapterRegistryV2 extends Context.Service<
   ProviderAdapterRegistryV2Shape
 >()("t3/orchestration-v2/ProviderAdapterRegistry/ProviderAdapterRegistryV2") {}
 
+/**
+ * Whether what `instanceId` works on in the background goes on when this server stops. An instance
+ * that is gone has nothing that could take the work up again.
+ */
+export const workOutlivesServer = (
+  registry: ProviderAdapterRegistryV2Shape,
+  instanceId: ProviderInstanceId,
+): Effect.Effect<boolean> =>
+  registry.get(instanceId).pipe(
+    Effect.map((adapter) => adapter.workOutlivesServer === true),
+    Effect.orElseSucceed(() => false),
+  );
+
 export const layerFromProviderInstanceRegistry: Layer.Layer<
   ProviderAdapterRegistryV2,
   never,

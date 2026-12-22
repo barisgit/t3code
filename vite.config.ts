@@ -8,6 +8,7 @@ import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-all
 
 const TEST_EXCLUDE = [
   "**/.repos/**",
+  "**/lume-*/vendor/**",
   "**/.t3/**",
   "**/node_modules/**",
   "**/dist/**",
@@ -278,6 +279,7 @@ export const lintIgnorePatterns = [
   ".repos",
   ".repos/**",
   "infra/task-cache/vendor/**",
+  "packages/lume-*/vendor/**",
   "dist",
   "dist-electron",
   "node_modules",
@@ -394,6 +396,8 @@ export default defineConfig({
     ignorePatterns: [
       ".repos/**",
       "infra/task-cache/vendor/**",
+      "packages/lume-*/**",
+      "packages/lume-source.json",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
       ".alchemy",

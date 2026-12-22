@@ -17,6 +17,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  type NodeId,
+  type TurnItemId,
   type RunId,
   type ServerSettings as ServerSettingsValue,
   ThreadId,
@@ -390,6 +392,7 @@ interface LiveSessionEntry {
   readonly idleFiber: Fiber.Fiber<unknown, unknown> | null;
   readonly pinnedSinceMs: number | null;
   /** Keyed by native thread: a fresh session leaves the replaced one to unload on its own timer. */
+  readonly reattachedChildren: ReattachedChildren;
   readonly idleThreadUnloads: ReadonlyMap<ProviderThreadId, IdleThreadUnload>;
 }
 
@@ -443,8 +446,15 @@ function sessionScopedArtifactThreadId(
         : undefined;
     case "runtime_request.updated":
       return event.runtimeRequest.providerTurnId === null ? event.threadId : undefined;
+    case "app_thread.created":
+      return event.sessionScoped === true
+        ? (event.appThread.lineage.parentThreadId ?? undefined)
+        : undefined;
+    case "message.updated":
+      return event.sessionScoped === true ? event.message.threadId : undefined;
     case "node.updated":
-      return event.node.runId === null && event.node.runtimeRequestId !== null
+      return event.sessionScoped === true ||
+        (event.node.runId === null && event.node.runtimeRequestId !== null)
         ? event.node.threadId
         : undefined;
     case "subagent.updated":
@@ -458,6 +468,182 @@ function sessionScopedArtifactThreadId(
     default:
       return undefined;
   }
+}
+
+interface ReattachedPlace {
+  readonly parentThreadId: ThreadId;
+  readonly threadId: ThreadId;
+  readonly runId: RunId | null;
+  readonly childThreadId: ThreadId;
+  readonly providerThreadId: ProviderThreadId | null;
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly nativeId: string;
+}
+
+/**
+ * Durable children whose run consumer ended or was lost on restart. Ingest their updates
+ * outside any new run, under the exact ids of their original cards.
+ */
+interface ReattachedChildren {
+  /** Whether the session already loaded `threadId`, so its children are followed by its runs. */
+  readonly loaded: (threadId: ThreadId) => boolean;
+  readonly markLoaded: (threadId: ThreadId) => void;
+  readonly forgetLoaded: (threadId: ThreadId) => void;
+  readonly add: (
+    threadId: ThreadId,
+    known: ReadonlyArray<ProviderAdapter.ProviderAdapterKnownChild>,
+  ) => void;
+  /** The thread whose cards `event` updates, when it is a followed child's own update. */
+  readonly route: (event: ProviderAdapter.ProviderAdapterEvent) => ThreadId | undefined;
+}
+
+function makeReattachedChildren(): ReattachedChildren {
+  const loadedThreads = new Set<ThreadId>();
+  const nodes = new Map<NodeId, ReattachedPlace>();
+  const cards = new Map<TurnItemId, ReattachedPlace & { readonly subagentId: NodeId }>();
+  /** Each followed child thread, and its children's, to the thread that shows the top card. */
+  const childThreads = new Map<ThreadId, ThreadId>();
+  type Card = ProviderAdapter.ProviderAdapterKnownChild["card"];
+  const live = new Map<TurnItemId, Card>();
+  const register = (parentThreadId: ThreadId, card: Card, nativeId: string) => {
+    if (card.childThreadId === null || card.nodeId !== card.subagentId) return;
+    const place = {
+      parentThreadId,
+      threadId: card.threadId,
+      runId: card.runId,
+      childThreadId: card.childThreadId,
+      providerThreadId: card.providerThreadId,
+      providerInstanceId: card.providerInstanceId,
+      nativeId,
+    };
+    nodes.set(card.subagentId, place);
+    cards.set(card.id, { ...place, subagentId: card.subagentId });
+    childThreads.set(card.childThreadId, parentThreadId);
+  };
+  const at = (
+    place: ReattachedPlace | undefined,
+    threadId: ThreadId,
+    runId: RunId | null,
+  ): ThreadId | undefined =>
+    place !== undefined && place.threadId === threadId && place.runId === runId
+      ? place.parentThreadId
+      : undefined;
+  const inChild = (threadId: ThreadId, runId: RunId | null) =>
+    runId === null ? childThreads.get(threadId) : undefined;
+  return {
+    loaded: (threadId) => loadedThreads.has(threadId),
+    markLoaded: (threadId) => {
+      loadedThreads.add(threadId);
+    },
+    forgetLoaded: (threadId) => {
+      loadedThreads.delete(threadId);
+    },
+    add: (parentThreadId, known) => {
+      for (const { subagent, card, finished } of known) {
+        // Once continued it belongs to the run that continues it.
+        if (finished) continue;
+        const nativeId = subagent.nativeTaskRef?.nativeId;
+        if (
+          !nativeId ||
+          subagent.childThreadId !== card.childThreadId ||
+          subagent.providerInstanceId !== card.providerInstanceId ||
+          subagent.providerThreadId !== card.providerThreadId
+        )
+          continue;
+        register(parentThreadId, card, nativeId);
+      }
+    },
+    route: (event) => {
+      switch (event.type) {
+        case "turn.terminal": {
+          // Successful runs keep consuming child events. On interruption the run's
+          // consumer exits, so take over before even the next event, not at next send.
+          for (const [id, card] of live) {
+            if (
+              card.providerThreadId !== event.providerThreadId ||
+              card.providerTurnId !== event.providerTurnId
+            )
+              continue;
+            live.delete(id);
+            if (
+              event.status === "completed" ||
+              (event.status === "failed" && event.childTurnsContinue)
+            )
+              continue;
+            const nativeId = card.nativeItemRef?.nativeId;
+            if (nativeId) register(card.threadId, card, nativeId);
+          }
+          return undefined;
+        }
+        case "subagent.updated": {
+          const { subagent } = event;
+          const known = nodes.get(subagent.id);
+          if (known !== undefined)
+            return subagent.origin === "provider_native" &&
+              subagent.providerThreadId === known.providerThreadId &&
+              subagent.providerInstanceId === known.providerInstanceId &&
+              subagent.nativeTaskRef?.nativeId === known.nativeId &&
+              subagent.childThreadId === known.childThreadId
+              ? at(known, subagent.threadId, subagent.runId)
+              : undefined;
+          // A child of a run that ended while T3 was away: no run consumes its thread either.
+          if (event.sessionScoped === true && subagent.durable && subagent.childThreadId !== null)
+            childThreads.set(subagent.childThreadId, subagent.threadId);
+          return inChild(subagent.threadId, subagent.runId);
+        }
+        case "node.updated": {
+          const { node } = event;
+          const known = nodes.get(node.id);
+          if (known === undefined) return inChild(node.threadId, node.runId);
+          return node.kind === "subagent" &&
+            node.providerThreadId === known.providerThreadId &&
+            node.nativeItemRef?.nativeId === known.nativeId
+            ? at(known, node.threadId, node.runId)
+            : undefined;
+        }
+        case "turn_item.updated": {
+          const item = event.turnItem;
+          const card = cards.get(item.id);
+          if (card !== undefined)
+            return item.type === "subagent" &&
+              item.subagentId === card.subagentId &&
+              item.nodeId === card.subagentId &&
+              item.childThreadId === card.childThreadId &&
+              item.providerThreadId === card.providerThreadId &&
+              item.providerInstanceId === card.providerInstanceId
+              ? at(card, item.threadId, item.runId)
+              : undefined;
+          if (
+            item.type === "subagent" &&
+            item.durable === true &&
+            item.origin === "provider_native" &&
+            item.runId !== null &&
+            item.providerTurnId !== null
+          ) {
+            if (item.status === "running" || item.status === "pending" || item.status === "waiting")
+              live.set(item.id, item);
+            else live.delete(item.id);
+          }
+          return inChild(item.threadId, item.runId);
+        }
+        case "message.updated":
+          return inChild(event.message.threadId, event.message.runId);
+        case "app_thread.created": {
+          const parent = event.appThread.lineage.parentThreadId;
+          const top =
+            parent === null
+              ? undefined
+              : event.sessionScoped === true
+                ? parent
+                : childThreads.get(parent);
+          if (top !== undefined) childThreads.set(event.appThread.id, top);
+          return top;
+        }
+        default:
+          return undefined;
+      }
+    },
+  };
 }
 
 function providerThreadRuntimeKey(
@@ -2912,6 +3098,7 @@ export const layerWithOptions = (
         eventSubscribers: LiveSessionEntry["eventSubscribers"],
         preparingCompactions: LiveSessionEntry["preparingCompactions"],
         readyCompactions: LiveSessionEntry["readyCompactions"],
+        reattached: ReattachedChildren,
       ): ProviderAdapter.ProviderAdapterSessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
         const prepareCompaction = runtime.prepareCompaction;
@@ -2925,6 +3112,22 @@ export const layerWithOptions = (
             next.delete(prepared.nativeThreadId);
             return next;
           });
+        /**
+         * Hands open durable children only to a runtime new to the thread: one that already
+         * loaded it follows them under its runs, whose consumers must keep their updates.
+         */
+        const resumeNatively = (
+          threadId: ThreadId,
+          input: Parameters<ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"]>[0],
+        ) => {
+          const { knownChildren, ...rest } = input;
+          const fresh = !reattached.loaded(threadId);
+          if (fresh && knownChildren !== undefined && knownChildren.length > 0)
+            reattached.add(threadId, knownChildren);
+          return runtime
+            .resumeThread(fresh && knownChildren !== undefined ? input : rest)
+            .pipe(Effect.tap(() => Effect.sync(() => reattached.markLoaded(threadId))));
+        };
         const subscribeEvents = (accept?: SessionSubscriber["accept"]) =>
           makeEventSubscription(eventSubscribers, accept);
         const turnMetrics = (operation: string, model?: string) =>
@@ -3036,6 +3239,7 @@ export const layerWithOptions = (
               }),
             ).pipe(
               Effect.andThen(runtime.ensureThread(input)),
+              Effect.tap(() => Effect.sync(() => reattached.markLoaded(input.threadId))),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
                   providerSessionId,
@@ -3081,7 +3285,7 @@ export const layerWithOptions = (
                 isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
               ),
               Effect.flatMap((loaded) =>
-                loaded ? Effect.succeed(input.providerThread) : runtime.resumeThread(input),
+                loaded ? Effect.succeed(input.providerThread) : resumeNatively(threadId, input),
               ),
               Effect.tap((providerThread) =>
                 markProviderThreadLoaded({
@@ -3539,6 +3743,7 @@ export const layerWithOptions = (
                     event.providerThread.status === "error"
                   ) {
                     const threadId = event.providerThread.appThreadId;
+                    if (threadId !== null) entry.reattachedChildren.forgetLoaded(threadId);
                     yield* Ref.update(sessions, (sessions) => {
                       const key = sessionKey(entry.runtime.providerSessionId);
                       const latest = sessions.get(key);
@@ -3553,8 +3758,9 @@ export const layerWithOptions = (
                       });
                     });
                   }
+                  const reattachedThreadId = entry.reattachedChildren.route(event);
                   // Requests and recovered background commands can arrive before a run subscribes.
-                  const threadId = sessionScopedArtifactThreadId(event);
+                  const threadId = reattachedThreadId ?? sessionScopedArtifactThreadId(event);
                   if (threadId !== undefined) {
                     yield* Effect.gen(function* () {
                       const current = (yield* Ref.get(sessions)).get(
@@ -3562,7 +3768,8 @@ export const layerWithOptions = (
                       );
                       if (
                         current?.runtime !== entry.runtime ||
-                        ((event.type === "provider_thread.updated" ||
+                        ((reattachedThreadId !== undefined ||
+                          event.type === "provider_thread.updated" ||
                           event.type === "subagent.updated" ||
                           (event.type === "turn_item.updated" && event.sessionScoped === true)) &&
                           !current.attachedThreadIds.has(threadId))
@@ -3915,11 +4122,13 @@ export const layerWithOptions = (
               );
               const preparingCompactions = yield* Ref.make(0);
               const readyCompactions = yield* Ref.make<ReadonlySet<string>>(new Set());
+              const reattachedChildren = makeReattachedChildren();
               const exposedRuntime = decorateRuntime(
                 runtime,
                 eventSubscribers,
                 preparingCompactions,
                 readyCompactions,
+                reattachedChildren,
               );
               const shared =
                 runtime.providerSession.capabilities.sessions
@@ -3935,6 +4144,7 @@ export const layerWithOptions = (
                 viewedIdlePolicy: shared ? viewedIdlePolicy : undefined,
                 runtime,
                 exposedRuntime,
+                reattachedChildren,
                 eventSubscribers,
                 preparingCompactions,
                 readyCompactions,

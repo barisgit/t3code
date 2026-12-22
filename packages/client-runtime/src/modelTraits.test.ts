@@ -1,7 +1,13 @@
 import type { ProviderOptionDescriptor } from "@t3tools/contracts";
+import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildTraitsTriggerDisplay, getDescriptorStringValue } from "./modelTraits.ts";
+import {
+  buildTraitsTriggerDisplay,
+  getDescriptorStringValue,
+  getPromptControlledTraits,
+  getTraitSelectChange,
+} from "./modelTraits.ts";
 
 describe("buildTraitsTriggerDisplay", () => {
   it.each([
@@ -52,5 +58,44 @@ describe("buildTraitsTriggerDisplay", () => {
     });
 
     expect(display).toMatchObject({ label: "Rápido", speedIcon: "fast" });
+  });
+});
+
+describe("getTraitSelectChange", () => {
+  const select = (id: string, values: ReadonlyArray<string>, currentValue: string) =>
+    ({
+      id,
+      label: id,
+      type: "select",
+      options: values.map((value) => ({ id: value, label: value })),
+      currentValue,
+    }) satisfies Extract<ProviderOptionDescriptor, { type: "select" }>;
+  // An agent's descriptors carry a fresh session's values, which the picker shows as current.
+  const optionDescriptors = [
+    select("preset", ["max", "lean"], "max"),
+    select("effort", ["low", "high"], "high"),
+  ];
+  const change = (
+    selections: ReadonlyArray<{ id: string; value: string }>,
+    id: string,
+    value: string,
+  ) => {
+    const descriptors = getProviderOptionDescriptors({ caps: { optionDescriptors }, selections });
+    const descriptor = descriptors.find((candidate) => candidate.id === id);
+    if (descriptor?.type !== "select") throw new Error(`no select ${id}`);
+    return getTraitSelectChange(
+      { ...getPromptControlledTraits(descriptors, ""), descriptors, selections },
+      descriptor,
+      "",
+      value,
+    )?.modelOptions;
+  };
+
+  it("pins the edited option and keeps existing pins, never a value it only showed", () => {
+    expect(change([], "preset", "lean")).toEqual([{ id: "preset", value: "lean" }]);
+    expect(change([{ id: "effort", value: "low" }], "preset", "lean")).toEqual([
+      { id: "preset", value: "lean" },
+      { id: "effort", value: "low" },
+    ]);
   });
 });

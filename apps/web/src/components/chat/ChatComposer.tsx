@@ -1,3 +1,7 @@
+import type { PickerSelection } from "@t3tools/contracts";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { useEnvironmentQuery } from "../../state/query";
+import { NativeSelectionContext, type NativeSelectionEdit } from "./nativeSelection";
 import { copySnapshot } from "./copySnapshot";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -575,6 +579,8 @@ export interface ChatComposerProps {
   providerCatalogKnown: boolean;
   activeProjectDefaultModelSelection: ModelSelection | null | undefined;
   activeThreadModelSelection: ModelSelection | null | undefined;
+  editNativeSelection?: NativeSelectionEdit | undefined;
+  livePicker?: PickerSelection | null;
   reportedModelSelection?: ModelSelection | null;
   activeProjectId: ProjectId | null;
   projectName?: string | undefined;
@@ -785,6 +791,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     providerCatalogKnown,
     activeProjectDefaultModelSelection,
     activeThreadModelSelection,
+    editNativeSelection,
     reportedModelSelection,
     activeProjectId,
     projectName,
@@ -1297,6 +1304,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeProjectId,
     threadRef: composerDraftTarget,
     threadModelSelection: activeThreadModelSelection,
+    nativeSelection: editNativeSelection ? (reportedModelSelection ?? null) : undefined,
     projectModelSelection: activeProjectDefaultModelSelection,
     promptInjectionState: getComposerPromptInjectionState(prompt),
     threadStarted: threadHasStarted(activeThread),
@@ -1396,7 +1404,35 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     selectedModelOptionsForDispatch,
   );
-  const selectedModelForPicker = selectedModel;
+  // Preview is display-only. The first turn still carries just the draft edits above.
+  const preview = useEnvironmentQuery(
+    selectedProvider === "lume" &&
+      !editNativeSelection &&
+      !multipleModelSelections &&
+      (routeKind === "draft" ||
+        typeof composerDraftTarget === "string" ||
+        !threadHasStarted(activeThread))
+      ? orchestrationEnvironment.v2.selection({
+          environmentId,
+          input: { threadId: routeThreadRef.threadId, draft: selectedModelSelection },
+        })
+      : null,
+  );
+  // A refused preview is a choice the first send would refuse too: say so now, not at send.
+  const previewError = preview.error;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- imperative toast for each new refusal the host returns
+  useEffect(() => {
+    if (previewError)
+      toastManager.add({
+        type: "error",
+        title: gt`Cannot use this selection`,
+        description: previewError,
+      });
+  }, [previewError]);
+  const facts = props.livePicker ?? preview.data;
+  const picker =
+    facts?.resolved.instanceId === selectedInstanceId && selectedProvider === "lume" ? facts : null;
+  const selectedModelForPicker = picker?.autoModel ? "default" : selectedModel;
   const modelOptionsByInstance = new Map<ProviderInstanceId, ReadonlyArray<AppModelOption>>();
   for (const entry of providerInstanceEntries) {
     modelOptionsByInstance.set(
@@ -3427,56 +3463,59 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? 0
       : expandedControlsIconOnlyBlockCount;
   const composerControls = (
-    <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
-      <ComposerControlsBar
-        environmentId={environmentId}
-        workspaceCwd={gitCwd}
-        routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
-        routeThreadRef={routeThreadRef}
-        draftId={typeof composerDraftTarget === "string" ? composerDraftTarget : draftId}
-        selectedProvider={selectedProvider}
-        selectedInstanceId={selectedInstanceId}
-        selectedModel={selectedModel}
-        selectedProviderModels={selectedProviderModels}
-        composerModelOptions={composerModelOptions}
-        reportedModelSelection={reportedModelSelection}
-        promptUltrathink={promptUltrathink}
-        onPromptEdit={editPromptFromTraitsStable}
-        compatibleRuntimeMode={compatibleRuntimeMode}
-        defaultRuntimeMode={props.defaultRuntimeMode}
-        compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
-        handleRuntimeModeChange={handleRuntimeModeChange}
-        composerControlsCollapsed={composerControlsCollapsed}
-        effortDisplay={settings.effortDisplay}
-        permissionsShownInStrip={props.permissionsShownInStrip}
-        composerControlsHidden={composerMenusClosed}
-        restingHiddenBlockCount={restingHiddenBlockCount}
-        iconOnlyBlockCount={iconOnlyBlockCount}
-        showProviderUnavailable={showProviderUnavailable}
-        providerSetupInstanceId={providerSetupInstanceId}
-        onOpenProviderSetup={onOpenProviderSetup}
-        onAddProvider={canAddProvider ? openAddProvider : undefined}
-        providerCatalogPending={providerCatalogPending}
-        isSendBusy={isSendBusy}
-        multipleModelsEnabled={routeKind === "draft" && supportsMultipleModels}
-        multipleModelSelections={multipleModelSelections}
-        onMultipleModelSelectionsChange={handleMultipleModelSelectionsChangeStable}
-        selectedModelSelection={selectedModelSelection}
-        onProviderModelSelect={onProviderModelSelect}
-        activeThreadModelSelection={activeThreadModelSelection}
-        selectedModelForPickerWithCustomFallback={selectedModelForPickerWithCustomFallback}
-        lockedProvider={lockedProvider}
-        lockedContinuationGroupKey={lockedContinuationGroupKey}
-        providerInstanceEntries={providerInstanceEntries}
-        keybindings={keybindings}
-        modelOptionsByInstance={modelOptionsByInstance}
-        terminalOpen={terminalOpen}
-        modelPickerOpen={isComposerModelPickerOpen}
-        onModelPickerOpenChange={setIsComposerModelPickerOpen}
-        modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
-        getModelDisabledReason={getModelDisabledReason}
-      />
-    </RuntimeModeLimitsTargetContext>
+    <NativeSelectionContext value={editNativeSelection}>
+      <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
+        <ComposerControlsBar
+          picker={picker}
+          environmentId={environmentId}
+          workspaceCwd={gitCwd}
+          routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
+          routeThreadRef={routeThreadRef}
+          draftId={typeof composerDraftTarget === "string" ? composerDraftTarget : draftId}
+          selectedProvider={selectedProvider}
+          selectedInstanceId={selectedInstanceId}
+          selectedModel={selectedModel}
+          selectedProviderModels={selectedProviderModels}
+          composerModelOptions={composerModelOptions}
+          reportedModelSelection={reportedModelSelection}
+          promptUltrathink={promptUltrathink}
+          onPromptEdit={editPromptFromTraitsStable}
+          compatibleRuntimeMode={compatibleRuntimeMode}
+          defaultRuntimeMode={props.defaultRuntimeMode}
+          compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
+          handleRuntimeModeChange={handleRuntimeModeChange}
+          composerControlsCollapsed={composerControlsCollapsed}
+          effortDisplay={settings.effortDisplay}
+          permissionsShownInStrip={props.permissionsShownInStrip}
+          composerControlsHidden={composerMenusClosed}
+          restingHiddenBlockCount={restingHiddenBlockCount}
+          iconOnlyBlockCount={iconOnlyBlockCount}
+          showProviderUnavailable={showProviderUnavailable}
+          providerSetupInstanceId={providerSetupInstanceId}
+          onOpenProviderSetup={onOpenProviderSetup}
+          onAddProvider={canAddProvider ? openAddProvider : undefined}
+          providerCatalogPending={providerCatalogPending}
+          isSendBusy={isSendBusy}
+          multipleModelsEnabled={routeKind === "draft" && supportsMultipleModels}
+          multipleModelSelections={multipleModelSelections}
+          onMultipleModelSelectionsChange={handleMultipleModelSelectionsChangeStable}
+          selectedModelSelection={selectedModelSelection}
+          onProviderModelSelect={onProviderModelSelect}
+          activeThreadModelSelection={activeThreadModelSelection}
+          selectedModelForPickerWithCustomFallback={selectedModelForPickerWithCustomFallback}
+          lockedProvider={lockedProvider}
+          lockedContinuationGroupKey={lockedContinuationGroupKey}
+          providerInstanceEntries={providerInstanceEntries}
+          keybindings={keybindings}
+          modelOptionsByInstance={modelOptionsByInstance}
+          terminalOpen={terminalOpen}
+          modelPickerOpen={isComposerModelPickerOpen}
+          onModelPickerOpenChange={setIsComposerModelPickerOpen}
+          modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
+          getModelDisabledReason={getModelDisabledReason}
+        />
+      </RuntimeModeLimitsTargetContext>
+    </NativeSelectionContext>
   );
   // An open question owns the space above the composer. Only a machine problem,
   // which is why an answer could not go through, stays beside it.
@@ -4668,6 +4707,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           m,
         );
         if (!change) return;
+        if (editNativeSelection && selectedProvider === "lume") {
+          const level = change.modelOptions.find((option) => option.id === "thinking")?.value;
+          if (typeof level === "string") editNativeSelection("thinking", level);
+          return;
+        }
         useComposerDraftStore
           .getState()
           .setProviderModelOptions(composerDraftTarget, selectedProvider, change.modelOptions, {

@@ -1,3 +1,4 @@
+import { switchLumeModel } from "@t3tools/client-runtime/provider-clients";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { UnifiedSettings } from "@t3tools/contracts";
 import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
@@ -189,8 +190,13 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       draft?.activeProvider ??
       activeRuntime?.providerInstanceId ??
       activeThread.modelSelection.instanceId;
+    const explicitLume = storedDraft?.modelSelectionExplicit
+      ? storedDraft.modelSelectionByProvider[instanceId]
+      : undefined;
     const shownSelection =
-      draft?.modelSelectionByProvider[shownInstanceId] ?? activeThread.modelSelection;
+      entry?.driver === "lume"
+        ? (explicitLume ?? { instanceId, model: "default" })
+        : (draft?.modelSelectionByProvider[shownInstanceId] ?? activeThread.modelSelection);
     if (
       !resolvedModel ||
       (instanceId === shownInstanceId &&
@@ -218,11 +224,19 @@ export function useComposerSelection(input: ComposerSelectionInput) {
             )
           ? threadSelection.options
           : undefined;
-    const nextModelSelection = normalizeSelectionOptions(
-      createModelSelection(instanceId, resolvedModel, pickOptions),
-      entry?.driver,
-      entry?.models.find((candidate) => candidate.slug === resolvedModel)?.capabilities,
-    );
+    const current = explicitLume ?? { instanceId, model: "default" };
+    const nextModelSelection: ModelSelection =
+      entry?.driver === "lume" && current.instanceId === instanceId
+        ? switchLumeModel(
+            current,
+            resolvedModel,
+            entry.models.find((m) => m.slug === resolvedModel)?.capabilities,
+          )
+        : normalizeSelectionOptions(
+            createModelSelection(instanceId, resolvedModel, pickOptions),
+            entry?.driver,
+            entry?.models.find((candidate) => candidate.slug === resolvedModel)?.capabilities,
+          );
     const modelChangeBlockReason = getStartedThreadModelChangeBlockReason(
       {
         hasStartedSession: activeRuntime !== null,
@@ -246,7 +260,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       explicit: true,
       replaceOptions: true,
     });
-    setStickyComposerModelSelection(nextModelSelection);
+    if (entry?.driver !== "lume") setStickyComposerModelSelection(nextModelSelection);
     if (!isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
     if (options?.focusComposer !== false) scheduleComposerFocus();
   };

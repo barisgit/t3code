@@ -1,0 +1,108 @@
+# lume
+
+T3 Code connects to your installed lume CLI and works with lume sessions directly. Install and
+configure lume on the machine running the T3 Code server, including its model login, before
+enabling the provider.
+
+## Connect lume
+
+1. Check that `lu --version` works on the server's machine.
+2. Open **Settings → Providers**, choose **Add provider → Show more → lume**, and enable it.
+3. If `lu` is not on the server's `PATH`, set **Executable path** to the installed executable or
+   a quiet wrapper. A wrapper must pass standard input and output through unchanged.
+
+T3 Code starts lume's stdio entry (`lu wire`, with `LUME_RUNTIME=host`) and keeps one connection
+per provider instance, reconnecting when it drops. `lu wire` reaches the running lume host,
+starting one when none runs, and relays the Session protocol over standard input and output;
+sessions outlive the relay. Each thread opens a lume session in the thread's workspace.
+
+Use the provider's **Environment variables** for CLI process overrides. Configure model credentials
+through lume itself. T3 Code removes inherited API keys for lume's built-in model providers from
+the CLI's environment; a key you set in the provider's environment variables is your explicit
+choice and is passed on. An existing lume host retains its own environment and saved login.
+Changing T3's environment overrides does not replace that host's credentials or billing account.
+
+All lume instances and other clients using the same lume roots share that host and login; adding
+an instance does not create an isolated account. Binary availability does not confirm model
+sign-in, so authentication is reported as unknown. Provider status checks run only `--version`;
+they do not open sessions or start MCP servers.
+
+## Permissions
+
+lume does not ask T3 Code for tool permissions. Only **Full access** is offered. Threads stored
+with another mode, managed ceilings below Full access, and explicit approval or sandbox overrides
+are rejected before opening or continuing a session. Choose another provider when you need T3 Code
+to supervise tools. Rejecting a later operation does not stop work lume already has running.
+
+## Models
+
+The picker lists the host’s models, presets, roles and thinking levels before the first message.
+A draft previews what lume would open without creating a session. Only your edits go with the first
+message. **Auto (Astra)** means the role currently selects Astra; **Astra** means you pinned it.
+Choose **Auto** in Models to follow the role again, or in Thinking to clear only the level override.
+Both keep the current role and preset. The preview and resets require the matching host and client.
+
+For an existing session, the picker follows what lume has selected for the next turn, including
+changes from other clients. It does not show the fallback model that happened to answer last.
+Choosing **Thinking → high** changes only the level. Choosing a preset lets lume select its root
+role. Opening a thread, reconnecting and sending a message do not reapply previous choices.
+A model, preset, role or thinking level picked elsewhere, such as in the mobile app or for a switch
+back to lume, goes with the next message, once. Picking **Auto** that way leaves the session's
+current choice. If lume refuses a pick, that message fails with lume's reason and the next one
+runs on the session's current choice.
+
+## Session features
+
+- Streamed answers, live reasoning and tool calls. lume's `bash` shows as a command card, `edit`
+  and `write` as file changes with the text before and after, and `call_mcp` as the named server's
+  MCP tool; other tools show as generic tool cards. Tool output appears when the call finishes.
+- **Stop** withdraws a message lume has not started, and stops a running turn. A Stop lume cannot
+  take yet, such as while the connection is down, is applied once it can.
+- Messages sent while lume works are steered into the running turn. One lume did not take is queued
+  as the next message.
+- Threads reopen the same lume session after T3 Code restarts, and when you switch back to lume
+  from another provider; lume then receives what happened in between with your next message.
+- lume keeps working while T3 Code is closed. When T3 Code starts again, it goes on showing a run
+  that still works, and Stop and steering reach it. What a run finished meanwhile appears on the
+  turn that started it. T3 Code asks lume to continue only when lume has nothing of that turn; if it
+  cannot reach lume to find out, the turn fails and nothing is sent.
+- A lume subagent T3 Code starts for a lume thread opens as a child of that thread's session, when
+  the lume host allows it.
+- A turn that fails in lume fails in the thread with lume's reason, and the thread stays usable.
+- If the connection to lume drops, T3 Code reconnects and the running turn continues where lume
+  is; the turn fails only when lume cannot be reached again.
+- Token usage shows what lume recorded for each turn.
+- T3 Code offers its MCP tools to the session; lume owns tool execution.
+- Questions lume's `ask` tool opens appear as T3 Code question forms. Answering sends the answers
+  to lume; dismissing cancels the question. After T3 Code restarts, a question lume still holds
+  can only be dismissed in T3 Code: lume keeps waiting, and the question returns once the thread
+  next connects to lume. Answer it to close it in lume.
+- A tool call lume moves to the background keeps its card running after the turn ends and is
+  listed as background work: the thread shows Waiting until it finishes. A service (`bash` with
+  `service`, such as a dev server) is listed too but leaves the thread Completed. Stop cancels them
+  and stops the agents that still run.
+- Background work goes on while T3 Code is closed. When T3 Code starts again, the thread still lists
+  what runs and Stop reaches it; work that ended meanwhile leaves the list, and its result appears
+  on its card.
+- Agents a tool starts appear as subagents with their own thread, prompt and result. A delegated
+  task appears as the opening prompt from the parent agent. Background results stay on
+  their tool cards, and extension messages identify their source.
+- A subagent stays running while it waits for its own background work, and runs again when its
+  parent gives it another task. A question it asks appears on the parent thread under its name, and
+  its card shows Waiting until you answer.
+- Compactions appear as compaction items.
+- Work lume starts without a T3 Code message (a background result arriving, an answered question,
+  another client's message or compaction) continues the thread as a new turn.
+- If lume holds a run for recovery (for example after lume restarted mid-turn), the turn waits for
+  lume to resume it, and Stop cancels it. The turn fails with that reason when lume says a person
+  must decide, or still holds the run after about 30 seconds. Your next message then cancels the
+  held run; if another lume client resumes it instead, the rest continues the thread as a new turn.
+
+Approval requests and extension views are not shown. Conversation rollback, forking, and the plan
+toggle are unavailable. Closing a thread detaches from its lume session without deleting its
+history or stopping lume.
+
+Application text generation, including commit messages and pull request text, uses another provider.
+Updates and login are managed outside T3 Code.
+
+See [provider setup](./install.md#providers) and [Permission modes](./permission-modes.md).

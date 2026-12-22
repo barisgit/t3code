@@ -523,7 +523,11 @@ function ThreadSettingsSessionProvider(
     const change =
       descriptor?.type === "select" && typeof value === "string"
         ? getTraitSelectChange(
-            { ...promptTraits, descriptors: displayedDescriptors },
+            {
+              ...promptTraits,
+              descriptors: displayedDescriptors,
+              selections: props.selectedModel?.options,
+            },
             descriptor,
             props.prompt,
             value,

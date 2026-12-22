@@ -33,6 +33,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { restartContinuationRun } from "./RestartContinuation.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -54,6 +55,7 @@ const layerRecoveryTest = ProviderRuntimeRecovery.layer.pipe(
       ),
     ),
   ),
+  Layer.provide(ProviderAdapterRegistry.layerFromAdapters([])),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(NodeCrypto.layerSecureRandom),
 );

@@ -40,6 +40,16 @@ export class ContextHandoffBackgroundWorkError extends Schema.TaggedError<Contex
   }
 }
 
+/** The provider refused the model, role or level picked for a turn, which it then did not start. */
+export class ProviderSelectionRefusedError extends Schema.TaggedError<ProviderSelectionRefusedError>()(
+  "ProviderSelectionRefusedError",
+  { reason: Schema.String },
+) {
+  override get message() {
+    return `The provider refused the selection picked for this message: ${this.reason}`;
+  }
+}
+
 export const MAX_PROVIDER_FAILURE_MESSAGE_LENGTH = 4_096;
 const MAX_PROVIDER_FAILURE_CODE_LENGTH = 128;
 
@@ -155,6 +165,7 @@ function curatedCauseMessages(cause: unknown): {
         case "CodexAppServerUnresponsiveError":
         case "CodexAppServerRetiredError":
         case "ProviderSetupError":
+        case "ProviderSelectionRefusedError":
         case "ProviderAdapterThreadInUseError":
         case "ProviderCompactionUnsupportedError":
           return { known: stringField(cause, "message"), category: categoryMessage() };

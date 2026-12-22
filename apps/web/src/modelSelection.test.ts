@@ -186,6 +186,71 @@ describe("instance-scoped model selection", () => {
     });
   });
 
+  it.each(["default", "min", "fast", "max"])(
+    "opens the legacy ACP preset %s without rewriting history",
+    (preset) => {
+      const instanceId = ProviderInstanceId.make("lume");
+      const driver = ProviderDriverKind.make("acpRegistry");
+      const original = createModelSelection(instanceId, `preset:${preset}/role:main`, [
+        { id: "effort", value: "high" },
+      ]);
+      const state = deriveEffectiveComposerModelState({
+        draft: null,
+        providers: [provider({ provider: driver, instanceId, models: ["auto"] })],
+        selectedProvider: driver,
+        selectedInstanceId: instanceId,
+        threadStarted: true,
+        threadModelSelection: original,
+        projectModelSelection: null,
+        settings: settingsWithProviderInstances(),
+      });
+      expect(state.selectedModel).toBe("auto");
+      expect(state.modelOptions?.[instanceId]).toEqual([
+        { id: "preset", value: preset },
+        { id: "role", value: "preset-root" },
+        { id: "effort", value: "high" },
+      ]);
+      expect(original.model).toBe(`preset:${preset}/role:main`);
+    },
+  );
+
+  it("uses native next-turn facts, never a saved choice or another draft's sticky options", () => {
+    const instanceId = ProviderInstanceId.make("local-lume");
+    const driver = ProviderDriverKind.make("lume");
+    const stale = createModelSelection(instanceId, "openai/plain", [
+      { id: "preset", value: "retired" },
+    ]);
+    const base = {
+      providers: [provider({ provider: driver, instanceId, models: ["default"] })],
+      selectedProvider: driver,
+      selectedInstanceId: instanceId,
+      threadStarted: false,
+      threadModelSelection: stale,
+      projectModelSelection: stale,
+      settings: settingsWithProviderInstances(),
+      draft: { activeProvider: instanceId, modelSelectionByProvider: { [instanceId]: stale } },
+    };
+    const draft = deriveEffectiveComposerModelState(base);
+    expect(draft.selectedModel).toBe("default");
+    expect(draft.modelOptions?.[instanceId]).toBeUndefined();
+    const explicit = { ...base.draft, modelSelectionExplicit: true };
+    expect(deriveEffectiveComposerModelState({ ...base, draft: explicit }).selectedModel).toBe(
+      "openai/plain",
+    );
+    const nativeSelection = createModelSelection(instanceId, "anthropic/fast", [
+      { id: "role", value: "scout" },
+      { id: "thinking", value: "high" },
+    ]);
+    const live = deriveEffectiveComposerModelState({
+      ...base,
+      threadStarted: true,
+      draft: explicit,
+      nativeSelection,
+    });
+    expect(live.selectedModel).toBe(nativeSelection.model);
+    expect(live.modelOptions?.[instanceId]).toEqual(nativeSelection.options);
+  });
+
   it("falls back from an explicit draft with a missing model on a static catalog", () => {
     const instanceId = ProviderInstanceId.make("claudeAgent");
     const driver = ProviderDriverKind.make("claudeAgent");
