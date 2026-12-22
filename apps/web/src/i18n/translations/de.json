@@ -6221,6 +6221,7 @@
   "6e4e458bf87aab2f": "Kehre zum Anbieter zurück und versuche es erneut.",
   "6201064c845571c1": "Verbinde dich erneut mit der Umgebung und versuche es noch einmal.",
   "973ddef4f49f2163": "Gerät",
+  "cf61ebd8515485bf": "Sitzungsauswahl konnte nicht geändert werden",
   "8d7d4c2cb1e435e6": ["Anbieter wird erneut versucht (", ["progress"], ")"],
   "263afa19a3ef31de": [
     [
@@ -9593,6 +9594,7 @@
   "ed9c6eb7c5321dcf": "Hänge die unterbrochene Datei erneut an oder entferne sie",
   "9c1fd8d1616cfe23": "Hänge die unterbrochenen Dateien erneut an oder entferne sie",
   "2221248c726b52db": "Wähle mindestens ein Modell.",
+  "ef7e4bbe8835cfb7": "Diese Auswahl kann nicht verwendet werden",
   "971b21465081ce11": "Wird gesendet, sobald bereit",
   "80391d61ed9e0839": "Thread fortsetzen",
   "c15fea239e040477": "Eingabefeld öffnen, um zu komprimieren und zu senden",

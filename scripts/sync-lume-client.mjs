@@ -152,7 +152,15 @@ try {
           typecheck: { command: "effect-tsgo tsc --noEmit", dependsOn: builds },
         },
       },
-      pack: { entry: entries, platform: "node", target: "node26", dts: true, clean: true },
+      pack: {
+        entry: entries,
+        platform: "node",
+        target: "node26",
+        dts: true,
+        clean: true,
+        // The server keeps zod external for Cursor, and its executable cannot import a package.
+        ...(manifest.dependencies?.zod ? { deps: { alwaysBundle: ["zod"] } } : {}),
+      },
     };
     NodeFS.writeFileSync(
       NodePath.join(destination, "vite.config.ts"),

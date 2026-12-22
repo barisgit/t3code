@@ -171,6 +171,33 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
         assert.equal(child.stdout.trim(), disabled ? "uncached" : "cached");
       }
     }
+    await NodeFSP.writeFile(
+      NodePath.join(outputDirectory, "main.cjs"),
+      `console.log(process.env.VITE_DEV_SERVER_URL, process.env.T3CODE_PORT);`,
+    );
+    // Electron sets defaultApp when it runs an app by path, as in development.
+    for (const [defaultApp, expected] of [
+      [true, "http://127.0.0.1:5733 3773"],
+      [undefined, "undefined undefined"],
+    ]) {
+      const boot = JSON.stringify(NodePath.join(outputDirectory, "boot.cjs"));
+      const child = NodeChildProcess.spawnSync(
+        process.execPath,
+        ["--eval", `process.defaultApp = ${defaultApp}; require(${boot});`],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            TMPDIR: directory,
+            XDG_CACHE_HOME: directory,
+            VITE_DEV_SERVER_URL: "http://127.0.0.1:5733",
+            T3CODE_PORT: "3773",
+          },
+        },
+      );
+      assert.equal(child.status, 0, child.stderr);
+      assert.equal(child.stdout.trim(), expected);
+    }
   } finally {
     await NodeFSP.rm(directory, { recursive: true, force: true });
   }

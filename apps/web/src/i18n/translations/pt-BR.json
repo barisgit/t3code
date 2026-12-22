@@ -6166,6 +6166,7 @@
   "6e4e458bf87aab2f": "Volte ao provedor e tente novamente.",
   "6201064c845571c1": "Reconecte-se ao ambiente e tente novamente.",
   "973ddef4f49f2163": "Dispositivo",
+  "cf61ebd8515485bf": "Não foi possível alterar a seleção da sessão",
   "8d7d4c2cb1e435e6": ["Tentando o provedor novamente (", ["progress"], ")"],
   "263afa19a3ef31de": [
     [
@@ -9539,6 +9540,7 @@
   "ed9c6eb7c5321dcf": "Anexe novamente o arquivo interrompido ou remova-o",
   "9c1fd8d1616cfe23": "Anexe novamente os arquivos interrompidos ou remova-os",
   "2221248c726b52db": "Selecione pelo menos um modelo.",
+  "ef7e4bbe8835cfb7": "Não é possível usar esta seleção",
   "971b21465081ce11": "Enviando quando estiver pronto",
   "80391d61ed9e0839": "Retomar thread",
   "c15fea239e040477": "Abrir o editor de mensagens para compactar e enviar",
