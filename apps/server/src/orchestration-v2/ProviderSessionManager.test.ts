@@ -1351,6 +1351,7 @@ it.effect("ProviderSessionManagerV2 releases sessions when their provider instan
       assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
       assert.isFalse(yield* manager.isLive(providerSessionId));
       assert.equal((yield* Ref.get(state)).closeCount, 1);
+      assert.deepEqual(yield* Stream.runHead(manager.letGo), Option.some([threadId]));
     });
 
     yield* effect.pipe(

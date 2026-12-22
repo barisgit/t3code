@@ -89,6 +89,10 @@ export const isLumeRefusal = ({ payload }: ProviderAdapter.ProviderAdapterProtoc
   payload instanceof RemoteError &&
   ["invalid", "not-found", "deleted", "refused", "unauthorized"].includes(payload.code);
 
+/** Whether lume says it has no such Session, or that it was deleted. */
+export const isLumeSessionGone = ({ payload }: ProviderAdapter.ProviderAdapterProtocolError) =>
+  payload instanceof RemoteError && ["not-found", "deleted"].includes(payload.code);
+
 /** Gives a handle back; a connection that ended took its handles with it. */
 const giveBack = (session: AgentSession | undefined) =>
   session?.close().catch(() => undefined) ?? Promise.resolve();
@@ -194,7 +198,7 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
     const link = context.link.link.link.view;
     if (link.state === "failed") return yield* lumeProtocolError(link.failure.message);
     const feed = attachment?.watch.feed.view;
-    if (feed?.state === "failed") return yield* lumeProtocolError(feed.error.message);
+    if (feed?.state === "failed") return yield* lumeProtocolError(feed.error.message, feed.error);
     if (context.turnActive())
       return yield* lumeProtocolError("Cannot change lume sessions during an active turn");
     const existing = args.existingProviderThread;

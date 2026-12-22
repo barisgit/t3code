@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
+  buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
   isClaudeUltrathinkPrompt,
@@ -49,18 +50,18 @@ function replaceDescriptorCurrentValue(
 }
 
 /**
- * The options a trait edit persists: the one edited and those the selection already pins, as shown.
- * A value the picker only shows, such as a provider's default for a fresh session, stays unpinned.
+ * The options a trait edit persists: all of them as shown, or with `pinned` only those and the one
+ * edited, so a value the picker only shows, such as lume's for a fresh session, stays unpinned.
  */
 export function getTraitEditSelections(
   descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-  pinned: ReadonlyArray<ProviderOptionSelection> | null | undefined,
+  pinned: ReadonlyArray<ProviderOptionSelection> | undefined,
   edit: ProviderOptionSelection,
 ): Array<ProviderOptionSelection> | undefined {
-  return buildExplicitProviderOptionSelectionsFromDescriptors(
-    replaceDescriptorCurrentValue(descriptors, edit.id, edit.value),
-    [...(pinned ?? []), edit],
-  );
+  const edited = replaceDescriptorCurrentValue(descriptors, edit.id, edit.value);
+  return pinned === undefined
+    ? buildProviderOptionSelectionsFromDescriptors(edited)
+    : buildExplicitProviderOptionSelectionsFromDescriptors(edited, [...pinned, edit]);
 }
 
 export function getDescriptorStringValue(
@@ -103,8 +104,8 @@ export function getPromptControlledTraits(
 export function getTraitSelectChange(
   selected: ReturnType<typeof getPromptControlledTraits> & {
     descriptors: ReadonlyArray<ProviderOptionDescriptor>;
-    /** The options the selection pins; the change keeps these and adds the one it edits. */
-    selections: ReadonlyArray<ProviderOptionSelection> | null | undefined;
+    /** See `getTraitEditSelections`. */
+    pinned?: ReadonlyArray<ProviderOptionSelection> | undefined;
   },
   descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>,
   prompt: string,
@@ -118,7 +119,7 @@ export function getTraitSelectChange(
       isPrimary && selected.ultrathinkPromptControlled
         ? prompt.replace(/^Ultrathink:\s*/i, "")
         : prompt,
-    modelOptions: getTraitEditSelections(selected.descriptors, selected.selections, {
+    modelOptions: getTraitEditSelections(selected.descriptors, selected.pinned, {
       id: descriptor.id,
       value,
     }),

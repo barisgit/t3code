@@ -15337,20 +15337,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const runOrdinals = new Map(input.projection.runs.map((run) => [run.id, run.ordinal]));
     const childThreadIds = new Set<ThreadId>();
     const liveness = new Map<string, boolean>();
+    // Work that outlives its session ends once its own provider was reached.
     const hasLiveSession = Effect.fn("Orchestrator.hasLiveSession")(function* (
       providerThreadId: OrchestrationV2ProviderThread["id"],
     ) {
       const known = liveness.get(providerThreadId);
       if (known !== undefined) return known;
-      const sessionId = input.projection.providerThreads.find(
+      const owner = input.projection.providerThreads.find(
         (candidate) => candidate.id === providerThreadId,
-      )?.providerSessionId;
+      );
+      const sessionId = owner?.providerSessionId;
       const live =
+        owner !== undefined &&
         sessionId !== null &&
         sessionId !== undefined &&
-        Option.isSome(
+        (Option.isSome(
           yield* providerSessions.get(sessionId).pipe(Effect.orElseSucceed(() => Option.none())),
-        );
+        ) ||
+          (yield* workOutlivesServer(providerAdapters, owner.providerInstanceId)));
       liveness.set(providerThreadId, live);
       return live;
     });
@@ -16133,23 +16137,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (runs.some((run) => run.id !== stoppedRun.id && isLiveRun(run))) {
         return;
       }
-      // A Stop that ended a reply leaves work that outlives the server running, and its provider
-      // still reports it. Force stop gives up on the provider.
-      if (
-        command.reason === undefined &&
-        (yield* workOutlivesServer(providerAdapters, stoppedRun.providerInstanceId))
-      ) {
-        const { turnItems: requests } = yield* loadProjectionForCommand(command, ["turnItems"], {
-          turnItemTypes: ["run_interrupt_request"],
-          turnItemRunIds: [stoppedRun.id],
-        });
-        const { completedAt } = providerTurn;
-        if (
-          completedAt === null ||
-          requests.some(({ updatedAt }) => DateTime.isLessThanOrEqualTo(updatedAt, completedAt))
-        )
-          return cancellation;
-      }
+      if (command.replyOnly === true) return cancellation;
       const { nodes } = yield* loadProjectionForCommand(command, ["nodes"], {
         nodeIds: projection.turnItems.flatMap((item) =>
           item.type === "subagent" ? [item.subagentId] : [],
@@ -16285,6 +16273,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ]);
     return;
   });
+
+  /** Whether a Stop of `run` ends its reply and leaves the work that outlives the server. */
+  const endsReplyOnly = (run: OrchestrationV2Run) =>
+    isLiveRun(run)
+      ? workOutlivesServer(providerAdapters, run.providerInstanceId)
+      : Effect.succeed(false);
 
   const dispatchRunInterrupt = Effect.fn("Orchestrator.dispatchRunInterrupt")(function* (
     command: RunInterruptCommand,
@@ -16467,7 +16461,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const ownerSession = yield* providerSessions
           .get(owner.providerSessionId)
           .pipe(Effect.orElseSucceed(() => Option.none()));
-        if (Option.isNone(ownerSession)) continue;
+        if (
+          Option.isNone(ownerSession) &&
+          !(yield* workOutlivesServer(providerAdapters, owner.providerInstanceId))
+        )
+          continue;
         otherProviderInterrupts.push({
           id: `effect:${command.commandId}:provider-turn.interrupt:${turn.id}`,
           commandId: command.commandId,
@@ -16756,6 +16754,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: interruptRequestItem,
     });
+    const replyOnly = yield* endsReplyOnly(run);
     yield* stopRemainingWork();
     yield* Ref.update(effects, (existing) => [
       ...existing,
@@ -16768,6 +16767,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerSessionId,
           providerThreadId: providerThread.id,
           providerTurnId: providerTurn.id,
+          ...(replyOnly ? { replyOnly: true } : {}),
         },
       } satisfies PendingOrchestrationEffectV2,
       ...otherProviderInterrupts,
@@ -17002,9 +17002,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const projection = { ...records, turnItems };
     if (projection.thread.deletedAt !== null) return undefined;
+    const liveRun = projection.runs.findLast(isLiveRun);
     // Queued after the interrupt, since a thread's effects run in order.
     const stopDelegatedTasks =
       command.stopDelegatedTasks === false ||
+      (liveRun !== undefined && (yield* endsReplyOnly(liveRun))) ||
       !projection.subagents.some(
         (task) =>
           task.origin === "app_owned" &&
@@ -17014,10 +17016,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
     const latestRun = projection.runs.findLast((run) => run.status !== "queued");
     const target =
-      projection.runs.findLast(
-        (run) =>
-          run.status === "preparing" || run.status === "starting" || run.status === "running",
-      ) ??
+      liveRun ??
       (derivePendingBackgroundWork({
         latestRun,
         providerThreads: projection.providerThreads,

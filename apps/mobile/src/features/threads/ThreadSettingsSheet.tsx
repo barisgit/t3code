@@ -526,7 +526,10 @@ function ThreadSettingsSessionProvider(
             {
               ...promptTraits,
               descriptors: displayedDescriptors,
-              selections: props.selectedModel?.options,
+              pinned:
+                appliedModel?.providerDriver === "lume"
+                  ? (props.selectedModel?.options ?? [])
+                  : undefined,
             },
             descriptor,
             props.prompt,

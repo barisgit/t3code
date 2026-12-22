@@ -55,6 +55,7 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly providerSessionId: ProviderSessionId;
     readonly providerThreadId: ProviderThreadId;
     readonly providerTurnId: ProviderTurnId;
+    readonly replyOnly?: true | undefined;
   }) => Effect.Effect<
     void | ProviderAdapter.ProviderAdapterSubagentOutcome,
     ProviderTurnControlError
@@ -312,6 +313,7 @@ export const layer: Layer.Layer<
               providerThread: loaded.providerThread,
               providerTurnId: loaded.providerTurn.id,
               requestRuntimeRestart: true,
+              ...(input.replyOnly === undefined ? {} : { replyOnly: input.replyOnly }),
             })
             .pipe(
               Effect.catchTags({

@@ -40,7 +40,12 @@ import { lumeConversation } from "./projection.ts";
 import { makeLumeBackground } from "./background.ts";
 import { makeLumeChildren } from "./children.ts";
 import { makeLumeRecords } from "./records.ts";
-import { isLumeRefusal, type LumeAttachment, makeLumeRegistration } from "./registration.ts";
+import {
+  isLumeRefusal,
+  isLumeSessionGone,
+  type LumeAttachment,
+  makeLumeRegistration,
+} from "./registration.ts";
 import {
   type LumeCatalog,
   lumeContextWindow,
@@ -709,6 +714,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
                   driver: LUME_PROVIDER,
                   providerSessionId: input.providerSessionId,
                   providerThreadId: args.providerThread.id,
+                  ...(isLumeSessionGone(cause) ? { nativeThreadGone: true } : {}),
                   cause,
                 }),
             ),
