@@ -26,6 +26,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../src/config.ts";
+import type * as McpSessionRegistry from "../src/mcp/McpSessionRegistry.ts";
 import * as McpSessionRegistryTestkit from "../src/mcp/McpSessionRegistry.testkit.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
@@ -226,6 +227,8 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
+  /** Issues and revokes the sessions' MCP credentials, such as to record them. */
+  readonly mcpSessionRegistry?: Layer.Layer<McpSessionRegistry.McpSessionRegistry>;
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -451,7 +454,7 @@ export function layerWithRegistry<Error>(
               ),
             ).pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
         layerMcpProviderSessions,
-        McpSessionRegistryTestkit.layer,
+        options.mcpSessionRegistry ?? McpSessionRegistryTestkit.layer,
         layerServerSettings,
         layerServerConfig,
       ),

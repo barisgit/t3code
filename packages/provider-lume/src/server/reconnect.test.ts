@@ -36,15 +36,15 @@ const reconnect = Effect.fnUntraced(function* (host: TestLumeHost, opened: Opene
   yield* opened.takeEvent(itemOf("assistant_message"));
 });
 
-const offerMcp = Effect.fnUntraced(function* () {
+const offerMcp = Effect.fnUntraced(function* (instance = "lume", authorization = "Bearer test") {
   const sessions = yield* McpProviderSessions.McpProviderSessions;
   yield* sessions.set({
     environmentId: EnvironmentId.make("environment-test"),
     threadId: THREAD_ID,
     providerSessionId: "provider-session-1",
-    providerInstanceId: ProviderInstanceId.make("lume"),
+    providerInstanceId: ProviderInstanceId.make(instance),
     endpoint: "http://127.0.0.1:1/mcp",
-    authorizationHeader: "Bearer test",
+    authorizationHeader: authorization,
     browserToolsAvailable: false,
   });
 });
@@ -648,6 +648,23 @@ describe("lume writes after a reconnect", () => {
       host.away = 1;
       const opened = yield* open(host, providerThread);
       assert.equal(opened.providerThread.nativeThreadRef?.nativeId, "session-1");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("offers T3's tools again once the thread is back from another provider", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      yield* offerMcp("other", "Bearer other");
+      const { runtime, providerThread } = yield* open(host);
+      assert.deepEqual(host.extensionCalls, []);
+      const load = runtime.resumeThread({ threadId: THREAD_ID, providerThread });
+      yield* load;
+      assert.deepEqual(host.extensionCalls, []);
+      yield* offerMcp();
+      yield* load;
+      yield* load;
+      assert.equal(host.extensionCalls.length, 1);
+      assert.include(JSON.stringify(host.extensionCalls[0]!.input), "Bearer test");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

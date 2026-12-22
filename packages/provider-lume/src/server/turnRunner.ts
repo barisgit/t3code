@@ -1059,7 +1059,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       !registration.valid(args.providerThread)
     )
       return yield* lumeProtocolError("This lume turn is no longer active");
-    // T3 asks for a runtime restart with a person's Stop, not when it starts the turn anew.
+    // Without `replyOnly` a runtime restart is a Stop for everything. T3 asks for neither when it
+    // starts the turn anew.
     yield* stop(turn, args.requestRuntimeRestart === true && args.replyOnly !== true);
     return Deferred.await(turn.done);
   });
