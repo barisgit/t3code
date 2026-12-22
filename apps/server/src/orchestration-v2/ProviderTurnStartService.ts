@@ -4252,21 +4252,21 @@ export const layer: Layer.Layer<
         );
       }).pipe(Effect.repeat({ ...REATTACH_RETRY, while: () => left.length > 0 }), Effect.ignore);
     };
-    const reattachOutlivingWork = projectionStore.getRecoveryThreadIds("runtime").pipe(
-      Effect.flatMap(followAgain),
-      Effect.catch((cause) =>
-        Effect.logWarning("Could not look for background work to follow again", cause),
-      ),
-      Effect.andThen(
+    const reattachOutlivingWork = Effect.all(
+      [
+        projectionStore.getRecoveryThreadIds("runtime").pipe(
+          Effect.flatMap(followAgain),
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not look for background work to follow again", cause),
+          ),
+        ),
         providerSessions.letGo.pipe(
-          Stream.mapEffect((threadIds) => followAgain(threadIds), {
-            concurrency: REATTACH_CONCURRENCY,
-          }),
+          Stream.mapEffect(followAgain, { concurrency: REATTACH_CONCURRENCY }),
           Stream.runDrain,
         ),
-      ),
-      Effect.withSpan("ProviderTurnStartService.reattachOutlivingWork"),
-    );
+      ],
+      { concurrency: "unbounded", discard: true },
+    ).pipe(Effect.withSpan("ProviderTurnStartService.reattachOutlivingWork"));
 
     return ProviderTurnStartServiceV2.of({
       reattach,
