@@ -250,6 +250,31 @@ describe("lume usage", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("drops what no scan asks for any more from its cache", () =>
+    Effect.gen(function* () {
+      const store = yield* makeStore;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const input = { ...store.input, stateDir: store.root };
+      yield* store.append("kept", [step(1, "openai/gpt-6.2-sol", { input: 1 })]);
+      yield* store.append("deleted", [step(1, "openai/gpt-6.2-sol", { input: 2 })]);
+      yield* scanWith(lumeUsageReader, input);
+
+      yield* store.db.unsafe("DELETE FROM sessions WHERE log = 'deleted'");
+      const after = Date.parse(STARTED_AT) + 1;
+      yield* scanWith(lumeUsageReader, {
+        ...input,
+        windowStartMs: after,
+        retentionCutoffMs: after,
+      });
+      const cache = JSON.parse(
+        yield* fileSystem.readFileString(path.join(store.root, "usage-lume-cache-v1.json")),
+      ) as { stores: Record<string, { logs: unknown }> };
+      const [storePath] = Object.keys(cache.stores).filter((key) => key.startsWith(store.root));
+      expect(cache.stores[storePath!]!.logs).toEqual({ kept: { through: 1, steps: [] } });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect.each([
     ["darwin", {}, "/home/me/Library/Application Support/lume/state/host-stack/sessions"],
     ["linux", {}, "/home/me/.local/state/lume/host-stack/sessions"],
