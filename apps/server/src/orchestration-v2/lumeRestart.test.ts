@@ -741,8 +741,6 @@ describe("restarting T3 Code while lume runs on", () => {
     });
   };
 
-  // Lume keeps what a run left at work through an abort of that run only from the version after
-  // the one in packages/lume-source.json; the test host stands in for it.
   it.live("Stop during a reply ends that reply, and a second Stop the work beside it", () =>
     processes("stop-reply", { continues: true }, (host, other) => [
       (t) =>
@@ -817,6 +815,34 @@ describe("restarting T3 Code while lume runs on", () => {
         }),
     ]),
   );
+
+  it.live("lists an agent alone at work, and Stop on it ends all the session left", () => {
+    const child = { item: "" };
+    return processes("stop-agents-alone", { continues: true }, (host) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveAgent(host, child)(t);
+          const background = t.orchestrator
+            .getThreadShell(threadId)
+            .pipe(Effect.map((shell) => shell?.pendingBackgroundTasks?.map(({ kind }) => kind)));
+          assert.deepEqual(yield* background, ["subagent"]);
+          const session = host.session("session-1");
+          const agent = host.session("child-one");
+          yield* t.stop;
+          yield* asked(host, () => session.stops.length === 1);
+          assert.deepEqual([...session.aborted, ...agent.stops], []);
+          agent.write((log) =>
+            log.end(child.item, {
+              failure: { kind: "aborted", message: "Stopped.", retryable: false },
+            }),
+          );
+          yield* t.until((thread) =>
+            agentStates(thread).join() === "interrupted" ? true : undefined,
+          );
+          assert.deepEqual((yield* background) ?? [], []);
+        }),
+    ]);
+  });
 
   it.live("follows an agent still at work after a restart, with nothing sent", () => {
     const child = { item: "" };
