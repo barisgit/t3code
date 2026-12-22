@@ -27,6 +27,11 @@ export default defineConfig({
     "platform": "node",
     "target": "node26",
     "dts": true,
-    "clean": true
+    "clean": true,
+    "deps": {
+      "alwaysBundle": [
+        "zod"
+      ]
+    }
   }
 });
