@@ -663,6 +663,30 @@ describe("Spec: Thread Stop & Held Queues", () => {
       }),
     );
   });
+
+  it.effect.each([
+    { driver: "lume", stops: true },
+    { driver: "codex", stops: false },
+  ])("stops a native subagent of $driver: $stops", ({ driver, stops }) => {
+    const parent = Thread.ref("stop-native-parent");
+    const child = Thread.ref("stop-native-child");
+    return Story.make({ name: `thread-stop-${driver}`, providers: { [driver]: { driver } } })(
+      Story.runningTurn(parent, "spawn a child"),
+      Story.emit(
+        Provider.nativeChild(parent, { child, status: "running", nativeTaskId: "native-task" }),
+      ),
+      Story.when(Thread.stopSubagent(parent, child)),
+      ...(stops
+        ? [
+            Story.call(Provider.stopSubagent, { threadId: parent, nativeTaskId: "native-task" }),
+            Story.succeed(Provider.stopSubagent, undefined),
+          ]
+        : [Story.rejected("OrchestratorDispatchError", /cannot be stopped on this run/)]),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.status, "running");
+      }),
+    );
+  });
 });
 
 /**

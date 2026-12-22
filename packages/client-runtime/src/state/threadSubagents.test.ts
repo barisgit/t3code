@@ -335,12 +335,17 @@ describe("resolveSubagentStopTarget", () => {
     },
   };
 
-  it("targets a supported native task without interrupting its parent run", () => {
-    expect(resolveSubagentStopTarget(native)).toEqual({
-      kind: "subagent",
-      input: { threadId: native.threadId, subagentId: native.id },
-    });
-  });
+  it.each(["claudeAgent", "lume"])(
+    "targets a native %s task without interrupting its parent run",
+    (name) => {
+      const driver = ProviderDriverKind.make(name);
+      const nativeTaskRef = { ...native.nativeTaskRef, driver };
+      expect(resolveSubagentStopTarget({ ...native, driver, nativeTaskRef })).toEqual({
+        kind: "subagent",
+        input: { threadId: native.threadId, subagentId: native.id },
+      });
+    },
+  );
 
   it("hides native Stop when the task cannot be identified or stopped", () => {
     expect(resolveSubagentStopTarget({ ...native, nativeTaskRef: null })).toBeNull();
