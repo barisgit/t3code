@@ -3947,6 +3947,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   const appVersion =
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
+  // Any other version carries T3 Code's own update feed, which would replace this app.
+  if (!isDesktopPreviewVersion(appVersion))
+    return yield* Effect.die(`Build T3 Code Lume as <core>-preview.<date>.<n>, not ${appVersion}.`);
   const iconAssets = resolveDesktopBuildIconAssets(appVersion);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
