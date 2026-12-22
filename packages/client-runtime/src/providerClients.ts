@@ -21,6 +21,7 @@ export {
   describeLumeSelection,
   lumePickerCapabilities,
   normalizeLumeSelection,
+  sentLumeSelection,
   switchLumeModel,
 } from "@t3tools/provider-lume/client";
 

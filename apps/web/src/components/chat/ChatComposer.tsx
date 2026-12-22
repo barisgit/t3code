@@ -1,3 +1,4 @@
+import { sentLumeSelection } from "@t3tools/client-runtime/provider-clients";
 import type { PickerSelection } from "@t3tools/contracts";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
@@ -1433,6 +1434,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const picker =
     facts?.resolved.instanceId === selectedInstanceId && selectedProvider === "lume" ? facts : null;
   const selectedModelForPicker = picker?.autoModel ? "default" : selectedModel;
+  const sentModelSelection =
+    editNativeSelection && selectedProvider === "lume"
+      ? sentLumeSelection(selectedModelSelection, props.livePicker, activeThreadModelSelection)
+      : selectedModelSelection;
   const modelOptionsByInstance = new Map<ProviderInstanceId, ReadonlyArray<AppModelOption>>();
   for (const entry of providerInstanceEntries) {
     modelOptionsByInstance.set(
@@ -4848,7 +4853,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         threadContexts: composerThreadContexts,
         environmentContexts: composerEnvironmentContexts,
         selectedPromptEffort,
-        selectedModelSelection,
+        selectedModelSelection: sentModelSelection,
         multipleModelSelections:
           routeKind === "draft" && multipleModelSelections !== null
             ? multipleModelSelections.map((selection) =>
@@ -4944,6 +4949,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedInstanceId,
       reportedModelSelection,
       selectedModelSelection,
+      sentModelSelection,
       multipleModelSelections,
       setMultipleModelSelections,
       routeKind,

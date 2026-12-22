@@ -6,8 +6,13 @@ import {
 } from "@t3tools/client-runtime/environment";
 import {
   MessageId,
+  type ModelSelection,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadLaunchInput,
+  type PickerSelection,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   ThreadId,
   WS_METHODS,
@@ -19,6 +24,7 @@ import {
 } from "@t3tools/shared/composerContextClipboard";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -52,6 +58,7 @@ import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRe
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
+  CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
@@ -1600,4 +1607,146 @@ it("/fork in an embedded side chat forks from its last completed response", asyn
     .element(page.getByRole("textbox", { name: `Message ${sideChat.title} fork`, exact: true }))
     .toBeVisible();
   expect(readComposerDraftPrompt(sideChatRef)).toBe("");
+});
+
+const LUME = ProviderInstanceId.make("lume");
+const LUME_DRIVER = ProviderDriverKind.make("lume");
+const LUME_FAST = "anthropic/fast";
+const LUME_ROLE = [
+  { id: "preset", value: "lean" },
+  { id: "role", value: "scout" },
+];
+const LUME_LOW = { id: "thinking", value: "low" };
+const LUME_AUTO: ModelSelection = { instanceId: LUME, model: "default" };
+const LUME_RESOLVED: ModelSelection = {
+  instanceId: LUME,
+  model: LUME_FAST,
+  options: [...LUME_ROLE, LUME_LOW],
+};
+
+const lumeLive = (autoModel: boolean, autoThinking: boolean): PickerSelection => ({
+  resolved: LUME_RESOLVED,
+  autoModel,
+  autoThinking,
+  preview: false,
+});
+
+/** What T3 stored for each thread, what lume says it runs, and what the next message then names. */
+const LUME_CASES: ReadonlyArray<{
+  readonly name: string;
+  readonly stored: ModelSelection;
+  readonly live: PickerSelection | undefined;
+  readonly sent: ModelSelection;
+}> = [
+  {
+    name: "auto",
+    stored: LUME_AUTO,
+    live: lumeLive(true, true),
+    sent: { ...LUME_AUTO, options: LUME_ROLE },
+  },
+  {
+    name: "auto-model",
+    stored: LUME_AUTO,
+    live: lumeLive(true, false),
+    sent: { ...LUME_AUTO, options: [...LUME_ROLE, LUME_LOW] },
+  },
+  {
+    name: "auto-thinking",
+    stored: LUME_AUTO,
+    live: lumeLive(false, true),
+    sent: { ...LUME_RESOLVED, options: LUME_ROLE },
+  },
+  { name: "pinned", stored: LUME_AUTO, live: lumeLive(false, false), sent: LUME_RESOLVED },
+  { name: "unread-auto", stored: LUME_AUTO, live: undefined, sent: LUME_AUTO },
+  { name: "unread-pinned", stored: LUME_RESOLVED, live: undefined, sent: LUME_RESOLVED },
+];
+
+function lumeThread(name: string, stored: ModelSelection) {
+  const thread = threadWithHistory(name, 1, stored);
+  const at = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+  return {
+    ...thread,
+    providerThreads: [
+      {
+        id: ProviderThreadId.make(`provider-${name}`),
+        driver: LUME_DRIVER,
+        providerInstanceId: LUME,
+        providerSessionId: null,
+        appThreadId: thread.id,
+        ownerNodeId: null,
+        nativeThreadRef: { driver: LUME_DRIVER, nativeId: name, strength: "strong" as const },
+        nativeConversationHeadRef: null,
+        status: "idle" as const,
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        pendingBackgroundTasks: [],
+        contextUsage: null,
+        nativeMetadata: null,
+        goal: null,
+        createdAt: at,
+        updatedAt: at,
+      },
+    ],
+  };
+}
+
+it("a message to a lume session leaves on Auto what lume has on Auto", async () => {
+  const threads = LUME_CASES.map(({ name, stored }) => lumeThread(name, stored));
+  using _environment = installFakeEnvironment(threads, {
+    acceptCommands: true,
+    settings: { providerInstances: { [LUME]: { driver: "lume", enabled: true } } },
+    providers: [
+      {
+        ...CODEX_PROVIDER,
+        instanceId: LUME,
+        driver: "lume",
+        models: [
+          { slug: "default", name: "Auto", isCustom: false, isDefault: true, capabilities: null },
+          { slug: LUME_FAST, name: "Fast", isCustom: false, capabilities: null },
+        ],
+      },
+    ],
+  });
+  using _selection = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.subscribeSelection,
+    ({ threadId }: { readonly threadId: ThreadId }) => {
+      const facts = LUME_CASES.find(({ name }) => name === threadId)?.live;
+      return facts === undefined ? Stream.never : Stream.concat(Stream.make(facts), Stream.never);
+    },
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${LUME_CASES[0]!.name}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+
+  const sent: Record<string, ModelSelection | undefined> = {};
+  for (const { name, live: facts } of LUME_CASES) {
+    await router.navigate({ href: `/${ENVIRONMENT_ID}/${name}` });
+    await expect.element(page.getByText(`Answer 0 for ${name}.`)).toBeVisible();
+    if (facts !== undefined)
+      await expect.element(page.getByRole("button", { name: /Fast/ }).first()).toBeVisible();
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.click(editor);
+    await userEvent.type(editor, "Go on");
+    await userEvent.keyboard("{Enter}");
+    const command = await vi.waitFor(() => {
+      const found = dispatchedCommands().find(
+        (candidate) => candidate.type === "message.dispatch" && candidate.threadId === name,
+      );
+      if (found?.type !== "message.dispatch") throw new Error(`${name} was not sent`);
+      return found;
+    });
+    sent[name] = command.modelSelection;
+  }
+  expect(sent).toEqual(Object.fromEntries(LUME_CASES.map((each) => [each.name, each.sent])));
 });

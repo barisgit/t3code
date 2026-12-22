@@ -1,6 +1,7 @@
 import type {
   ModelCapabilities,
   ModelSelection,
+  PickerSelection,
   ProviderOptionDescriptor,
   ProviderOptionSelection,
   ServerProviderModel,
@@ -46,6 +47,25 @@ export function switchLumeModel(
       (thinking?.type === "select" && thinking.options.some((level) => level.id === option.value)),
   );
   return { instanceId: current.instanceId, model, ...(options?.length ? { options } : {}) };
+}
+
+/**
+ * What a message to an open session names: `selected`, as the picker shows it, without the model
+ * and level lume chooses itself. Until lume says what is chosen (`live`), what T3 `stored` last.
+ */
+export function sentLumeSelection(
+  selected: ModelSelection,
+  live: PickerSelection | null | undefined,
+  stored: ModelSelection | null | undefined,
+): ModelSelection {
+  if (!live) return stored?.instanceId === selected.instanceId ? stored : selected;
+  if (live.resolved.instanceId !== selected.instanceId) return selected;
+  const options = selected.options?.filter(({ id }) => id !== "thinking" || !live.autoThinking);
+  return {
+    instanceId: selected.instanceId,
+    model: live.autoModel ? LUME_AUTO : selected.model,
+    ...(options?.length ? { options } : {}),
+  };
 }
 
 type Options = readonly ProviderOptionSelection[] | null | undefined;
