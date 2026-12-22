@@ -1038,6 +1038,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     if (args.replyOnly === true && turn?.providerTurn.id !== args.providerTurnId)
       return Effect.void;
     if (!turn && args.requestRuntimeRestart === true) {
+      // lume no longer has the Session, and so nothing of it runs.
+      if (registration.attachment === undefined) return Effect.void;
       const settled = latest;
       // A later turn is not what this Stop was for, running or ended.
       const wanted = () => active === undefined && latest === settled;

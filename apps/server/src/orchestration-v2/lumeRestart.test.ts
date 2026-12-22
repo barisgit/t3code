@@ -1130,6 +1130,40 @@ describe("restarting T3 Code while lume runs on", () => {
     ]),
   );
 
+  it.live.each([
+    { name: "on lume", moved: false },
+    { name: "moved to another provider", moved: true },
+  ])("ends the work of a session lume deleted, with the thread $name", ({ moved }) => {
+    const child = { item: "" };
+    return processes("deleted-work", { continues: true }, (host, other) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveAgent(host, child, true)(t);
+          if (moved) yield* moveAway(other)(t);
+        }),
+      {
+        away: () => {
+          for (const id of ["session-1", "child-one"]) host.sessions.delete(id);
+          host.add("unrelated");
+        },
+      },
+      (t) =>
+        Effect.gen(function* () {
+          const thread = yield* t.until((now) =>
+            lists()(now) && !calls(now).includes("running") ? now : undefined,
+          );
+          assert.deepEqual(agentStates(thread), ["interrupted"]);
+          const { pendingBackgroundTasks } = (yield* t.orchestrator.getThreadShell(threadId))!;
+          assert.deepEqual(pendingBackgroundTasks ?? [], []);
+          yield* t.send("TWO");
+          const session = yield* asked(host, () => host.sessions.get("session-2"));
+          const sent = yield* asked(host, () => session.sends[0]);
+          end(session, session.start(sent.key));
+          assert.equal((yield* t.settled(moved ? 3 : 2)).status, "completed");
+        }),
+    ]);
+  });
+
   it.live("shows an agent's report the parent answered while T3 was closed", () => {
     const child = { item: "" };
     return processes("restart-agent-report", { continues: true }, (host) => [

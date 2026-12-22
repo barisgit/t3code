@@ -2,6 +2,7 @@ import { completeTranscript, type ConnectedClient } from "@repo/session-client";
 import type { AgentSession } from "@repo/session-model";
 import { transcript, transcriptView } from "@repo/transcript";
 import {
+  isOrchestrationV2WorkActive,
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderCapabilities,
@@ -656,6 +657,39 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         } satisfies ProviderAdapter.ProviderAdapterThreadSnapshot;
       });
 
+      /** Shows what T3 still lists of a Session lume no longer has as ended. */
+      const loseWork = Effect.fnUntraced(function* (
+        providerThread: OrchestrationV2ProviderThread,
+        storedTurns: Effect.Effect<ProviderAdapter.ProviderAdapterStoredTurns> | undefined,
+      ) {
+        yield* children.lose();
+        const { cut } = storedTurns === undefined ? { cut: [] } : yield* storedTurns;
+        const lostAt = yield* DateTime.now;
+        for (const { runId, items: stored } of cut) {
+          cutRuns.add(runId);
+          for (const item of stored)
+            if (
+              (item.type === "command_execution" || item.type === "dynamic_tool") &&
+              isOrchestrationV2WorkActive(item.status)
+            )
+              yield* emit({
+                type: "turn_item.updated",
+                driver: LUME_PROVIDER,
+                turnItem: {
+                  ...item,
+                  status: "interrupted",
+                  completedAt: lostAt,
+                  updatedAt: lostAt,
+                },
+              });
+        }
+        yield* emit({
+          type: "provider_thread.updated",
+          driver: LUME_PROVIDER,
+          providerThread: { ...providerThread, pendingBackgroundTasks: [], updatedAt: lostAt },
+        });
+      });
+
       const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
         instanceId: options.instanceId,
         driver: LUME_PROVIDER,
@@ -704,6 +738,11 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
                 existingProviderThread: args.providerThread,
               });
             }),
+            Effect.tapError((cause) =>
+              isLumeSessionGone(cause)
+                ? loseWork(args.providerThread, args.storedTurns).pipe(eventPermit.withPermits(1))
+                : Effect.void,
+            ),
             Effect.tap(readWindow),
             Effect.tap(refreshCatalog),
             Effect.tap(() => children.resume().pipe(eventPermit.withPermits(1))),

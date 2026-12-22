@@ -4192,9 +4192,14 @@ export const layer: Layer.Layer<
           knownChildren: yield* knownDurableChildren(projection, run, providerThread),
           storedTurns: Effect.orDie(storedTurns(projection, undefined, providerThread)),
         };
-        yield* session
-          .resumeThread(resumed)
-          .pipe(Effect.onError(() => releaseUnloaded(providerSessionId, run.ordinal)));
+        yield* session.resumeThread(resumed).pipe(
+          // The provider ends the work it no longer has; the session stays to have that stored.
+          Effect.catchTags({
+            ProviderAdapterResumeThreadError: (error) =>
+              error.nativeThreadGone === true ? Effect.void : Effect.fail(error),
+          }),
+          Effect.onError(() => releaseUnloaded(providerSessionId, run.ordinal)),
+        );
       },
       (effect, threadId) =>
         effect.pipe(Effect.mapError((cause) => new ProviderReattachError({ threadId, cause }))),
