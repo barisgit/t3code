@@ -1082,6 +1082,38 @@ describe("restarting T3 Code while lume runs on", () => {
     ]);
   });
 
+  it.live("keeps lume's answer to its work for when the thread is back on lume", () =>
+    processes("moved-work-answer", { continues: true }, (host, other) => [
+      (t) => leaveWork(host)(t).pipe(Effect.andThen(moveAway(other)(t))),
+      (t) =>
+        Effect.gen(function* () {
+          const session = host.session();
+          // Once T3 shows the server ended, it has read the history that was there before.
+          yield* asked(host, () => session.opened === 2);
+          session.write((log) => log.settle(itemOf(session), "server", { status: "cancelled" }));
+          yield* t.until(lists("make all"));
+          finishJob(session);
+          yield* t.until(lists());
+          yield* t.send("MORE", { type: "start_immediately" }, OTHER);
+          const more = yield* prompted(other, "MORE");
+          end(other.session(), other.session().start(more.key));
+          yield* t.settled(3);
+          assert.equal(other.session().sends.length, 2);
+          assert.lengthOf((yield* t.projection).runs, 3);
+          yield* t.send("BACK");
+          const back = yield* prompted(host, "BACK");
+          end(session, session.start(back.key));
+          yield* t.settled(4);
+          yield* t.until(shows("The build passed."));
+          yield* t.settled(5);
+          assert.deepEqual(
+            shape(yield* t.projection).map(({ texts }) => texts),
+            [[], [], [], [], ["The build passed."]],
+          );
+        }),
+    ]),
+  );
+
   it.live("shows an agent's report the parent answered while T3 was closed", () => {
     const child = { item: "" };
     return processes("restart-agent-report", { continues: true }, (host) => [

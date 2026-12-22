@@ -91,6 +91,8 @@ runs on the session's current choice.
   what runs and Stop reaches it; work that ended meanwhile leaves the list, and its result appears
   on its card. Agents still at work show their progress again. If lume does not answer yet, T3 Code
   keeps trying for about four minutes, then connects with your next message.
+- What lume answers to that work while the thread is on another provider appears once the thread is
+  back on lume.
 - Agents a tool starts appear as subagents with their own thread, prompt and result. A delegated
   task appears as the opening prompt from the parent agent. Background results stay on
   their tool cards, and extension messages identify their source.

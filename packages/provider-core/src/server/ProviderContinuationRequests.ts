@@ -1,4 +1,5 @@
 import {
+  type OrchestrationV2AppThread,
   type OrchestrationV2Notification,
   MessageId,
   ProviderDriverKind,
@@ -31,6 +32,8 @@ export interface ProviderContinuationRequest {
   readonly messageId?: MessageId;
   readonly dispatchIfCurrent?: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
+    /** The thread `effect` starts a turn on, as it stands now; absent when it starts none. */
+    thread?: OrchestrationV2AppThread,
   ) => Effect.Effect<Option.Option<A>, E, R>;
   readonly clearIfCurrent?: () => Effect.Effect<void>;
   /** Called when the run this request dispatched ends without starting, such as a cancelled queued run. */

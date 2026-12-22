@@ -183,6 +183,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   const unconfirmedBeforeCatchUp = new Set<string>();
   /** Every run offered as a wake, by its wake id, so none is offered twice. */
   const offered = new Set<string>();
+  /** Whether T3 refused a wake because the thread was on another provider. */
+  let heldAway = false;
   /** The wakes offered and not yet adopted, by the continuation message that adopts them. */
   const wakes = new Map<MessageId, { readonly id: string; readonly source: LumeSource }>();
   /**
@@ -318,8 +320,17 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       driver,
       detail: null,
       messageId,
-      dispatchIfCurrent: (dispatch) =>
-        wakes.get(messageId) === wake ? Effect.asSome(dispatch) : Effect.succeedNone,
+      dispatchIfCurrent: (dispatch, thread) =>
+        Effect.suspend(() => {
+          if (wakes.get(messageId) !== wake) return Effect.succeedNone;
+          if (thread === undefined || thread.providerInstanceId === context.instanceId)
+            return Effect.asSome(dispatch);
+          // It would start a turn on the other provider: it is offered once the thread is back.
+          wakes.delete(messageId);
+          offered.delete(id);
+          heldAway = true;
+          return Effect.succeedNone;
+        }),
       clearIfCurrent: () =>
         Effect.sync(() => {
           if (wakes.get(messageId) === wake) wakes.delete(messageId);
@@ -787,6 +798,10 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       active = turn;
       latest = turn;
       if (restarts) restartRunId = undefined;
+      if (heldAway) {
+        heldAway = false;
+        for (const view of turns ?? []) yield* offerWakes(view, false);
+      }
       yield* emit({
         type: "provider_turn.updated",
         driver,
