@@ -5,12 +5,33 @@ import { dataSchema, fields, type Schema } from "./schema";
 
 // What served a step and what it cost.
 
+/** The model's reported counts, distinct from the numerical estimates used for arithmetic. */
+export type ReportedUsage = {
+	readonly input: number | null;
+	readonly output: number | null;
+	readonly reasoning: number | null;
+	readonly cacheRead: number | null;
+	readonly cacheWrite: number | null;
+	readonly total: number | null;
+};
+
+export const UNKNOWN_USAGE: ReportedUsage = {
+	input: null,
+	output: null,
+	reasoning: null,
+	cacheRead: null,
+	cacheWrite: null,
+	total: null,
+};
+
 export type Usage = {
 	readonly inputTokens: number;
 	readonly outputTokens: number;
 	readonly cacheReadTokens: number;
 	readonly cacheWriteTokens: number;
 	readonly reasoningTokens: number;
+	/** Absent in older records or when the producer cannot distinguish missing counts from zero. */
+	readonly reported?: ReportedUsage;
 };
 
 export type Cost = {
@@ -74,6 +95,16 @@ type StepBase = {
 };
 
 /**
+ * What the model layer proved about a failure beside its kind, for a caller that can go on from it.
+ * `media`: the provider refused an image or file the request carried, and refuses every request
+ * that carries it. `endpoint`: no response started because the provider's endpoint, `origin` (its
+ * scheme, host and port), could not be reached; an HTTP error status is not one.
+ */
+export type FailureCause =
+	| { readonly kind: "media" }
+	| { readonly kind: "endpoint"; readonly origin: string };
+
+/**
  * One model invocation. A provider or network failure is data, never a throw. `output` is the
  * typed answer: always on a step that ended with `end`, and on `tool-calls` when the reply gave a
  * valid answer beside other tool calls.
@@ -83,25 +114,31 @@ export type Step<O = undefined> =
 			readonly stop: "end";
 			readonly output: O;
 			readonly failure?: undefined;
+			readonly cause?: undefined;
 	  })
 	| (StepBase & {
 			readonly stop: "tool-calls";
 			readonly output?: O | undefined;
 			readonly failure?: undefined;
+			readonly cause?: undefined;
 	  })
 	| (StepBase & {
 			readonly stop: "length";
 			readonly output?: undefined;
 			readonly failure?: undefined;
+			readonly cause?: undefined;
 	  })
 	| (StepBase & {
 			readonly stop: "error" | "aborted";
 			readonly output?: undefined;
 			readonly failure: Failure;
+			readonly cause?: FailureCause;
 	  });
 
 const number = { type: "number" } as const;
 const text = { type: "string" } as const;
+
+const count = { type: ["number", "null"] } as const;
 
 const usageJsonSchema = fields(
 	{
@@ -110,6 +147,17 @@ const usageJsonSchema = fields(
 		cacheReadTokens: number,
 		cacheWriteTokens: number,
 		reasoningTokens: number,
+		reported: fields(
+			{
+				input: count,
+				output: count,
+				reasoning: count,
+				cacheRead: count,
+				cacheWrite: count,
+				total: count,
+			},
+			["input", "output", "reasoning", "cacheRead", "cacheWrite", "total"],
+		),
 	},
 	["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"],
 );
@@ -177,15 +225,27 @@ const stepFields = {
 };
 const stepRequired = ["text", "toolCalls", "responseMessages", "meta", "stop"];
 
+const causeJsonSchema = {
+	oneOf: [
+		fields({ kind: { const: "media" } }, ["kind"]),
+		fields({ kind: { const: "endpoint" }, origin: text }, ["kind", "origin"]),
+	],
+};
+
 /** The JSON Schema of a {@link Step}: the stop decides whether a failure or an output is there. */
 const stepJsonSchema = {
 	oneOf: [
 		fields({ ...stepFields, stop: { enum: ["end", "tool-calls"] }, output: {} }, stepRequired),
 		fields({ ...stepFields, stop: { const: "length" } }, stepRequired),
-		fields({ ...stepFields, stop: { enum: ["error", "aborted"] }, failure: failureJsonSchema }, [
-			...stepRequired,
-			"failure",
-		]),
+		fields(
+			{
+				...stepFields,
+				stop: { enum: ["error", "aborted"] },
+				failure: failureJsonSchema,
+				cause: causeJsonSchema,
+			},
+			[...stepRequired, "failure"],
+		),
 	],
 };
 

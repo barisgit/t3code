@@ -3,6 +3,7 @@
 // may be gone. Data only: a client imports it without installing the host, and nothing below the
 // host names a role or a preset.
 
+export { atWork } from "./at-work";
 export {
 	CHECKOUTS_VERSION,
 	type Checkout,

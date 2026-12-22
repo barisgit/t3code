@@ -76,13 +76,16 @@ export {
 } from "./schema";
 export {
 	type Cost,
+	type FailureCause,
 	type Quota,
 	type QuotaWindow,
+	type ReportedUsage,
 	type Step,
 	type StepMeta,
 	stepSchema,
 	type Timing,
 	type ToolCall,
+	UNKNOWN_USAGE,
 	type Usage,
 } from "./step";
 export { TOOL_ACTIVITY_KINDS, type ToolActivityKind } from "./tool-activity";

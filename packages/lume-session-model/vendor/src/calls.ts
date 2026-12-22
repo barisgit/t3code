@@ -153,6 +153,106 @@ export interface WaitInfo {
 	readonly behind?: true;
 }
 
+/**
+ * Whether `wait` has nothing to ask a person: its schema takes one value only, or it waits for an
+ * endpoint, and the program that made it answers when what it waits for has happened. A client
+ * shows it and offers no form.
+ */
+export function asksNothing(wait: Pick<WaitInfo, "schema" | "meta">): boolean {
+	return "const" in wait.schema || endpointWait(wait) !== undefined;
+}
+
+/** The `meta.kind` of a wait for an endpoint. */
+const ENDPOINT_WAIT = "endpoint";
+
+/** What a turn's wait for an endpoint says of it. */
+export interface EndpointWait {
+	readonly origin: string;
+	/** Why the endpoint is not trusted ("its certificate has expired"); absent while it is out of reach. */
+	readonly problem?: string | undefined;
+	/** How many waits the turn already spent on this outage, no call answered since the first. */
+	readonly earlier: number;
+}
+
+/** What a turn's wait for an endpoint holds for the program that answers it. */
+export function endpointWaitMeta({ origin, problem, earlier }: EndpointWait): Json {
+	return { kind: ENDPOINT_WAIT, origin, earlier, ...(problem === undefined ? {} : { problem }) };
+}
+
+/**
+ * The endpoint `wait` waits for, when a turn waits for one. The program answers it with
+ * `complete(wait.id, answer)` once what it says is no longer so: `true` once the endpoint can be
+ * reached, `false` when it is out of reach after all, or a string saying why it is not trusted.
+ */
+export function endpointWait({ meta }: Pick<WaitInfo, "meta">): EndpointWait | undefined {
+	if (typeof meta !== "object" || meta === null || Array.isArray(meta)) return undefined;
+	const { kind, origin, problem, earlier } = meta as { readonly [key: string]: Json };
+	if (kind !== ENDPOINT_WAIT || typeof origin !== "string") return undefined;
+	return {
+		origin,
+		...(typeof problem === "string" ? { problem } : {}),
+		earlier: typeof earlier === "number" ? earlier : 0,
+	};
+}
+
+/** The origin of the endpoint `wait` waits for (`endpointWait`). */
+export function awaitedEndpoint(wait: Pick<WaitInfo, "meta">): string | undefined {
+	return endpointWait(wait)?.origin;
+}
+
+/** Why a turn waits for an endpoint, as one line. */
+export function outageTitle({ origin, problem }: Omit<EndpointWait, "earlier">): string {
+	const { host } = new URL(origin);
+	return problem === undefined ? `${host} cannot be reached` : `${host} is not trusted: ${problem}`;
+}
+
+/** What a person is told when a turn begins to wait for an endpoint, or waits for another reason. */
+export function outageText(outage: Omit<EndpointWait, "earlier">): string {
+	const over = outage.problem === undefined ? "can" : "is";
+	return `${outageTitle(outage)}. The turn goes on by itself once it ${over}.`;
+}
+
+/**
+ * A Session's outages as a client without a standing status tells them: `begun` gives a sentence
+ * once per outage and change of its reason, `resumed` one before the first output after it. An endpoint that answers a probe
+ * and drops the request again is one outage, however many waits it takes. Give it every wait the
+ * client reads; one closed without an answer, as with a cancelled turn, tells nothing more.
+ */
+export class OutageNews {
+	#outage: { readonly origin: string; text: string; told?: string; over: boolean } | undefined;
+
+	opened(wait: Pick<WaitInfo, "meta">): void {
+		const awaited = endpointWait(wait);
+		if (awaited === undefined) return;
+		const { origin } = awaited;
+		const now = { origin, text: outageText(awaited), over: false };
+		this.#outage = this.#outage?.origin === origin ? { ...this.#outage, ...now } : now;
+	}
+
+	/** A wait `opened` was given is closed; of any other it is not told. */
+	closed(reason: WaitClosedReason): void {
+		if (reason !== "answered") this.#outage = undefined;
+		else if (this.#outage !== undefined) this.#outage.over = true;
+	}
+
+	/** The sentence for an outage going on now, unless it was the last one told. */
+	begun(): string | undefined {
+		const outage = this.#outage;
+		if (outage === undefined || outage.told === outage.text || outage.over) return undefined;
+		outage.told = outage.text;
+		return outage.text;
+	}
+
+	/** The turn gives output: the sentence for a told outage that is over. */
+	resumed(): string | undefined {
+		const outage = this.#outage;
+		if (outage === undefined || !outage.over) return undefined;
+		this.#outage = undefined;
+		if (outage.told === undefined) return undefined;
+		return `${new URL(outage.origin).host} can be reached again. The turn goes on.`;
+	}
+}
+
 /** A read of an index: its value, if any, and whether the index lagged the log when read. */
 export interface IndexedRead<T> {
 	readonly value: T | undefined;

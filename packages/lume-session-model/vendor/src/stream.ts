@@ -500,7 +500,7 @@ const SAVED_READING_VERSION = 2;
  * A reading as JSON. `headSeq` is null before the head holds a batch; `pending` keeps only the
  * live batches not yet placed. What `texts` last showed is not kept: a loaded reader lists again.
  */
-interface SavedReading {
+export interface SavedReading {
 	readonly v: typeof SAVED_READING_VERSION;
 	readonly item: string;
 	readonly calls: readonly (readonly [string, SavedCall])[];
