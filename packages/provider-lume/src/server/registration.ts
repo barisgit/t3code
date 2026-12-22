@@ -9,6 +9,7 @@ import type {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
+import * as Schedule from "effect/Schedule";
 import type * as Semaphore from "effect/Semaphore";
 
 import { RemoteError } from "@repo/wire";
@@ -64,6 +65,11 @@ const lumeClientServers = (config: McpProviderSessionConfig) => ({
 const DETACH_TIMEOUT = "3 seconds";
 /** How long a reattach waits on lume to open the handle and take T3's MCP server. */
 const REATTACH_TIMEOUT = "10 seconds";
+/**
+ * How long a thread's own Session is asked for while the host does not answer: one that is still
+ * starting is soon there, and T3's last retry comes only a minute later.
+ */
+const STARTING = { schedule: Schedule.spaced("250 millis"), times: 20 } as const;
 
 /** The servers lume left out of a `clientServers` answer, each with why. */
 const lumeServersLeftOut = (value: unknown): ReadonlyArray<string> => {
@@ -225,7 +231,16 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
 
     const first = yield* requestedId === undefined
       ? create(args.parentNativeThreadId)
-      : openFirst({ id: requestedId });
+      : openFirst({ id: requestedId }).pipe(
+          // Opening it again repeats nothing. An answer of lume's, or a refused link, stands.
+          Effect.retry({
+            ...STARTING,
+            while: (error) =>
+              !isLumeRefusal(error) &&
+              !context.closed() &&
+              context.link.link.link.view.state !== "failed",
+          }),
+        );
     return yield* attach(args, first, requestedId === undefined).pipe(
       Effect.onError(() =>
         Effect.promise(async () => {
