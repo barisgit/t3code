@@ -216,7 +216,7 @@ function streamedThreadId(event: ProviderAdapter.ProviderAdapterEvent): ThreadId
 }
 
 function childTurnsContinue(terminal: ProviderTerminalEvent): boolean {
-  return terminal.status === "failed" && terminal.childTurnsContinue === true;
+  return terminal.childTurnsContinue === true;
 }
 
 function emptyOpenRunOwnedSubagentProjection(): OpenRunOwnedSubagentProjection {

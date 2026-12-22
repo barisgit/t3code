@@ -2,6 +2,7 @@ import "~/index.css";
 import {
   EnvironmentId,
   NodeId,
+  RunId,
   ThreadId,
   type OrchestrationV2ThreadFamily,
   type ServerProvider,
@@ -379,6 +380,54 @@ it("shows a queued follow-up to a linked-environment thread in that thread's one
   await expect.element(screen.getByText("Lineage · 1 running")).toBeVisible();
   // Previous agents stays collapsed, so every visible row is in the active group.
   expect(screen.getByRole("button", { name: /Remote work/ }).all()).toHaveLength(1);
+});
+
+it.each([
+  { driver: "claudeAgent", stops: true },
+  { driver: "lume", stops: true },
+  { driver: "codex", stops: false },
+])("offers Stop on a running native $driver agent: $stops", async ({ driver, stops }) => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const startedAt = DateTime.makeUnsafe("2026-12-17T12:45:00.000Z");
+  state.projection = {
+    ...projection,
+    subagents: [
+      {
+        id: NodeId.make("native-agent"),
+        threadId: projection.thread.id,
+        runId: RunId.make("run-native"),
+        parentNodeId: NodeId.make("parent"),
+        origin: "provider_native",
+        createdBy: "agent",
+        driver,
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: ThreadId.make("native-child"),
+        nativeTaskRef: { driver, nativeId: "native-task", strength: "strong" },
+        prompt: "Survey",
+        title: "Survey",
+        model: null,
+        status: "running",
+        result: null,
+        startedAt,
+        completedAt: null,
+        updatedAt: startedAt,
+      },
+    ],
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />,
+  );
+  await expect.element(screen.getByRole("button", { name: /^Survey/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Stop subagent Survey" }).all()).toHaveLength(
+    stops ? 1 : 0,
+  );
 });
 
 it("formats subagent tooltip previews as plain text and hides completion placeholders", async () => {

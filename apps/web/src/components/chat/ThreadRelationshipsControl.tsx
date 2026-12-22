@@ -968,7 +968,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
       agent &&
       (agent.origin === "app_owned" ||
         (agent.origin === "provider_native" &&
-          agent.driver === "claudeAgent" &&
+          (agent.driver === "claudeAgent" || agent.driver === "lume") &&
           agent.runId != null &&
           agent.nativeTaskRef?.strength === "strong" &&
           agent.nativeTaskRef.nativeId !== null &&

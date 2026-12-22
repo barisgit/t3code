@@ -82,8 +82,9 @@ runs on the session's current choice.
   to lume. Answer it to close it in lume.
 - A tool call lume moves to the background keeps its card running after the turn ends and is
   listed as background work: the thread shows Waiting until it finishes. A service (`bash` with
-  `service`, such as a dev server) is listed too but leaves the thread Completed. Stop cancels them
-  and stops the agents that still run.
+  `service`, such as a dev server) is listed too but leaves the thread Completed.
+- Stopping a reply ends that reply only: background work and agents go on. Stop on the background
+  work then ends all of it, and an agent's own Stop ends that agent.
 - Background work goes on while T3 Code is closed. When T3 Code starts again, the thread still lists
   what runs and Stop reaches it; work that ended meanwhile leaves the list, and its result appears
   on its card. Agents still at work show their progress again. If lume does not answer yet, T3 Code

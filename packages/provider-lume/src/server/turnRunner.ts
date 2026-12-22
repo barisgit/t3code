@@ -272,6 +272,9 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       runOrdinal: turn.input.runOrdinal,
       threadDisposition: disposition,
       ...(outcome.promptDropped === undefined ? {} : { promptDropped: outcome.promptDropped }),
+      ...(disposition === "reusable" && records.pendingBackgroundWork()
+        ? { childTurnsContinue: true as const }
+        : {}),
     } as const;
     yield* emit(
       outcome.status === "failed"
