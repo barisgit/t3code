@@ -181,7 +181,7 @@ function getSelectedTraits(
   return {
     caps,
     descriptors,
-    selections: modelOptions,
+    pinned: provider === "lume" ? (modelOptions ?? []) : undefined,
     selectDescriptors,
     booleanDescriptors,
     primarySelectDescriptor,
@@ -402,7 +402,7 @@ export function useTraitsSelection({
     },
     changeBoolean: (descriptorId: string, value: boolean) => {
       updateModelOptions(
-        getTraitEditSelections(selected.descriptors, modelOptions, { id: descriptorId, value }),
+        getTraitEditSelections(selected.descriptors, selected.pinned, { id: descriptorId, value }),
       );
     },
   };

@@ -79,17 +79,29 @@ describe("getTraitSelectChange", () => {
     selections: ReadonlyArray<{ id: string; value: string }>,
     id: string,
     value: string,
+    onlyPinned = true,
   ) => {
     const descriptors = getProviderOptionDescriptors({ caps: { optionDescriptors }, selections });
     const descriptor = descriptors.find((candidate) => candidate.id === id);
     if (descriptor?.type !== "select") throw new Error(`no select ${id}`);
     return getTraitSelectChange(
-      { ...getPromptControlledTraits(descriptors, ""), descriptors, selections },
+      {
+        ...getPromptControlledTraits(descriptors, ""),
+        descriptors,
+        pinned: onlyPinned ? selections : undefined,
+      },
       descriptor,
       "",
       value,
     )?.modelOptions;
   };
+
+  it("saves every option shown unless told which are pinned", () => {
+    expect(change([], "preset", "lean", false)).toEqual([
+      { id: "preset", value: "lean" },
+      { id: "effort", value: "high" },
+    ]);
+  });
 
   it("pins the edited option and keeps existing pins, never a value it only showed", () => {
     expect(change([], "preset", "lean")).toEqual([{ id: "preset", value: "lean" }]);
