@@ -1,3 +1,12 @@
+# electron-builder derives these folders from the package name, which T3 Code shares: its program
+# under Programs, its updater cache, and the app data an uninstall with --delete-app-data removes.
+!undef APP_FILENAME
+!define APP_FILENAME "t3code-lume"
+!undef APP_PACKAGE_NAME
+!define APP_PACKAGE_NAME "t3code-lume"
+!undef APP_INSTALLER_STORE_FILE
+!define APP_INSTALLER_STORE_FILE "t3code-lume-updater\installer.exe"
+
 !include "StrFunc.nsh"
 !ifdef BUILD_UNINSTALLER
   ${UnStrRep}

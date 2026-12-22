@@ -366,6 +366,50 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("gives only the Windows app its own name and install folder", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const config = (platform: "mac" | "linux" | "win", target: string) =>
+        createBuildConfig(
+          platform,
+          target,
+          "0.1.18-preview.20261222.2",
+          false,
+          false,
+          undefined,
+          undefined,
+        );
+      const mac = yield* config("mac", "dmg");
+      const linux = yield* config("linux", "AppImage");
+      const windows = yield* config("win", "nsis");
+
+      assert.equal(mac.productName, "T3 Code (Beta)");
+      assert.equal((mac.dmg as { title: string }).title.split(" 0.")[0], "T3 Code (Beta)");
+      assert.equal(linux.productName, "T3 Code (Beta)");
+      assert.notProperty(mac, "nsis");
+      assert.notProperty(linux, "nsis");
+
+      assert.equal(windows.productName, "T3 Code Lume");
+      assert.equal(windows.appId, mac.appId);
+      const include = (windows.nsis as { include: string }).include;
+      const installer = yield* fs.readFileString(
+        NodePath.resolve(import.meta.dirname, "..", include),
+      );
+      const defines = Object.fromEntries(
+        [...installer.matchAll(/^!undef (\w+)\n!define \1 "([^"]+)"$/gmu)].map((match) => [
+          match[1],
+          match[2],
+        ]),
+      );
+      // Folders T3 Code's own installer uses: its program, its updater cache and its app data.
+      assert.deepStrictEqual(defines, {
+        APP_FILENAME: "t3code-lume",
+        APP_PACKAGE_NAME: "t3code-lume",
+        APP_INSTALLER_STORE_FILE: String.raw`t3code-lume-updater\installer.exe`,
+      });
+    }),
+  );
+
   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>
     Effect.gen(function* () {
       const fuses = (platform: "mac" | "linux" | "win", target: string, signed: boolean) =>
