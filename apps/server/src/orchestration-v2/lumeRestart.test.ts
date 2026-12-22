@@ -674,6 +674,27 @@ describe("restarting T3 Code while lume runs on", () => {
     ]);
   });
 
+  it.live("follows an agent once lume answers again, when it was away as T3 started", () => {
+    const child = { item: "" };
+    return processes("restart-agent-retry", { continues: true }, (host) => [
+      leaveAgent(host, child),
+      {
+        away: () => {
+          let refusals = 1;
+          host.refuseOpen = () => (refusals-- > 0 ? new Error("The host is starting.") : undefined);
+        },
+      },
+      (t) =>
+        Effect.gen(function* () {
+          yield* asked(host, () => host.session("session-1").opened === 2);
+          agentAnswers(host, child);
+          yield* t.until((thread) =>
+            agentStates(thread).join() === "completed" ? true : undefined,
+          );
+        }),
+    ]);
+  });
+
   it.live("shows an agent's report the parent answered while T3 was closed", () => {
     const child = { item: "" };
     return processes("restart-agent-report", { continues: true }, (host) => [
@@ -693,7 +714,7 @@ describe("restarting T3 Code while lume runs on", () => {
     ]);
   });
 
-  it.live("shows a run another client started while T3 was closed, before the next one", () =>
+  it.live("shows a run another client started while T3 was closed", () =>
     processes("restart-other-client", { continues: true }, (host) => [
       (t) =>
         Effect.gen(function* () {
@@ -721,9 +742,11 @@ describe("restarting T3 Code while lume runs on", () => {
           const session = host.session();
           end(session, session.start(sent.key));
           const thread = yield* t.until((now) => shows("Away answer.")(now) && now);
-          const texts = shape(thread).map(({ texts }) => texts.join());
-          assert.isBelow(texts.indexOf("Away answer."), texts.length - 1);
-          assert.equal(texts[0], "First answer.");
+          // T3 orders runs by when it started them, and "TWO" is what opened the session.
+          assert.deepEqual(
+            shape(thread).map(({ texts }) => texts),
+            [["First answer."], [], ["Away answer."]],
+          );
         }),
     ]),
   );
@@ -738,7 +761,10 @@ describe("restarting T3 Code while lume runs on", () => {
           session.status = "running";
           session.ask(session.start(sent.key), "w1", QUESTION as never, "Deploy");
           yield* t.until((thread) =>
-            questions(thread).join() === "pending:live" ? true : undefined,
+            questions(thread).join() === "pending:live" &&
+            thread.providerThreads[0]?.status === "active"
+              ? true
+              : undefined,
           );
         }),
       (t) =>

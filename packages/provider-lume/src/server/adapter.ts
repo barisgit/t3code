@@ -682,18 +682,23 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
             ),
           ),
         resumeThread: (args) =>
-          Effect.suspend(() => {
+          Effect.suspend(() =>
             // The first projection places what it shows by what T3 showed before.
-            if (args.storedTurns && registration.attachment === undefined)
-              runner.restore(args.storedTurns, args.restartContinuationRunId);
-            children.expect(args.knownChildren ?? []);
-            return registration.register({
-              threadId: args.threadId ?? args.providerThread.appThreadId ?? input.threadId,
-              modelSelection: args.modelSelection ?? input.modelSelection,
-              runtimePolicy: args.runtimePolicy ?? input.runtimePolicy,
-              existingProviderThread: args.providerThread,
-            });
-          }).pipe(
+            args.storedTurns === undefined || registration.attachment !== undefined
+              ? Effect.void
+              : Effect.map(args.storedTurns, (stored) =>
+                  runner.restore(stored, args.restartContinuationRunId),
+                ),
+          ).pipe(
+            Effect.andThen(() => {
+              children.expect(args.knownChildren ?? []);
+              return registration.register({
+                threadId: args.threadId ?? args.providerThread.appThreadId ?? input.threadId,
+                modelSelection: args.modelSelection ?? input.modelSelection,
+                runtimePolicy: args.runtimePolicy ?? input.runtimePolicy,
+                existingProviderThread: args.providerThread,
+              });
+            }),
             Effect.tap(readWindow),
             Effect.tap(refreshCatalog),
             Effect.tap(() => children.resume().pipe(eventPermit.withPermits(1))),

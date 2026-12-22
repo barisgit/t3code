@@ -121,7 +121,7 @@ export const open = Effect.fnUntraced(function* (
     ? runtime.resumeThread({
         ...loads,
         providerThread: existingProviderThread,
-        storedTurns,
+        storedTurns: Effect.succeed(storedTurns),
         restartContinuationRunId: runIdOf(2),
       })
     : runtime.ensureThread({

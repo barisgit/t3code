@@ -259,15 +259,34 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  /** The run a restart goes on with. A settled one lost nothing when its work outlives the server. */
+  /**
+   * The run a restart goes on with. When its work outlives the server, a settled one lost nothing,
+   * and what its provider asks stays asked, so that keeps no run from going on.
+   */
   const runToContinue = Effect.fn("ProviderRuntimeRecoveryService.runToContinue")(function* (
-    ...args: Parameters<typeof restartContinuationRun>
+    projection: Parameters<typeof restartContinuationRun>[0],
+    now: DateTime.Utc,
   ) {
-    const run = restartContinuationRun(...args);
-    return (run?.status === "completed" || run?.status === "waiting") &&
-      (yield* workOutlivesServer(adapters, run.providerInstanceId))
-      ? undefined
-      : run;
+    const providerThread = projection.providerThreads.find(
+      ({ id }) => id === projection.thread.activeProviderThreadId,
+    );
+    if (
+      providerThread === undefined ||
+      !(yield* workOutlivesServer(adapters, providerThread.providerInstanceId))
+    )
+      return restartContinuationRun(projection, now);
+    const run = restartContinuationRun(
+      {
+        ...projection,
+        runtimeRequests: projection.runtimeRequests.filter(
+          ({ responseCapability }) =>
+            responseCapability.type !== "live" ||
+            responseCapability.providerSessionId !== providerThread.providerSessionId,
+        ),
+      },
+      now,
+    );
+    return run?.status === "completed" || run?.status === "waiting" ? undefined : run;
   });
 
   /** Whether `thread` is the thread of a durable native child its parent still shows open. */
