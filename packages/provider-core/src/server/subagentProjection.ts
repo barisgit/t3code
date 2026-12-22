@@ -12,6 +12,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderRef,
   OrchestrationV2Run,
+  OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
   ProviderInstanceId,
@@ -31,6 +32,47 @@ import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3to
 function trimmed(value: string | null | undefined): string | undefined {
   const result = value?.trim();
   return result && result.length > 0 ? result : undefined;
+}
+
+/**
+ * A native child its provider runs on without T3 and T3 still shows open. Closing or restarting T3
+ * leaves it open; the next turn start on its parent thread follows it again.
+ */
+export function isOpenDurableSubagent(
+  subagent: Pick<OrchestrationV2Subagent, "origin" | "durable" | "nativeTaskRef" | "status">,
+): boolean {
+  return (
+    subagent.durable === true &&
+    subagent.origin === "provider_native" &&
+    typeof subagent.nativeTaskRef?.nativeId === "string" &&
+    (subagent.status === "pending" ||
+      subagent.status === "running" ||
+      subagent.status === "waiting")
+  );
+}
+
+/**
+ * A native child T3 shows ended while its own thread still shows a running root: the thread's
+ * settle was lost after the card's. Following it again on resume settles both from its provider.
+ */
+export function isUnsettledEndedSubagent(
+  subagent: Pick<OrchestrationV2Subagent, "origin" | "durable" | "nativeTaskRef" | "status">,
+  childNodes: ReadonlyArray<
+    Pick<OrchestrationV2ThreadProjection["nodes"][number], "kind" | "status" | "parentNodeId">
+  >,
+): boolean {
+  return (
+    subagent.durable === true &&
+    subagent.origin === "provider_native" &&
+    typeof subagent.nativeTaskRef?.nativeId === "string" &&
+    !isOpenDurableSubagent(subagent) &&
+    childNodes.some(
+      (node) =>
+        node.kind === "root_turn" &&
+        node.parentNodeId === null &&
+        isOrchestrationV2WorkActive(node.status),
+    )
+  );
 }
 
 export function subagentThreadTitle(input: {

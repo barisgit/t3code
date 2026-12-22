@@ -1,0 +1,37 @@
+{
+  "name": "@repo/wire",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./serve": {
+      "types": "./dist/serve.d.mts",
+      "import": "./dist/serve.mjs"
+    },
+    "./dial": {
+      "types": "./dist/dial.d.mts",
+      "import": "./dist/dial.mjs"
+    },
+    "./stdio": {
+      "types": "./dist/stdio.d.mts",
+      "import": "./dist/stdio.mjs"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.mts",
+      "import": "./dist/testing.mjs"
+    }
+  },
+  "dependencies": {
+    "@repo/data": "workspace:*",
+    "@repo/fold": "workspace:*",
+    "@repo/session-model": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

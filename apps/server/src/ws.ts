@@ -3413,6 +3413,41 @@ const layerWsRpc = (
         const portDiscovery = yield* PortScanner.PortDiscovery;
         const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
         const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+        // Never accept a native session id from a viewer. The current binding is the authority.
+        const selectionTarget = Effect.fn("ws.selectionTarget")(function* (input: {
+          threadId: ThreadId;
+          providerThreadId: string;
+        }) {
+          const projection = yield* threadManagement.getThreadRecords(input.threadId, [
+            "providerThreads",
+          ]);
+          const thread = projection.providerThreads.find(
+            (candidate) =>
+              candidate.id === input.providerThreadId &&
+              candidate.id === projection.thread.activeProviderThreadId,
+          );
+          if (
+            !thread?.nativeThreadRef?.nativeId ||
+            thread.providerInstanceId !== projection.thread.modelSelection.instanceId
+          )
+            return yield* new OrchestrationV2GetThreadProjectionError({
+              threadId: input.threadId,
+              message: "The active session changed.",
+            });
+          const instance = yield* providerInstances.getInstance(thread.providerInstanceId);
+          if (!instance?.enabled || instance.orchestrationAdapter.driver !== thread.driver)
+            return yield* new OrchestrationV2GetThreadProjectionError({
+              threadId: input.threadId,
+              message: "Provider unavailable.",
+            });
+          return { adapter: instance.orchestrationAdapter, id: thread.nativeThreadRef.nativeId };
+        });
+        const selectionError = (threadId: ThreadId) => (cause: unknown) =>
+          new OrchestrationV2GetThreadProjectionError({
+            threadId,
+            message: cause instanceof Error ? cause.message : "Could not access session selection",
+            cause,
+          });
         const acpRegistryCatalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
         const acpRegistryRuntimeCoordinator =
           yield* AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator;
@@ -3907,6 +3942,38 @@ const layerWsRpc = (
                     }),
                   ),
               ),
+            ),
+          [ORCHESTRATION_V2_WS_METHODS.subscribeSelection]: (input) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                if ("draft" in input) {
+                  const instance = yield* providerInstances.getInstance(input.draft.instanceId);
+                  if (!instance?.enabled || !instance.orchestrationAdapter.previewSelection)
+                    return yield* new OrchestrationV2GetThreadProjectionError({
+                      threadId: input.threadId,
+                      message: "Selection preview unavailable.",
+                    });
+                  return Stream.fromEffect(
+                    instance.orchestrationAdapter.previewSelection(input.draft),
+                  );
+                }
+                const { adapter, id } = yield* selectionTarget(input);
+                return adapter.watchSelection?.(id) ?? Stream.empty;
+              }),
+            ).pipe(Stream.mapError(selectionError(input.threadId))),
+          [ORCHESTRATION_V2_WS_METHODS.editSelection]: (input) =>
+            selectionTarget(input).pipe(
+              Effect.flatMap(
+                Effect.fnUntraced(function* ({ adapter, id }) {
+                  if (!adapter.editSelection)
+                    return yield* new OrchestrationV2GetThreadProjectionError({
+                      threadId: input.threadId,
+                      message: "Provider does not support session selection.",
+                    });
+                  yield* adapter.editSelection(id, input.field, input.value);
+                }),
+              ),
+              Effect.mapError(selectionError(input.threadId)),
             ),
           [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
             providerSessionManager.subscribePromptSuggestion(input.threadId),

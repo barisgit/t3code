@@ -157,6 +157,7 @@ function hasOpenAwaitedWork(
       (item.childThreadId !== null || item.remoteChild !== undefined)
     )
       return false;
+    if (item.type === "subagent" && item.durable === true) return false;
     const work = cancelledTurnItemWork(item);
     return (
       work !== undefined &&

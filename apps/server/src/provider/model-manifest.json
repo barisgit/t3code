@@ -3,6 +3,11 @@
   "updatedAt": "2026-12-12T06:30:43Z",
   "compatibility": [
     {
+      "driver": "lume",
+      "t3CodeRange": ">=0.0.46",
+      "ranges": [{ "range": ">=0.0.0", "status": "unknown" }]
+    },
+    {
       "driver": "codex",
       "t3CodeRange": ">=0.0.44",
       "recommendedRange": ">=0.159.0",

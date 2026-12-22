@@ -179,7 +179,8 @@ const childCreated = (child: ThreadId, parent: ThreadId, root: ThreadId): Event 
 
 const subagent = (input: {
   readonly threadId: ThreadId;
-  readonly runId: RunId;
+  readonly runId: RunId | null;
+  readonly durable?: true;
   readonly childThreadId: ThreadId;
   readonly providerThreadId?: ProviderThreadId;
   readonly members?: ReadonlyArray<ThreadId>;
@@ -203,6 +204,7 @@ const subagent = (input: {
   startedAt: null,
   completedAt: null,
   updatedAt: at,
+  ...(input.durable === undefined ? {} : { durable: input.durable }),
   ...(input.members === undefined
     ? {}
     : {
@@ -398,6 +400,65 @@ describe("RunExecutionService provider event routing", () => {
     );
     assert.isFalse(strayAccepted);
     assert.isFalse(afterStray.ownedThreadIds.has(strayDescendant));
+  });
+
+  it("routes the children a durable child starts after the root turn ends", () => {
+    const identity = identityFor("durable");
+    const root = identity.threadId;
+    const rootTurnId = ProviderTurnId.make("provider-turn:durable");
+    const thread = (key: string) => ThreadId.make(`thread:durable:${key}`);
+    const [child, grandchild, third, bound] = ["child", "grandchild", "third", "bound"].map(
+      thread,
+    ) as [ThreadId, ThreadId, ThreadId, ThreadId];
+    const shown = (childThreadId: ThreadId, parent: ThreadId, durable = true) =>
+      subagentUpdated(
+        subagent({
+          threadId: parent,
+          runId: parent === root ? identity.runId : null,
+          childThreadId,
+          ...(durable ? { durable: true } : {}),
+        }),
+      );
+    let state = makeProviderEventRoutingState({ identity, providerTurnId: rootTurnId });
+    const take = (event: Event) => {
+      const [accepted, next] = route(event, identity, state);
+      state = next;
+      return accepted;
+    };
+    for (const event of [
+      childCreated(child, root, root),
+      shown(child, root),
+      childCreated(bound, root, root),
+      shown(bound, root, false),
+      rootTerminal(identity, rootTurnId),
+      childCreated(grandchild, child, root),
+      shown(grandchild, child),
+      childCreated(third, grandchild, root),
+      shown(third, grandchild),
+      assistantMessage(third, null),
+    ])
+      assert.isTrue(take(event), event.type);
+
+    // A child bound to its process ends with the turn, and the root has no turn to start one in.
+    assert.isFalse(take(childCreated(thread("stray"), bound, root)));
+    assert.isFalse(take(childCreated(thread("late"), root, root)));
+
+    // A durable child continued as the root turn ends brings its thread, and its children theirs.
+    const [resumed, nested] = [thread("resumed"), thread("nested")];
+    assert.isFalse(take(assistantMessage(resumed, null)));
+    assert.isTrue(take(shown(resumed, root)));
+    assert.isTrue(take(assistantMessage(resumed, null)));
+    assert.isTrue(take(shown(nested, resumed)));
+    assert.isTrue(take(assistantMessage(nested, null)));
+    // One continued by another run stays out, with what it starts.
+    const foreign = subagent({
+      threadId: root,
+      runId: RunId.make("run:durable:other"),
+      childThreadId: thread("foreign"),
+      durable: true,
+    });
+    assert.isFalse(take(subagentUpdated(foreign)));
+    assert.isFalse(take(childCreated(thread("foreign:child"), thread("foreign"), root)));
   });
 
   it("moves a child thread to the run that shows its subagent now", () => {

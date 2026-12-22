@@ -51,6 +51,7 @@ import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapterRegistry from "../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import type * as ProviderSessionManager from "../src/orchestration-v2/ProviderSessionManager.ts";
+import * as ProviderTurnStartService from "../src/orchestration-v2/ProviderTurnStartService.ts";
 import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "../src/orchestration-v2/runtimeLayer.ts";
 import * as RuntimePolicy from "../src/orchestration-v2/RuntimePolicy.ts";
@@ -477,6 +478,8 @@ export function layerWithRegistry<Error>(
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       yield* orchestrator.recoverDelegatedTasks;
       yield* EffectWorker.runDaemon.pipe(Effect.forkScoped);
+      const { reattachOutlivingWork } = yield* ProviderTurnStartService.ProviderTurnStartServiceV2;
+      if (options.recoverOnStartup === true) yield* Effect.forkScoped(reattachOutlivingWork);
       return orchestrator;
     }),
   ).pipe(Layer.provideMerge(layerReplayRuntime), Layer.provide(layerStartupRecovery));

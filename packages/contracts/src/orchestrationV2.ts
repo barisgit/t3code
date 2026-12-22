@@ -1167,6 +1167,11 @@ export const OrchestrationV2Subagent = Schema.Struct({
   childThreadId: Schema.NullOr(ThreadId),
   remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
+  /**
+   * The provider runs this native child without T3, so closing T3 leaves it open and the next
+   * resume of its parent thread follows it again by `nativeTaskRef`.
+   */
+  durable: Schema.optional(Schema.Literal(true)),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
@@ -2396,6 +2401,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       ...base,
       type: Schema.Literal("subagent"),
       subagentId: NodeId,
+      durable: Schema.optional(Schema.Literal(true)),
       origin: Schema.Literals(["provider_native", "app_owned"]),
       driver: ProviderDriverKind,
       providerInstanceId: ProviderInstanceId,
@@ -4422,6 +4428,8 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   subscribeShell: "orchestration.subscribeShell",
   subscribeThread: "orchestration.subscribeThread",
   subscribeCommandOutput: "orchestration.subscribeCommandOutput",
+  subscribeSelection: "orchestration.subscribeSelection",
+  editSelection: "orchestration.editSelection",
   subscribePromptSuggestion: "orchestration.subscribePromptSuggestion",
 } as const;
 
@@ -5225,6 +5233,14 @@ export class OrchestrationV2SearchThreadError extends Schema.TaggedError<Orchest
   }
 }
 
+export const PickerSelection = Schema.Struct({
+  resolved: ModelSelection,
+  autoModel: Schema.Boolean,
+  autoThinking: Schema.Boolean,
+  preview: Schema.Boolean,
+});
+export type PickerSelection = typeof PickerSelection.Type;
+
 export const OrchestrationV2RpcSchemas = {
   searchThread: {
     input: OrchestrationV2SearchThreadInput,
@@ -5305,6 +5321,22 @@ export const OrchestrationV2RpcSchemas = {
   subscribeCommandOutput: {
     input: OrchestrationV2SubscribeCommandOutputInput,
     output: OrchestrationV2CommandOutputFrame,
+  },
+  subscribeSelection: {
+    input: Schema.Union([
+      Schema.Struct({ threadId: ThreadId, providerThreadId: ProviderThreadId }),
+      Schema.Struct({ threadId: ThreadId, draft: ModelSelection }),
+    ]),
+    output: PickerSelection,
+  },
+  editSelection: {
+    input: Schema.Struct({
+      threadId: ThreadId,
+      providerThreadId: ProviderThreadId,
+      field: Schema.Literals(["preset", "role", "model", "thinking"]),
+      value: TrimmedNonEmptyString,
+    }),
+    output: Schema.Void,
   },
   subscribePromptSuggestion: {
     input: OrchestrationV2SubscribePromptSuggestionInput,

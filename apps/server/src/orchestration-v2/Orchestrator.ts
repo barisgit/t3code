@@ -231,7 +231,7 @@ import {
   type OlderSettledThreadsQuery,
   type ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
-import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
+import { ProviderAdapterRegistryV2, workOutlivesServer } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -16192,7 +16192,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 }),
             ),
           );
-    if (Option.isNone(sessionOption)) {
+    // Work that outlived its session still runs: the Stop loads the session again to reach it.
+    const outlivesSession =
+      hasBackgroundWork &&
+      providerTurn.status !== "running" &&
+      (yield* workOutlivesServer(providerAdapters, providerThread.providerInstanceId));
+    if (Option.isNone(sessionOption) && !outlivesSession) {
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -16244,14 +16249,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const providerSessionId = providerThread.providerSessionId;
-    yield* mapDispatchError(command)(
-      commandPolicy.ensureInterrupt({
-        commandId: command.commandId,
-        threadId: command.threadId,
-        providerInstanceId: run.providerInstanceId,
-        capabilities: sessionOption.value.providerSession.capabilities,
-      }),
-    );
+    if (Option.isSome(sessionOption))
+      yield* mapDispatchError(command)(
+        commandPolicy.ensureInterrupt({
+          commandId: command.commandId,
+          threadId: command.threadId,
+          providerInstanceId: run.providerInstanceId,
+          capabilities: sessionOption.value.providerSession.capabilities,
+        }),
+      );
 
     yield* emitEvent({
       type: "turn-item.updated",

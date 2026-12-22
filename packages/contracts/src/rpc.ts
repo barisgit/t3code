@@ -2507,6 +2507,21 @@ const WsOrchestrationV2SubscribeCommandOutputRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2SubscribeSelectionRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.subscribeSelection,
+  {
+    payload: OrchestrationV2RpcSchemas.subscribeSelection.input,
+    success: OrchestrationV2RpcSchemas.subscribeSelection.output,
+    error: Schema.Union([OrchestrationV2GetThreadProjectionError, EnvironmentAuthorizationError]),
+    stream: true,
+  },
+);
+const WsOrchestrationV2EditSelectionRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.editSelection, {
+  payload: OrchestrationV2RpcSchemas.editSelection.input,
+  success: OrchestrationV2RpcSchemas.editSelection.output,
+  error: Schema.Union([OrchestrationV2GetThreadProjectionError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2SubscribePromptSuggestionRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion,
   {
@@ -3025,5 +3040,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeShellRpc,
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
+  WsOrchestrationV2SubscribeSelectionRpc,
+  WsOrchestrationV2EditSelectionRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
 ).middleware(RpcScopeAuthorization);

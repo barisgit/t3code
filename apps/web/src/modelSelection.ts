@@ -38,7 +38,10 @@ import {
   resolveProjectDefaultProviderModelSelection,
 } from "./providerInstances";
 import { sortModelsForProviderInstance } from "./modelOrdering";
-import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
+import {
+  normalizeLumeSelection,
+  resolveModelShortName,
+} from "@t3tools/client-runtime/provider-clients";
 
 export const MAX_CUSTOM_MODEL_LENGTH = 256;
 const DEFAULT_TEXT_GENERATION_INSTANCE_ID = ProviderInstanceId.make("codex");
@@ -313,6 +316,11 @@ export function resolveEffectiveDefaultModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   selection: ModelSelection,
 ): ModelSelection {
+  if (
+    providers.find((provider) => provider.instanceId === selection.instanceId)?.driver === "lume"
+  ) {
+    return normalizeLumeSelection(selection);
+  }
   const model = resolveAppModelSelectionForInstance(
     selection.instanceId,
     settings,

@@ -23,6 +23,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProviderAdapterRegistryV2, workOutlivesServer } from "./ProviderAdapterRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   restartContinuationBlocked,
@@ -34,6 +35,7 @@ import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
+  isOpenDurableSubagent,
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
   awaitingProviderThreadId,
@@ -179,6 +181,7 @@ export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const adapters = yield* ProviderAdapterRegistryV2;
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
@@ -249,6 +252,44 @@ export const make = Effect.gen(function* () {
           unaccepted.has(run.id) ? { ...run, status: "starting" as const, startedAt: null } : run,
         ),
       };
+    },
+  );
+
+  /** The run a restart goes on with. A settled one lost nothing when its work outlives the server. */
+  const runToContinue = Effect.fn("ProviderRuntimeRecoveryService.runToContinue")(function* (
+    ...args: Parameters<typeof restartContinuationRun>
+  ) {
+    const run = restartContinuationRun(...args);
+    return (run?.status === "completed" || run?.status === "waiting") &&
+      (yield* workOutlivesServer(adapters, run.providerInstanceId))
+      ? undefined
+      : run;
+  });
+
+  /** Whether `thread` is the thread of a durable native child its parent still shows open. */
+  const isInOpenDurableChild = Effect.fn("ProviderRuntimeRecoveryService.isInOpenDurableChild")(
+    function* (thread: ProjectionStore.ProjectionRuntimeRecoveryState["thread"]) {
+      if (thread.forkedFrom?.type !== "node" || !isProviderNativeSubagentThread(thread))
+        return false;
+      const parentThreadId = thread.lineage.parentThreadId;
+      if (parentThreadId === null) return false;
+      const parentNodeId = thread.forkedFrom.nodeId;
+      const { subagents } = yield* projections.getThreadRecords(parentThreadId, ["subagents"]).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderRuntimeRecoveryError({
+              operation: "reconcile",
+              threadId: thread.id,
+              cause,
+            }),
+        ),
+      );
+      return subagents.some(
+        (subagent) =>
+          subagent.id === parentNodeId &&
+          subagent.childThreadId === thread.id &&
+          isOpenDurableSubagent(subagent),
+      );
     },
   );
 
@@ -326,6 +367,13 @@ export const make = Effect.gen(function* () {
           item.type === "subagent" && isAppOwnedDelegation(item) ? [item.subagentId] : [],
         ),
       ]);
+      // Durable native children run on in their provider; the next turn start follows them again.
+      const durableSubagentIds = new Set<string>(
+        (projection.subagents ?? []).filter(isOpenDurableSubagent).map((subagent) => subagent.id),
+      );
+      const isDurableChildItem = (item: OrchestrationV2ThreadProjection["turnItems"][number]) =>
+        item.type === "subagent" && durableSubagentIds.has(item.subagentId);
+      const inDurableChild = yield* isInOpenDurableChild(projection.thread);
       const detail = `Cancelled because the server ${trigger === "startup" ? "restarted" : "shut down"} before the provider work completed.`;
       const commandId = CommandId.make(
         `command:runtime-reconcile:${trigger}:${projection.thread.id}:${DateTime.formatIso(now)}`,
@@ -347,11 +395,23 @@ export const make = Effect.gen(function* () {
         Array<OrchestrationV2RestartCancelledBackgroundWork>
       >();
       const cancelledBackgroundNativeIds = new Set<string>();
+      const outlivingThreadIds = new Set<ProviderThreadId>();
+      for (const { id, providerInstanceId } of projection.providerThreads ?? [])
+        if (yield* workOutlivesServer(adapters, providerInstanceId)) outlivingThreadIds.add(id);
+      const { activeProviderThreadId, archivedAt, deletedAt } = projection.thread;
+      /** The provider thread whose work stays open: its next load shows what became of it. */
+      const followedThreadId =
+        activeProviderThreadId !== null &&
+        outlivingThreadIds.has(activeProviderThreadId) &&
+        archivedAt === null &&
+        deletedAt === null
+          ? activeProviderThreadId
+          : undefined;
       const recordCancelledBackgroundWork = (
         providerThreadId: ProviderThreadId | null | undefined,
         work: OrchestrationV2RestartCancelledBackgroundWork,
       ) => {
-        if (providerThreadId == null) return;
+        if (providerThreadId == null || outlivingThreadIds.has(providerThreadId)) return;
         const existing = cancelledBackgroundWork.get(providerThreadId);
         if (existing === undefined) cancelledBackgroundWork.set(providerThreadId, [work]);
         else existing.push(work);
@@ -722,6 +782,7 @@ export const make = Effect.gen(function* () {
             candidate.runId === run.id &&
             !messageRequestNodeIds.has(candidate.id) &&
             !delegatedTaskNodeIds.has(candidate.id) &&
+            !durableSubagentIds.has(candidate.id) &&
             (candidate.status === "pending" ||
               candidate.status === "running" ||
               candidate.status === "waiting"),
@@ -776,6 +837,7 @@ export const make = Effect.gen(function* () {
             !unsentResumePromptIds.has(candidate.id) &&
             (candidate.nodeId === null || !messageRequestNodeIds.has(candidate.nodeId)) &&
             !isAppOwnedDelegationItem(candidate) &&
+            !isDurableChildItem(candidate) &&
             // A link card waits on the user, not the run, and answers by message.
             candidate.type !== "link_request" &&
             // So does a feedback card, answered from what it recorded.
@@ -875,6 +937,13 @@ export const make = Effect.gen(function* () {
         if (!isNonterminalTurnItemStatus(item.status) || isAppOwnedDelegationItem(item)) {
           continue;
         }
+        if (isDurableChildItem(item) || (inDurableChild && item.runId === null)) continue;
+        if (
+          followedThreadId !== undefined &&
+          item.providerThreadId === followedThreadId &&
+          item.runId !== null
+        )
+          continue;
         const providerInstanceId = resolveStaleBackgroundItemProviderInstanceId(item, projection);
         recordCancelledBackgroundItem(item);
         events.push({
@@ -907,8 +976,9 @@ export const make = Effect.gen(function* () {
           }
         }
       }
-      // No provider process survives the server; open native subagents can never report completion.
+      // Only process-bound native subagents lose their owner when the server exits.
       for (const subagent of projection.subagents ?? []) {
+        if (durableSubagentIds.has(subagent.id)) continue;
         events.push(
           ...(yield* endOrphanedNativeSubagent({
             projection,
@@ -922,19 +992,23 @@ export const make = Effect.gen(function* () {
       }
       // Native subagent threads have no runs to settle their runless root turns.
       events.push(
-        ...(yield* endRunlessRootTurns({
-          threadId: projection.thread.id,
-          providerInstanceId: projection.thread.providerInstanceId,
-          projection,
-          status: "cancelled",
-          now,
-          emitted: events,
-          allocateEventId,
-        })),
+        ...(inDurableChild
+          ? []
+          : yield* endRunlessRootTurns({
+              threadId: projection.thread.id,
+              providerInstanceId: projection.thread.providerInstanceId,
+              projection,
+              status: "cancelled",
+              now,
+              emitted: events,
+              allocateEventId,
+            })),
       );
       for (const providerThread of projection.providerThreads ?? []) {
         const needsIdle = providerThread.status === "active";
-        const needsRosterClear = providerThreadHasPendingBackgroundTasks(providerThread);
+        const needsRosterClear =
+          providerThread.id !== followedThreadId &&
+          providerThreadHasPendingBackgroundTasks(providerThread);
         if (!needsIdle && !needsRosterClear) {
           continue;
         }
@@ -961,7 +1035,7 @@ export const make = Effect.gen(function* () {
           payload: {
             ...providerThread,
             status: needsIdle ? "idle" : providerThread.status,
-            pendingBackgroundTasks: [],
+            ...(providerThread.id === followedThreadId ? {} : { pendingBackgroundTasks: [] }),
             updatedAt: now,
           },
         });
@@ -1009,7 +1083,7 @@ export const make = Effect.gen(function* () {
       }
       const continuationRun =
         continueAfterRestart && trigger === "startup"
-          ? restartContinuationRun(
+          ? yield* runToContinue(
               { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
               now,
             )
@@ -1226,7 +1300,7 @@ export const make = Effect.gen(function* () {
               .continueThreadsAfterServerUpdate
           )
             return;
-          const run = restartContinuationRun(
+          const run = yield* runToContinue(
             yield* rewindUnacceptedRuns(projection),
             yield* DateTime.now,
           );

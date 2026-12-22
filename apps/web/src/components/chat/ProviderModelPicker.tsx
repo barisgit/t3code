@@ -121,6 +121,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   popupAlign?: "start" | "end";
   triggerClassName?: string;
   triggerLabel?: string;
+  triggerContent?: ReactNode;
   triggerAriaLabel?: string;
   onOpenChange?: (open: boolean) => void;
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
@@ -311,7 +312,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     className: cn(
       "min-w-0 flex-1 overflow-hidden truncate",
       // Long names such as "Fusion (Claude Opus 5.5 Medium + SWE-2 High)" would push the composer.
-      props.isComposerOwned && "max-w-56",
+      props.isComposerOwned && (props.triggerContent ? "max-w-96" : "max-w-56"),
     ),
     "data-chat-provider-model-picker-label": "true",
   } as const;
@@ -466,7 +467,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             </span>
           ) : null}
           {props.isComposerOwned ? (
-            <span {...triggerTextProps}>{triggerText}</span>
+            <span {...triggerTextProps}>{props.triggerContent ?? triggerText}</span>
           ) : (
             <SharedTooltipTrigger
               render={<span {...triggerTextProps} />}

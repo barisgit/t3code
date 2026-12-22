@@ -1,3 +1,5 @@
+import { orchestrationEnvironment } from "../state/orchestration";
+import type { NativeSelectionEdit } from "./chat/nativeSelection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
@@ -697,9 +699,7 @@ export default function ChatView(props: ChatViewProps) {
     composerRef,
   });
   const composerDraftTarget = queuedRunEdit.draftTarget;
-  const reportedModelSelection = serverProjection
-    ? deriveReportedModelSelection(serverProjection)
-    : null;
+
   const threadStatus = useThreadStatus(routeThreadDetailRef);
   const threadSyncError = useThreadError(routeThreadDetailRef);
   const threadSyncPhase = resolveThreadSyncPhase({
@@ -723,6 +723,52 @@ export default function ChatView(props: ChatViewProps) {
   const activeProviderThread = serverProjection?.providerThreads.find(
     (thread) => thread.id === serverProjection.thread.activeProviderThreadId,
   );
+  const selectionTarget =
+    activeProviderThread?.driver === "lume" &&
+    activeProviderThread.nativeThreadRef &&
+    activeProviderThread.providerInstanceId ===
+      serverProjection?.thread.modelSelection.instanceId &&
+    routeKind === "server"
+      ? { threadId, providerThreadId: activeProviderThread.id }
+      : null;
+  const liveSelection = useEnvironmentQuery(
+    selectionTarget
+      ? orchestrationEnvironment.v2.selection({ environmentId, input: selectionTarget })
+      : null,
+  );
+  const reportedModelSelection = selectionTarget
+    ? (liveSelection.data?.resolved ?? null)
+    : serverProjection
+      ? deriveReportedModelSelection(serverProjection)
+      : null;
+  const editSelection = useOrchestrationCommand(orchestrationEnvironment.v2.editSelection, {
+    label: "change session selection",
+  });
+  // A send waits for picker edits still in flight, so its turn runs the selection just chosen.
+  const selectionEditsRef = useRef(new Set<Promise<unknown>>());
+  const editNativeSelection: NativeSelectionEdit | undefined = selectionTarget
+    ? (field, value) => {
+        const edit = editSelection({ environmentId, input: { ...selectionTarget, field, value } })
+          .then((result) => {
+            if (result._tag === "Failure")
+              toastManager.add({
+                type: "error",
+                title: gt`Could not change session selection`,
+                description:
+                  thrownErrorMessage(squashAtomCommandFailure(result), messages) ?? gt`Try again.`,
+              });
+          })
+          .catch((error: unknown) =>
+            toastManager.add({
+              type: "error",
+              title: gt`Could not change session selection`,
+              description: thrownErrorMessage(error, messages) ?? gt`Try again.`,
+            }),
+          )
+          .finally(() => selectionEditsRef.current.delete(edit));
+        selectionEditsRef.current.add(edit);
+      }
+    : undefined;
   const activeThreadLiveTokenUsage = latestProviderTurnTokenUsage(
     serverProjection ? keptProviderTurns(serverProjection) : [],
     serverProjection,
@@ -3638,12 +3684,20 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  const onComposerSendStable = useStableCallback(onSend);
+  const sendAfterSelectionEdits = async (...args: Parameters<typeof onSend>) => {
+    const edits = [...selectionEditsRef.current];
+    if (edits.length === 0) return onSend(...args);
+    // The form event must be handled before the first await.
+    args[0]?.preventDefault();
+    await Promise.allSettled(edits);
+    return onSend(...args);
+  };
+  const onComposerSendStable = useStableCallback(sendAfterSelectionEdits);
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
   ) => {
-    void onSend(undefined, "auto", "foreground", { annotation, image });
+    void sendAfterSelectionEdits(undefined, "auto", "foreground", { annotation, image });
   };
   const sendPreviewAnnotationStable = useStableCallback(sendPreviewAnnotation);
   const onComposerResumeStable = useStableCallback(onResume);
@@ -4396,6 +4450,8 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread}
+                                editNativeSelection={editNativeSelection}
+                                livePicker={selectionTarget ? liveSelection.data : null}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
                                 supportsMultipleModels={
@@ -4541,7 +4597,16 @@ export default function ChatView(props: ChatViewProps) {
                                 onChangeActivePendingUserInputCustomAnswer={
                                   onChangeActivePendingUserInputCustomAnswer
                                 }
-                                onProviderModelSelect={onProviderModelSelectStable}
+                                onProviderModelSelect={(instance, model, options) => {
+                                  if (
+                                    editNativeSelection &&
+                                    instance === activeProviderThread?.providerInstanceId
+                                  ) {
+                                    editNativeSelection("model", model);
+                                    return;
+                                  }
+                                  onProviderModelSelectStable(instance, model, options);
+                                }}
                                 onOpenProviderSetup={openProviderSetupStable}
                                 getModelDisabledReason={getModelDisabledReason}
                                 handleRuntimeModeChange={handleRuntimeModeChangeStable}

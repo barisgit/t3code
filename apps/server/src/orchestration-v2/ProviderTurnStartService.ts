@@ -11,6 +11,8 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
   latestProviderTurnForAttempt,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2Subagent,
   type CheckpointId,
   type MessageId,
   type OrchestrationV2DomainEvent,
@@ -21,6 +23,7 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  type ProviderTurnId,
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
   parseGoalCommand,
@@ -88,12 +91,18 @@ import {
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
+import {
+  isOpenDurableSubagent,
+  isUnsettledEndedSubagent,
+} from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import * as EffectOutbox from "./EffectOutbox.ts";
+import { ProviderAdapterRegistryV2, workOutlivesServer } from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
@@ -105,6 +114,7 @@ import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
+  latestStartedRun,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
   pendingStoppedDelegatedTasks,
@@ -404,6 +414,15 @@ export const isProviderTurnStartRunStateMissingError = Schema.is(
   ProviderTurnStartRunStateMissingError,
 );
 
+/** A thread's session could not be loaded without a turn; its work stays as T3 last knew it. */
+export class ProviderReattachError extends Schema.TaggedError<ProviderReattachError>()(
+  "ProviderReattachError",
+  { threadId: ThreadId, cause: Schema.Defect() },
+) {}
+
+/** How many threads load their session at a time after a restart. */
+const REATTACH_CONCURRENCY = 4;
+
 const RESUME_PROMPT = "Continue where you left off.";
 
 const START_GAVE_UP_MESSAGE =
@@ -434,6 +453,13 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly rootNodeId: NodeId;
     readonly message?: string;
   }) => Effect.Effect<void, ProviderTurnStartError | ProviderTurnStartRunStateMissingError>;
+  /**
+   * Loads the thread's provider session without a turn, so T3 follows the background work that
+   * outlived it and a Stop reaches it. Does nothing while the session is live or a run starts it.
+   */
+  readonly reattach: (threadId: ThreadId) => Effect.Effect<void, ProviderReattachError>;
+  /** Reattaches every thread that lists such work. Runs once recovery has settled the rest. */
+  readonly reattachOutlivingWork: Effect.Effect<void>;
 }
 
 export class ProviderTurnStartServiceV2 extends Context.Service<
@@ -441,11 +467,170 @@ export class ProviderTurnStartServiceV2 extends Context.Service<
   ProviderTurnStartServiceV2Shape
 >()("t3/orchestration-v2/ProviderTurnStartService/ProviderTurnStartServiceV2") {}
 
+/**
+ * Whether `subagent` is a durable native child `providerThread` started on `run`'s instance, with
+ * a thread of its own.
+ */
+function isDurableChildOf(
+  subagent: OrchestrationV2Subagent,
+  run: Pick<OrchestrationV2Run, "providerInstanceId">,
+  providerThread: Pick<OrchestrationV2ProviderThread, "id">,
+): boolean {
+  return (
+    subagent.durable === true &&
+    subagent.origin === "provider_native" &&
+    subagent.providerInstanceId === run.providerInstanceId &&
+    subagent.providerThreadId === providerThread.id &&
+    subagent.childThreadId !== null &&
+    subagent.runId !== null
+  );
+}
+
+/**
+ * The selection `run`'s provider thread last ran a prompt with. A start that failed before its
+ * provider turn, and a run the provider began by itself, applied none.
+ */
+export function previousThreadSelection(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns" | "messages">,
+  run: Pick<OrchestrationV2Run, "ordinal" | "providerThreadId">,
+): OrchestrationV2Run["modelSelection"] | undefined {
+  const prompted = new Set(projection.providerTurns.map((turn) => turn.runAttemptId));
+  const wakes = new Set(
+    projection.messages.flatMap((message) =>
+      message.createdBy === "agent" && message.creationSource === "provider" ? [message.id] : [],
+    ),
+  );
+  return projection.runs.findLast(
+    (source) =>
+      source.ordinal < run.ordinal &&
+      source.providerThreadId === run.providerThreadId &&
+      source.activeAttemptId !== null &&
+      prompted.has(source.activeAttemptId) &&
+      !wakes.has(source.userMessageId),
+  )?.modelSelection;
+}
+
+type ProviderSessionOpenInput = Parameters<
+  ProviderSessionManager.ProviderSessionManagerV2Shape["open"]
+>[0];
+
+/** What `providerSessions.open` takes for the session of `providerThread`. */
+const sessionOpenInput = (
+  providerThread: OrchestrationV2ProviderThread,
+  providerSessions: OrchestrationV2ThreadProjection["providerSessions"],
+  target: Pick<
+    ProviderSessionOpenInput,
+    "threadId" | "providerSessionId" | "modelSelection" | "runtimePolicy"
+  >,
+): ProviderSessionOpenInput => {
+  const stored = providerSessions.find(({ id }) => id === target.providerSessionId);
+  return {
+    ...target,
+    expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
+    ...(stored === undefined ? {} : { resumeFromSession: stored }),
+    ...(providerThread.nativeThreadRef?.nativeId == null || providerThread.status === "error"
+      ? {}
+      : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+    ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+      ? {}
+      : { initialProviderItemIdentityVersion: providerThread.nativeMetadata.itemIdentityVersion }),
+  };
+};
+
+/** The parent of the session that replaces `thread`'s native one: the conversation it continues. */
+const continuedNativeThread = (thread: Pick<OrchestrationV2ProviderThread, "nativeThreadRef">) =>
+  thread.nativeThreadRef?.nativeId == null
+    ? {}
+    : { parentNativeThreadId: thread.nativeThreadRef.nativeId };
+
+/** Pairs each child with the card it shows in `thread`; a child without one is left out. */
+export function knownChildrenWithCards(
+  thread: OrchestrationV2AppThread,
+  subagents: ReadonlyArray<OrchestrationV2Subagent>,
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+): Array<ProviderAdapter.ProviderAdapterKnownChild> {
+  return subagents.flatMap((subagent) => {
+    const card = turnItems.find(
+      (item): item is Extract<OrchestrationV2TurnItem, { type: "subagent" }> =>
+        item.type === "subagent" &&
+        item.durable === true &&
+        item.origin === "provider_native" &&
+        item.nodeId === subagent.id &&
+        item.childThreadId === subagent.childThreadId &&
+        item.providerInstanceId === subagent.providerInstanceId &&
+        item.providerThreadId === subagent.providerThreadId &&
+        item.subagentId === subagent.id &&
+        item.threadId === subagent.threadId &&
+        item.runId === subagent.runId,
+    );
+    return card === undefined ? [] : [{ parentThread: thread, subagent, card }];
+  });
+}
+
+/**
+ * The turns of `providerThread` that ended here without their native turn's own end, as far as
+ * T3 knows, or with work of `openTurnIds` still running, each with the runs whose items show that
+ * native turn. A later turn that went on with the same native turn takes the place of the one
+ * before it.
+ */
+export function cutProviderTurns(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,
+  run: Pick<OrchestrationV2Run, "activeAttemptId" | "restartContinuationOfRunId"> | undefined,
+  providerThread: Pick<OrchestrationV2ProviderThread, "id" | "nativeThreadRef">,
+  openTurnIds: ReadonlySet<ProviderTurnId>,
+) {
+  const runIdOf = new Map(projection.attempts.map((attempt) => [attempt.id, attempt.runId]));
+  const providerTurns = projection.providerTurns.filter(
+    (turn) =>
+      turn.providerThreadId === providerThread.id &&
+      (run === undefined || turn.runAttemptId !== run.activeAttemptId) &&
+      isDeliveredProviderTurn(turn) &&
+      (turn.nativeThreadRef === undefined ||
+        turn.nativeThreadRef.nativeId === providerThread.nativeThreadRef?.nativeId),
+  );
+  const cut = providerTurns.flatMap((providerTurn) => {
+    const attemptId = providerTurn.runAttemptId;
+    const cutRun = projection.runs.find(
+      ({ id }) => attemptId !== null && id === runIdOf.get(attemptId),
+    );
+    if (attemptId === null || cutRun === undefined || cutRun.rootNodeId === null) return [];
+    if (
+      providerTurn.status !== "cancelled" &&
+      providerTurn.status !== "failed" &&
+      cutRun.status !== "cancelled" &&
+      cutRun.id !== run?.restartContinuationOfRunId &&
+      !openTurnIds.has(providerTurn.id)
+    )
+      return [];
+    const nativeTurnId = providerTurn.nativeTurnRef?.nativeId;
+    const showing =
+      nativeTurnId == null
+        ? [providerTurn]
+        : providerTurns.filter((turn) => turn.nativeTurnRef?.nativeId === nativeTurnId);
+    if (showing.at(-1) !== providerTurn) return [];
+    return [
+      {
+        providerTurn,
+        attemptId,
+        run: cutRun,
+        rootNodeId: cutRun.rootNodeId,
+        shownInRunIds: showing.flatMap((turn) => {
+          const runId = turn.runAttemptId === null ? undefined : runIdOf.get(turn.runAttemptId);
+          return runId === undefined ? [] : [runId];
+        }),
+      },
+    ];
+  });
+  return { providerTurns, cut };
+}
+
 export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   never,
   | BackgroundCompactionService.BackgroundCompactions
+  | EffectOutbox.EffectOutboxV2
   | EventSink.EventSinkV2
+  | ProviderAdapterRegistryV2
   | ContextHandoffService.ContextHandoffServiceV2
   | IdAllocator.IdAllocatorV2
   | FileSystem.FileSystem
@@ -477,6 +662,125 @@ export const layer: Layer.Layer<
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    /** The native session that delegated `thread`, while `run`'s provider instance runs it too. */
+    const delegatingNativeThread = Effect.fn("ProviderTurnStartService.delegatingNativeThread")(
+      function* (
+        thread: OrchestrationV2AppThread,
+        run: Pick<OrchestrationV2Run, "providerInstanceId">,
+      ) {
+        const { parentThreadId, relationshipToParent } = thread.lineage;
+        if (relationshipToParent !== "subagent" || parentThreadId === null) return {};
+        const parent = yield* projectionStore.getThreadRecords(parentThreadId, ["providerThreads"]);
+        const current = parent.providerThreads.find(
+          (candidate) =>
+            candidate.id === parent.thread.activeProviderThreadId &&
+            candidate.providerInstanceId === run.providerInstanceId,
+        );
+        return current === undefined ? {} : continuedNativeThread(current);
+      },
+      // The link only shows where the thread came from; the thread starts without it.
+      Effect.catch((error) =>
+        Effect.logWarning("Could not read the native session that delegated a thread", error).pipe(
+          Effect.as({}),
+        ),
+      ),
+    );
+    /**
+     * What T3 stored of `providerThread`'s turns, with the items of the cut ones, for the start of
+     * `run` or a load without one.
+     */
+    const storedTurns = Effect.fn("ProviderTurnStartService.storedTurns")(function* (
+      projection: Pick<
+        OrchestrationV2ThreadProjection,
+        "thread" | "runs" | "attempts" | "providerTurns"
+      >,
+      run: OrchestrationV2Run | undefined,
+      providerThread: OrchestrationV2ProviderThread,
+    ): Effect.fn.Return<
+      ProviderAdapter.ProviderAdapterStoredTurns,
+      ProjectionStore.ProjectionStoreV2Error
+    > {
+      const open = yield* projectionStore.getThreadRecords(projection.thread.id, ["turnItems"], {
+        turnItemTypes: ["command_execution", "dynamic_tool"],
+        turnItemStatuses: ["pending", "running", "waiting"],
+      });
+      const { providerTurns, cut } = cutProviderTurns(
+        projection,
+        run,
+        providerThread,
+        new Set(
+          open.turnItems.flatMap(({ providerTurnId }) =>
+            providerTurnId === null ? [] : [providerTurnId],
+          ),
+        ),
+      );
+      if (cut.length === 0) return { providerTurns, cut: [] };
+      const { turnItems } = yield* projectionStore.getThreadRecords(
+        projection.thread.id,
+        ["turnItems"],
+        { turnItemRunIds: [...new Set(cut.flatMap(({ shownInRunIds }) => shownInRunIds))] },
+      );
+      return {
+        providerTurns,
+        cut: cut.map(({ providerTurn, attemptId, run: cutRun, rootNodeId, shownInRunIds }) => ({
+          appThread: projection.thread,
+          threadId: projection.thread.id,
+          runId: cutRun.id,
+          runOrdinal: cutRun.ordinal,
+          attemptId,
+          rootNodeId,
+          messageId: cutRun.userMessageId,
+          providerTurn,
+          items: turnItems.filter(({ runId }) => runId !== null && shownInRunIds.includes(runId)),
+        })),
+      };
+    });
+    /**
+     * The durable children `providerThread` started, with their cards: its resume follows those
+     * that still work, and the finished ones once the agent continues them.
+     */
+    const knownDurableChildren = Effect.fn("ProviderTurnStartService.knownDurableChildren")(
+      function* (
+        projection: {
+          readonly thread: OrchestrationV2AppThread;
+        },
+        run: Pick<OrchestrationV2Run, "providerInstanceId">,
+        providerThread: Pick<OrchestrationV2ProviderThread, "id">,
+      ) {
+        const { subagents } = yield* projectionStore.getThreadRecords(projection.thread.id, [
+          "subagents",
+        ]);
+        const known = subagents.filter((subagent) =>
+          isDurableChildOf(subagent, run, providerThread),
+        );
+        if (known.length === 0) return [];
+        // An ended child whose thread still runs is followed again so its provider settles it.
+        const finished = new Set<string>();
+        for (const subagent of known) {
+          if (subagent.childThreadId === null || isOpenDurableSubagent(subagent)) continue;
+          const { nodes } = yield* projectionStore.getThreadRecords(
+            subagent.childThreadId,
+            ["nodes"],
+            { omitSettledLeafNodes: true },
+          );
+          if (!isUnsettledEndedSubagent(subagent, nodes)) finished.add(subagent.id);
+        }
+        const { turnItems } = yield* projectionStore.getThreadRecords(
+          projection.thread.id,
+          ["turnItems"],
+          {
+            turnItemTypes: ["subagent"],
+            turnItemRunIds: [...new Set(known.map((subagent) => subagent.runId))],
+          },
+        );
+        return knownChildrenWithCards(projection.thread, known, turnItems).map((child) =>
+          finished.has(child.subagent.id) ? { ...child, finished: true as const } : child,
+        );
+      },
+    );
+
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const adapters = yield* ProviderAdapterRegistryV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
@@ -1426,9 +1730,6 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
-      const existingSessionProjection = projection.providerSessions.find(
-        (candidate) => candidate.id === providerSessionId,
-      );
       // A run that ended without completing can leave its provider turn projected as
       // running when the agent ignored Stop or an interrupt timed out. Every attempt
       // of such a run owns a possible abandoned turn, including attempts a steering
@@ -1513,25 +1814,14 @@ export const layer: Layer.Layer<
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
       const sessionResult = yield* Effect.result(
-        providerSessions.open({
-          threadId: projection.thread.id,
-          providerSessionId,
-          modelSelection: run.modelSelection,
-          runtimePolicy: resolvedRuntimePolicy,
-          expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
-          ...(existingSessionProjection === undefined
-            ? {}
-            : { resumeFromSession: existingSessionProjection }),
-          ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
-            ? {}
-            : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
-          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-            ? {}
-            : {
-                initialProviderItemIdentityVersion:
-                  providerThread.nativeMetadata.itemIdentityVersion,
-              }),
-        }),
+        providerSessions.open(
+          sessionOpenInput(providerThread, projection.providerSessions, {
+            threadId: projection.thread.id,
+            providerSessionId,
+            modelSelection: run.modelSelection,
+            runtimePolicy: resolvedRuntimePolicy,
+          }),
+        ),
       );
       if (sessionResult._tag === "Failure") {
         const failure = sessionResult.failure;
@@ -1751,7 +2041,9 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const slashCommand = isSlashCommandMessage(providerMessage);
+      const isNativeCommandMessage = (candidate: typeof message) =>
+        session.runsSlashCommands !== false && isSlashCommandMessage(candidate);
+      const slashCommand = isNativeCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
@@ -1791,7 +2083,7 @@ export const layer: Layer.Layer<
         reply.scheduledTaskId === undefined &&
         reply.notification === undefined &&
         !reply.context?.records.some((record) => record.kind === "response") &&
-        !isSlashCommandMessage(reply);
+        !isNativeCommandMessage(reply);
       let scheduledContext = "";
       if (
         previous?.freshContext === true &&
@@ -1843,7 +2135,7 @@ export const layer: Layer.Layer<
       let compactionMessageIdSet: ReadonlySet<string> | undefined;
       const compactionMessageIds = () =>
         (compactionMessageIdSet ??= new Set(
-          projection.messages.filter(isSlashCommandMessage).map((candidate) => candidate.id),
+          projection.messages.filter(isNativeCommandMessage).map((candidate) => candidate.id),
         ));
       const restartCancelledWork = pendingRestartCancelledBackgroundWork({
         runs: projection.runs,
@@ -2038,7 +2330,9 @@ export const layer: Layer.Layer<
               userText: turnContext === "" ? userText : `${turnContext}\n\n${userText}`,
               attachments: promptAttachments,
               providerThread: budgetProviderThread,
+              compactsBeforePrompt: session.compactsBeforePrompt === true,
               nativeContextEstimate:
+                session.compactsBeforePrompt !== true &&
                 budgetProviderThread.contextUsage?.usedTokens === undefined
                   ? yield* nativeContextEstimate
                   : 0,
@@ -2094,7 +2388,7 @@ export const layer: Layer.Layer<
             const source = runsById.get(attempt.runId);
             if (source === undefined) continue;
             const message = messagesById.get(source.userMessageId);
-            if (message !== undefined && isSlashCommandMessage(message)) continue;
+            if (message !== undefined && isNativeCommandMessage(message)) continue;
             lastPromptOrdinal = Math.max(lastPromptOrdinal, source.ordinal);
           }
           const attachments = missedHistory.flatMap((item) =>
@@ -2485,6 +2779,7 @@ export const layer: Layer.Layer<
               runtimePolicy: resolvedRuntimePolicy,
               providerSessionId,
               existingProviderThread: providerThread,
+              ...(yield* delegatingNativeThread(projection.thread, run)),
             }),
           );
         }
@@ -2593,6 +2888,12 @@ export const layer: Layer.Layer<
             retryRunId: run.id,
           });
         }
+        const outlives =
+          !uncertainDelivery && (yield* workOutlivesServer(adapters, run.providerInstanceId));
+        const knownChildren = outlives
+          ? yield* knownDurableChildren(projection, run, providerThread)
+          : [];
+        const stored = outlives ? yield* storedTurns(projection, run, providerThread) : undefined;
         const resumed = yield* Effect.result(
           uncertainDelivery ||
             (nativeSessionLacksKeptTurns && !nativeSessionUnprompted) ||
@@ -2615,6 +2916,8 @@ export const layer: Layer.Layer<
                 threadId: projection.thread.id,
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,
+                ...(knownChildren.length === 0 ? {} : { knownChildren }),
+                ...(stored === undefined ? {} : { storedTurns: stored }),
                 importedNativeSession,
                 ...(run.restartContinuationOfRunId === undefined
                   ? {}
@@ -2744,6 +3047,7 @@ export const layer: Layer.Layer<
             ...(opensFreshSession && resumed._tag === "Failure"
               ? {}
               : { forceNewNativeThread: true }),
+            ...continuedNativeThread(providerThread),
           }),
         );
         if (replacement === undefined) return undefined;
@@ -3277,6 +3581,7 @@ export const layer: Layer.Layer<
             providerSessionId,
             existingProviderThread: { ...providerThread, nativeThreadRef: null },
             forceNewNativeThread: true,
+            ...continuedNativeThread(runningProviderThread),
           });
           if (
             replacement.nativeThreadRef?.nativeId == null ||
@@ -3395,6 +3700,7 @@ export const layer: Layer.Layer<
           (legacyInputRunIds.size > 0 &&
             sameNativeThread &&
             !acceptedAttempts.some((source) => source.nativeThreadId !== undefined)),
+        previousSelection: previousThreadSelection(projection, run),
         readLatestProviderTurnOrdinal: runControls.readLatestProviderTurnOrdinal,
         shouldStartProviderTurn: runControls.shouldStartProviderTurn,
         shouldFinalizeRun: runControls.shouldFinalizeRun,
@@ -3513,7 +3819,97 @@ export const layer: Layer.Layer<
           ),
         ),
     );
+    const reattach = Effect.fn("ProviderTurnStartService.reattach")(
+      function* (threadId: ThreadId) {
+        const projection = yield* projectionStore.getThreadRecords(threadId, [
+          "runs",
+          "attempts",
+          "providerTurns",
+          "providerThreads",
+          "providerSessions",
+        ]);
+        const { thread, runs } = projection;
+        const providerThread = projection.providerThreads.find(
+          ({ id }) => id === thread.activeProviderThreadId,
+        );
+        if (providerThread === undefined || providerThread.providerSessionId === null) return;
+        const { providerInstanceId, providerSessionId } = providerThread;
+        const run = latestStartedRun(runs, providerThread.id);
+        if (
+          run === undefined ||
+          runs.some(({ status }) => status === "starting" || status === "running") ||
+          !(yield* workOutlivesServer(adapters, providerInstanceId)) ||
+          (yield* providerSessions.isLive(providerSessionId))
+        )
+          return;
+        const { modelSelection } = run;
+        const policy = yield* runtimePolicy.resolve({ thread, modelSelection });
+        const session = yield* providerSessions.open(
+          sessionOpenInput(providerThread, projection.providerSessions, {
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy: policy,
+          }),
+        );
+        yield* session.resumeThread({
+          providerThread,
+          threadId,
+          modelSelection,
+          runtimePolicy: policy,
+          knownChildren: yield* knownDurableChildren(projection, run, providerThread),
+          storedTurns: yield* storedTurns(projection, undefined, providerThread),
+        });
+      },
+      (effect, threadId) =>
+        effect.pipe(Effect.mapError((cause) => new ProviderReattachError({ threadId, cause }))),
+    );
+
+    const reattachOutlivingWork = Effect.gen(function* () {
+      const threadIds = yield* projectionStore.getRecoveryThreadIds("runtime");
+      yield* Effect.forEach(
+        threadIds,
+        (threadId) =>
+          Effect.gen(function* () {
+            const { thread, runs, providerThreads } = yield* projectionStore.getThreadRecords(
+              threadId,
+              ["runs", "providerThreads"],
+            );
+            const listed = providerThreads.some(
+              ({ id, pendingBackgroundTasks }) =>
+                id === thread.activeProviderThreadId && (pendingBackgroundTasks?.length ?? 0) > 0,
+            );
+            if (!listed || thread.archivedAt !== null || thread.deletedAt !== null) return;
+            // The run that goes on with a cut one loads the session for itself.
+            const run = latestStartedRun(runs, thread.activeProviderThreadId);
+            const continuation = yield* outbox.get(`effect:restart-continuation:${run?.id}`);
+            if (
+              Option.exists(continuation, ({ status }) => ["pending", "running"].includes(status))
+            )
+              return;
+            yield* reattach(threadId);
+          }).pipe(
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterruptsOnly(cause),
+              (cause) =>
+                Effect.logWarning("Could not follow a thread's background work again", {
+                  threadId,
+                  cause,
+                }),
+            ),
+          ),
+        { concurrency: REATTACH_CONCURRENCY, discard: true },
+      );
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not look for background work to follow again", cause),
+      ),
+      Effect.withSpan("ProviderTurnStartService.reattachOutlivingWork"),
+    );
+
     return ProviderTurnStartServiceV2.of({
+      reattach,
+      reattachOutlivingWork,
       start: startWithWorkspaceLease,
       failStartingRun: Effect.fn("ProviderTurnStartService.failStartingRun")(
         function* ({ threadId, runId, attemptId, rootNodeId, message }) {

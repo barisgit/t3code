@@ -993,9 +993,10 @@ export function ProviderSettingsForm({
 }: ProviderSettingsFormProps) {
   const resolve = useMessages();
   const fields = deriveProviderSettingsFields(definition, value ?? {}, resolve);
-  const isLocalAcp =
-    definition.driverKind === "acpRegistry" &&
-    readProviderConfigString(value, "source") === "local";
+  const hasCommandArguments =
+    definition.settingsSchema.fields.commandArgs !== undefined &&
+    (definition.driverKind !== "acpRegistry" ||
+      readProviderConfigString(value, "source") === "local");
 
   if (fields.length === 0) {
     return null;
@@ -1015,7 +1016,7 @@ export function ProviderSettingsForm({
           environmentId={environmentId}
         />
       ))}
-      {isLocalAcp ? (
+      {hasCommandArguments ? (
         <ProviderCommandArguments
           value={value}
           onChange={onChange}

@@ -1,0 +1,172 @@
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+
+import {
+  isTerminal,
+  layerTest,
+  open,
+  type Opened,
+  sendTurn,
+  type Event,
+} from "./adapterHarness.testkit.ts";
+import { TestLumeHost } from "./lumeHost.testkit.ts";
+
+type ThreadEvent = Extract<Event, { type: "provider_thread.updated" }>;
+
+const isThread = (event: Event): event is ThreadEvent => event.type === "provider_thread.updated";
+
+type Task = NonNullable<ThreadEvent["providerThread"]["pendingBackgroundTasks"]>[number];
+
+const listed = (event: ThreadEvent): ReadonlyArray<Task> =>
+  event.providerThread.pendingBackgroundTasks ?? [];
+
+/** The next thread update whose roster `holds` accepts. */
+const rosterWhere = (opened: Opened, holds: (tasks: ReadonlyArray<Task>) => boolean) =>
+  opened.takeEvent((event): event is ThreadEvent => isThread(event) && holds(listed(event)));
+
+const tasksOf = (event: ThreadEvent) =>
+  listed(event).map(({ taskId, kind, awaited, command }) => ({
+    taskId,
+    kind,
+    awaited,
+    command,
+  }));
+
+/** Sends a turn whose run releases a bash Call `t1` (and a service `s1` when asked), then ends. */
+const releasing = Effect.fnUntraced(function* (
+  host: TestLumeHost,
+  opened: Opened,
+  options: { readonly service?: boolean } = {},
+) {
+  const { key, providerTurn } = yield* sendTurn(host, opened, 1);
+  const session = host.session();
+  const item = session.start(key);
+  session.write((log) => {
+    log.tool(item, "t1", "bash", { command: "sleep 45" });
+    log.release(item, "t1");
+    if (options.service) {
+      log.tool(item, "s1", "bash", { command: "bun run dev", service: true });
+      log.release(item, "s1");
+      log.detach(item, "s1");
+    }
+    log.end(item);
+  });
+  yield* opened.takeEvent(isTerminal);
+  return { item, providerTurn, session };
+});
+
+describe("lume background roster", () => {
+  it.effect("lists a released Call as awaited until it settles", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { item, session } = yield* releasing(host, opened);
+      const listed = yield* rosterWhere(opened, (tasks) => tasks.length === 1);
+      assert.deepEqual(tasksOf(listed), [
+        { taskId: `tool:${item}/t1`, kind: "command", awaited: true, command: "sleep 45" },
+      ]);
+
+      session.write((log) => log.settle(item, "t1", { status: "done", value: 0, text: "slept" }));
+      yield* rosterWhere(opened, (tasks) => tasks.length === 0);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("drops a Call lume cancelled or lost", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { item, session } = yield* releasing(host, opened, { service: true });
+      yield* rosterWhere(opened, (tasks) => tasks.length === 2);
+
+      session.write((log) => log.settle(item, "t1", { status: "cancelled" }));
+      const left = yield* rosterWhere(opened, (tasks) => tasks.length === 1);
+      assert.equal(listed(left)[0]?.taskId, `tool:${item}/s1`);
+      session.write((log) => log.settle(item, "s1", { status: "unknown" }));
+      yield* rosterWhere(opened, (tasks) => tasks.length === 0);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("lists a service unawaited beside an awaited Call", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { item } = yield* releasing(host, opened, { service: true });
+      const listed = yield* rosterWhere(opened, (tasks) => tasks.length === 2);
+      assert.deepEqual(tasksOf(listed), [
+        { taskId: `tool:${item}/t1`, kind: "command", awaited: true, command: "sleep 45" },
+        { taskId: `tool:${item}/s1`, kind: "command", awaited: undefined, command: "bun run dev" },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "keeps only services listed once the Session is idle, and Stop still reaches them",
+    () =>
+      Effect.gen(function* () {
+        const host = new TestLumeHost();
+        const opened = yield* open(host);
+        const { item, providerTurn, session } = yield* releasing(host, opened, { service: true });
+        yield* rosterWhere(opened, (tasks) => tasks.length === 2);
+
+        session.write((log) => log.status("idle"));
+        const left = yield* rosterWhere(opened, (tasks) => tasks.length === 1);
+        assert.equal(listed(left)[0]?.taskId, `tool:${item}/s1`);
+        yield* opened.runtime.interruptTurn({
+          providerThread: opened.providerThread,
+          providerTurnId: providerTurn.id,
+          requestRuntimeRestart: true,
+        });
+        assert.equal(session.stops.length, 1);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("rebuilds the roster from the host's view when T3 opens the Session again", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const first = yield* open(host);
+      const { item } = yield* releasing(host, first, { service: true });
+      yield* rosterWhere(first, (tasks) => tasks.length === 2);
+
+      const again = yield* open(host, first.providerThread);
+      const rebuilt = yield* rosterWhere(again, (tasks) => tasks.length === 2);
+      assert.deepEqual(
+        tasksOf(rebuilt).map(({ taskId, awaited }) => ({ taskId, awaited })),
+        [
+          { taskId: `tool:${item}/t1`, awaited: true },
+          { taskId: `tool:${item}/s1`, awaited: undefined },
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("drops work from the list when it ended before the Session opened again", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const first = yield* open(host);
+      const { item, session } = yield* releasing(host, first);
+      const { providerThread } = yield* rosterWhere(first, (tasks) => tasks.length === 1);
+      session.write((log) => log.settle(item, "t1", { status: "done", value: 0, text: "slept" }));
+
+      const again = yield* open(host, providerThread);
+      yield* rosterWhere(again, (tasks) => tasks.length === 0);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stops a Session opened again when T3 stops the thread's background work", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const first = yield* open(host);
+      const { providerTurn, session } = yield* releasing(host, first, { service: true });
+      yield* rosterWhere(first, (tasks) => tasks.length === 2);
+
+      const again = yield* open(host, first.providerThread);
+      yield* rosterWhere(again, (tasks) => tasks.length === 2);
+      yield* again.runtime.interruptTurn({
+        providerThread: again.providerThread,
+        providerTurnId: providerTurn.id,
+        requestRuntimeRestart: true,
+      });
+      assert.equal(session.stops.length, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+});

@@ -175,6 +175,16 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
             Stream.filter((view) => view !== EMPTY_COMMAND_OUTPUT),
           ),
       }),
+      selection: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+        label: "environment-data:orchestration-v2:selection",
+        tag: ORCHESTRATION_V2_WS_METHODS.subscribeSelection,
+        completeWhen: (view) => view.preview,
+        idleTtlMs: 0,
+      }),
+      editSelection: createEnvironmentRpcCommand(runtime, {
+        label: "environment-data:orchestration-v2:edit-selection",
+        tag: ORCHESTRATION_V2_WS_METHODS.editSelection,
+      }),
       // The open thread's predicted next prompt, while its composer is mounted.
       promptSuggestion: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
         label: "environment-data:orchestration-v2:prompt-suggestion",

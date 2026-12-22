@@ -5,6 +5,7 @@ import {
   CheckpointId,
   MessageId,
   ModelSelection,
+  PickerSelection,
   NodeId,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
@@ -106,6 +107,8 @@ export const ProviderAdapterEvent = Schema.Union([
     driver: ProviderDriverKind,
     appThread: OrchestrationV2AppThread,
     createOnly: Schema.optional(Schema.Boolean),
+    /** Persist a child of a run that ended before its provider reported it. */
+    sessionScoped: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("provider_session.updated"),
@@ -145,6 +148,8 @@ export const ProviderAdapterEvent = Schema.Union([
     type: Schema.Literal("node.updated"),
     driver: ProviderDriverKind,
     node: OrchestrationV2ExecutionNode,
+    /** Persist recovered activity independently of a run subscription. */
+    sessionScoped: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("subagent.updated"),
@@ -157,6 +162,8 @@ export const ProviderAdapterEvent = Schema.Union([
     type: Schema.Literal("message.updated"),
     driver: ProviderDriverKind,
     message: OrchestrationV2ConversationMessage,
+    /** Persist recovered activity independently of a run subscription. */
+    sessionScoped: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("turn_item.updated"),
@@ -595,6 +602,11 @@ export interface ProviderAdapterEnsureThreadInput {
   readonly providerSessionId?: ProviderSessionId;
   readonly existingProviderThread?: OrchestrationV2ProviderThread;
   readonly forceNewNativeThread?: boolean;
+  /**
+   * The native session a session created here continues or was delegated by, in the same provider
+   * instance. A provider whose sessions have parents links it; the thread starts without one.
+   */
+  readonly parentNativeThreadId?: string;
 }
 
 export interface ProviderAdapterTurnInput {
@@ -604,6 +616,8 @@ export interface ProviderAdapterTurnInput {
   readonly runId: RunId;
   readonly runOrdinal: number;
   readonly nativeThreadHasTurns?: boolean;
+  /** The selection this provider thread last ran a prompt with: a different one was picked since. */
+  readonly previousSelection?: ModelSelection;
   readonly providerTurnOrdinal: number;
   readonly restartContinuationOfRunId?: RunId;
   readonly resume?: true;
@@ -774,6 +788,42 @@ export interface ProviderAdapterMcpApps {
 }
 
 /**
+ * A turn that ended in T3 without its provider's own end, as when the server stopped under it, or
+ * with work T3 shows as still running. A provider whose runs outlive T3 may have gone on with
+ * either: what it did since then goes on this turn.
+ */
+export interface ProviderAdapterCutTurn extends Pick<
+  ProviderAdapterTurnInput,
+  "appThread" | "threadId" | "runId" | "runOrdinal" | "attemptId" | "rootNodeId"
+> {
+  /** The message that started it. */
+  readonly messageId: MessageId;
+  readonly providerTurn: OrchestrationV2ProviderTurn;
+  /** What T3 stored of its native turn, on this turn and on earlier ones that showed it. */
+  readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+}
+
+/** What T3 stored of a provider thread's turns, for a resume of that thread. */
+export interface ProviderAdapterStoredTurns {
+  readonly providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  /** The cut ones no later turn went on from, oldest first. */
+  readonly cut: ReadonlyArray<ProviderAdapterCutTurn>;
+}
+
+/**
+ * A durable native child T3 shows, where its card already is. A resume follows it again under
+ * these ids instead of starting a new card.
+ */
+export interface ProviderAdapterKnownChild {
+  /** The thread that shows the card. */
+  readonly parentThread: OrchestrationV2AppThread;
+  readonly subagent: OrchestrationV2Subagent;
+  readonly card: Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }>;
+  /** It and its thread ended, so it is only followed once the agent continues it. */
+  readonly finished?: true;
+}
+
+/**
  * Signs one of the session's MCP servers in. `start` returns the page to approve
  * on; `complete` takes the address the browser was sent back to afterwards,
  * usually a localhost page that may sit on another machine, and finishes here.
@@ -840,6 +890,10 @@ export interface ProviderAdapterSessionRuntime {
     cwd?: string | null,
   ) => number | undefined;
   readonly canReuseContextUsage?: (previous: ModelSelection, next: ModelSelection) => boolean;
+  /** The native session compacts itself before a prompt that would not fit, however full it is. */
+  readonly compactsBeforePrompt?: true;
+  /** False when the agent reads a leading slash as plain text, so such a turn can carry context. */
+  readonly runsSlashCommands?: false;
   /**
    * False when the native session no longer holds a cancelled turn's request. Set only by
    * providers that can drop one, so a turn a restart cut off is settled like a Stop.
@@ -857,6 +911,8 @@ export interface ProviderAdapterSessionRuntime {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly threadId?: ThreadId;
     readonly modelSelection?: ModelSelection;
+    readonly knownChildren?: ReadonlyArray<ProviderAdapterKnownChild>;
+    readonly storedTurns?: ProviderAdapterStoredTurns;
     readonly runtimePolicy?: ProviderAdapterRuntimePolicy;
     /** The native session is the only copy of the thread's imported history: fail when it is gone. */
     readonly importedNativeSession?: boolean;
@@ -1033,6 +1089,11 @@ export class ProviderAdapter extends Context.Service<
     readonly retired?: Effect.Effect<void>;
     /** The running process loads helpers from the installation that an update replaces. */
     readonly requiresInstallationWhileRunning?: boolean;
+    /**
+     * Its sessions run on in a process of their own when this server stops, and what they work on
+     * in the background with them. A resume shows it again, so a restart cancels none of it.
+     */
+    readonly workOutlivesServer?: true;
     /** Start importing code in the background without constructing a session or running the CLI. */
     readonly preload?: Effect.Effect<void>;
     /** Captured before opening each shared runtime. */
@@ -1041,6 +1102,18 @@ export class ProviderAdapter extends Context.Service<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterError
     >;
+    /** Live next-turn facts and explicit edits, independent of the lifetime of a turn runtime. */
+    readonly previewSelection?: (
+      draft: ModelSelection,
+    ) => Effect.Effect<PickerSelection, ProviderAdapterError>;
+    readonly watchSelection?: (
+      nativeId: string,
+    ) => Stream.Stream<PickerSelection, ProviderAdapterError>;
+    readonly editSelection?: (
+      nativeId: string,
+      field: "preset" | "role" | "model" | "thinking",
+      value: string,
+    ) => Effect.Effect<void, ProviderAdapterError>;
     readonly planSelectionTransition: (
       input: ProviderSelectionTransitionInput,
     ) => Effect.Effect<ProviderSelectionTransitionPlan, ProviderAdapterError>;

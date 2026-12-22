@@ -1,0 +1,576 @@
+import { ConnectError, type ConnectedClient } from "@repo/session-client";
+import { type ModelSelection, ServerProviderModel } from "@t3tools/contracts";
+import { assert, describe, it } from "@effect/vitest";
+import {
+  buildExplicitProviderOptionSelectionsFromDescriptors,
+  getProviderOptionDescriptors,
+} from "@t3tools/shared/model";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+
+import {
+  changeLumePreset,
+  describeLumeSelection,
+  INHERIT,
+  lumePickerCapabilities,
+} from "../modelSelection.ts";
+import { LumeSettings } from "../settings.ts";
+import {
+  INSTANCE_ID,
+  isTerminal,
+  layerTest,
+  open,
+  type Opened,
+  sendTurn,
+} from "./adapterHarness.testkit.ts";
+import { makeLumeAdapterV2 } from "./adapter.ts";
+import type { LumeCatalog } from "./selection.ts";
+import { TestLumeHost } from "./lumeHost.testkit.ts";
+import { lumeProviderModels, lumeSelect, readLumeCatalog } from "./selection.ts";
+import { lumeSnapshotModels } from "./status.ts";
+
+const decodeModel = Schema.decodeSync(ServerProviderModel);
+const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
+
+const withCatalogue = () => {
+  const host = new TestLumeHost();
+  host.models = [
+    { ref: "anthropic/fast", provider: "anthropic", name: "Fast", thinking: ["low", "high"] },
+    { ref: "openai/plain", provider: "openai", name: "Plain", thinking: [] },
+  ];
+  host.roles = {
+    roles: [
+      { id: "coder", name: "Coder", model: "anthropic/fast" },
+      { id: "scout", name: "Scout", model: "anthropic/fast#low" },
+    ],
+    presets: [{ id: "lean", name: "Lean", role: "coder", model: "openai/plain" }],
+  };
+  return host;
+};
+
+/** Runs one turn to its end under `model`. */
+const turn = Effect.fnUntraced(function* (
+  host: TestLumeHost,
+  opened: Opened,
+  ordinal: number,
+  model: string,
+  values: Record<string, string> = {},
+) {
+  const caps = lumeSnapshotModels(settings, yield* SubscriptionRef.get(opened.catalog)).find(
+    (entry) => entry.slug === model,
+  )?.capabilities;
+  const selections = Object.entries(values).map(([id, value]) => ({ id, value }));
+  const options = caps
+    ? buildExplicitProviderOptionSelectionsFromDescriptors(
+        getProviderOptionDescriptors({ caps, selections }),
+        selections,
+      )
+    : selections;
+  const sent = yield* sendTurn(host, opened, ordinal, {
+    model: {
+      instanceId: INSTANCE_ID,
+      model,
+      ...(options ? { options } : {}),
+    },
+  });
+  const session = host.session();
+  const item = session.start(sent.key);
+  session.write((log) => log.end(item));
+  yield* opened.takeEvent(isTerminal);
+  return sent.providerTurn;
+});
+
+describe("lume model selection", () => {
+  it("preserves preset-specific role defaults in the Auto snapshot only", () => {
+    const { models } = withCatalogue();
+    const main = { id: "main", name: "Main", color: "sky", model: "anthropic/fast#low" };
+    const snapshot = lumeProviderModels({
+      models,
+      presets: [{ ...main, id: "lean", name: "Lean", role: "main" }],
+      roles: [
+        { ...main, preset: "lean" },
+        { id: "other", name: "Other" },
+      ],
+    }).map((model) => decodeModel(model));
+    const resolved = { color: "sky", model: "anthropic/fast", thinking: "low" };
+    assert.deepEqual(snapshot[0]?.lumeChoices, {
+      presets: [{ id: "lean", name: "Lean", role: "main", ...resolved }],
+      roles: [
+        { id: "main", name: "Main", preset: "lean", ...resolved },
+        { id: "other", name: "Other" },
+      ],
+    });
+    assert.isUndefined(snapshot[1]?.lumeChoices);
+  });
+
+  it("never substitutes a catalogue head for a live selection", () => {
+    const { models } = withCatalogue();
+    const main = { id: "main", name: "Main", color: "sky", model: "anthropic/fast#low" };
+    const snapshot = lumeProviderModels({
+      models,
+      presets: [{ ...main, id: "lean", name: "Lean", role: "main" }],
+      roles: [
+        { ...main, preset: "lean" },
+        { id: "other", name: "Other", model: "openai/plain" },
+      ],
+    });
+    const preset = [{ id: "preset", value: "lean" }];
+    const caps = lumePickerCapabilities(snapshot, snapshot[0]?.capabilities ?? {}, preset);
+    const roles = caps.optionDescriptors?.find((d) => d.id === "role");
+    assert.deepEqual(roles?.type === "select" && roles.options.map((o) => o.id), ["main"]);
+    assert.deepEqual(
+      changeLumePreset(snapshot, [...preset, { id: "role", value: "other" }]),
+      preset,
+    );
+    assert.deepEqual(describeLumeSelection(snapshot, "default", preset), {
+      preset: "Lean",
+      role: undefined,
+      presetColor: main.color,
+      roleColor: undefined,
+      model: undefined,
+      thinking: undefined,
+    });
+    assert.equal(describeLumeSelection(snapshot, "openai/plain", preset).thinking, undefined);
+    assert.equal(
+      describeLumeSelection(snapshot, "default", [...preset, { id: "thinking", value: "high" }])
+        .thinking,
+      "high",
+    );
+    assert.equal(
+      describeLumeSelection(snapshot, "default", [{ id: "role", value: "other" }]).model,
+      undefined,
+    );
+    assert.equal(describeLumeSelection([], "default", preset).preset, "lean");
+    const inherited = [{ id: "role", value: "main" }];
+    assert.deepEqual(changeLumePreset(snapshot, inherited), inherited);
+    const menu = lumePickerCapabilities(snapshot, snapshot[0]?.capabilities ?? {}, inherited);
+    const role = getProviderOptionDescriptors({ caps: menu, selections: inherited }).find(
+      (d) => d.id === "role",
+    );
+    assert.equal(role?.currentValue, "main");
+    const stale = [...preset, { id: "role", value: "other" }];
+    const menuWithStale = lumePickerCapabilities(snapshot, snapshot[0]?.capabilities ?? {}, stale);
+    const staleRole = getProviderOptionDescriptors({ caps: menuWithStale, selections: stale }).find(
+      (d) => d.id === "role",
+    );
+    assert.equal(staleRole?.currentValue, "other");
+    assert.isTrue(
+      staleRole?.type === "select" &&
+        staleRole.options.some((o) => o.label === "other (not eligible)"),
+    );
+  });
+
+  it("keeps a retired preset and an unoffered level explicit, resettable and independent", () => {
+    const { models } = withCatalogue();
+    const snapshot = lumeProviderModels({
+      models,
+      presets: [{ id: "lean", name: "Lean", role: "main" }],
+      roles: [
+        { id: "main", name: "Main", preset: "lean" },
+        { id: "other", name: "Other" },
+      ],
+    });
+    const stale = [
+      { id: "preset", value: "retired" },
+      { id: "role", value: "other" },
+      { id: "thinking", value: "max" },
+    ];
+    const caps = lumePickerCapabilities(snapshot, snapshot[0]?.capabilities ?? {}, stale, true);
+    const shown = getProviderOptionDescriptors({ caps, selections: stale });
+    assert.deepEqual(
+      shown.map((d) => [
+        d.id,
+        d.currentValue,
+        d.type === "select" ? d.options.find((o) => o.id === d.currentValue)?.label : undefined,
+      ]),
+      [
+        ["preset", "retired", "retired (unavailable)"],
+        ["role", "other", "Other"],
+        ["thinking", "max", "max (unavailable)"],
+      ],
+    );
+    // The traits picker writes the value it changed and every pinned one as shown.
+    const pick = (id: string, value: string) =>
+      buildExplicitProviderOptionSelectionsFromDescriptors(
+        shown.map((d) => (d.id === id && d.type === "select" ? { ...d, currentValue: value } : d)),
+        stale,
+      );
+    assert.deepEqual(pick("role", "main"), [
+      { id: "preset", value: "retired" },
+      { id: "role", value: "main" },
+      { id: "thinking", value: "max" },
+    ]);
+    assert.deepEqual(pick("preset", "@inherit")?.[0], { id: "preset", value: "@inherit" });
+    assert.deepEqual(pick("thinking", "@inherit")?.[2], { id: "thinking", value: "@inherit" });
+  });
+
+  it("keeps a pin shown and resettable after the catalogue drops its last choice of that kind", () => {
+    const snapshot = lumeProviderModels({
+      models: [{ ref: "openai/plain", provider: "openai", name: "Plain", thinking: [] }],
+      presets: [],
+      roles: [],
+    });
+    const pins = [
+      { id: "preset", value: "retired" },
+      { id: "thinking", value: "max" },
+    ];
+    const plain = snapshot.find((model) => model.slug === "openai/plain");
+    assert.deepEqual(plain?.capabilities?.optionDescriptors, []);
+    const caps = lumePickerCapabilities(snapshot, plain?.capabilities ?? {}, pins, true);
+    const shown = getProviderOptionDescriptors({ caps, selections: pins });
+    assert.deepEqual(
+      shown.map((d) => [d.id, d.currentValue, d.type === "select" && d.options.map((o) => o.id)]),
+      [
+        ["preset", "retired", ["@inherit", "retired"]],
+        ["thinking", "max", ["@inherit", "max"]],
+      ],
+    );
+    const reset = (id: string) =>
+      buildExplicitProviderOptionSelectionsFromDescriptors(
+        shown.map((d) =>
+          d.id === id && d.type === "select" ? { ...d, currentValue: INHERIT } : d,
+        ),
+        pins,
+      );
+    assert.deepEqual(reset("preset"), [
+      { id: "preset", value: INHERIT },
+      { id: "thinking", value: "max" },
+    ]);
+    assert.deepEqual(reset("thinking"), [
+      { id: "preset", value: "retired" },
+      { id: "thinking", value: INHERIT },
+    ]);
+    // Nothing pinned, nothing offered: no control to show.
+    assert.deepEqual(lumePickerCapabilities(snapshot, plain?.capabilities ?? {}, []), {
+      optionDescriptors: [],
+    });
+  });
+
+  it.effect.each([false, true])(
+    "publishes models and controls before opening any Session (retry: %s)",
+    (retry) =>
+      Effect.gen(function* () {
+        const host = withCatalogue();
+        let attempts = 0;
+        const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
+        yield* makeLumeAdapterV2({
+          instanceId: INSTANCE_ID,
+          settings,
+          environment: {},
+          connector: async (signal) => {
+            if (retry && ++attempts === 1) throw new ConnectError("unreachable", "Starting");
+            return host.connector(signal);
+          },
+          catalog,
+        });
+        const first = yield* SubscriptionRef.changes(catalog).pipe(
+          Stream.filter((read) => read !== undefined),
+          Stream.runHead,
+        );
+        const models = lumeSnapshotModels(settings, Option.getOrThrow(first));
+        assert.deepEqual(
+          models.map((model) => model.slug),
+          ["default", "anthropic/fast", "openai/plain"],
+        );
+        assert.deepEqual(
+          models[0]?.capabilities?.optionDescriptors?.map((d) => d.id),
+          ["preset", "role", "thinking"],
+        );
+        assert.deepEqual(host.opens, []);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "dispatches normalized preset, parentless role and thinking independently of model",
+    () =>
+      Effect.gen(function* () {
+        const host = withCatalogue();
+        host.startPreset = "lean";
+        const opened = yield* open(host);
+        const catalog = yield* SubscriptionRef.changes(opened.catalog).pipe(
+          Stream.filter((read) => read !== undefined),
+          Stream.runHead,
+        );
+        const models = lumeSnapshotModels(settings, Option.getOrUndefined(catalog));
+        assert.deepEqual(
+          models.map((model) => model.slug),
+          ["default", "anthropic/fast", "openai/plain"],
+        );
+        assert.equal(models[0]?.name, "Auto");
+        assert.equal(describeLumeSelection(models, "default", [], true).model, "Auto");
+        assert.isUndefined(describeLumeSelection(models, "default", []).preset);
+
+        const choices = (index: number) =>
+          models[index]?.capabilities?.optionDescriptors?.map((d) => [
+            d.id,
+            ...(d.type === "select" ? d.options.map((o) => o.id) : []),
+          ]);
+        assert.deepEqual(choices(0), [
+          ["preset", "@inherit", "lean"],
+          ["role", "@inherit", "coder", "scout"],
+          ["thinking", "@inherit", "low", "high"],
+        ]);
+        assert.deepEqual(choices(2), choices(0)?.slice(0, 2));
+        const all = { preset: "lean", role: "scout", thinking: "high" };
+        yield* turn(host, opened, 1, "anthropic/fast", all);
+        yield* turn(host, opened, 2, "anthropic/fast", all);
+        assert.deepEqual(host.selects, [{ session: "session-1", model: "anthropic/fast", ...all }]);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("draft preview asks for edits only, and never opens or changes a Session", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      host.roles = {
+        ...host.roles,
+        preview: { preset: "lean", role: "scout", model: "anthropic/fast", thinking: "low" },
+      };
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+      });
+      const draft = { instanceId: INSTANCE_ID, model: "default" };
+      const opening = yield* adapter.previewSelection!(draft);
+      assert.isTrue(opening.autoModel && opening.autoThinking);
+      assert.equal(opening.resolved.model, "anthropic/fast");
+      const pin = yield* adapter.previewSelection!({
+        ...draft,
+        model: "anthropic/fast",
+        options: [{ id: "thinking", value: "low" }],
+      });
+      assert.isFalse(pin.autoModel || pin.autoThinking);
+      assert.deepEqual(host.previews, [{}, { model: "anthropic/fast", thinking: "low" }]);
+      assert.deepEqual(host.opens, []);
+      assert.deepEqual(host.selects, []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("an untouched draft reads running without selecting or opening a second session", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      host.startPreset = "lean";
+      const opened = yield* open(host);
+      host.session().running = {
+        preset: "lean",
+        role: "scout",
+        model: "anthropic/fast",
+        thinking: "low",
+      };
+      const current = yield* opened.adapter.watchSelection!(host.session().id).pipe(Stream.runHead);
+      assert.deepEqual(Option.getOrThrow(current).resolved.options, [
+        { id: "preset", value: "lean" },
+        { id: "role", value: "scout" },
+        { id: "thinking", value: "low" },
+      ]);
+      yield* turn(host, opened, 1, "default");
+      assert.deepEqual(host.selects, []);
+      assert.equal(host.opens.length, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("resumes a non-root role and follows an external switch without replaying picks", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      const first = yield* open(host);
+      const session = host.session();
+      const resolved = {
+        v: 1,
+        preset: "lean",
+        role: "scout",
+        model: "anthropic/fast",
+        thinking: "low",
+      };
+      session.write((log) => log.noteSwitch({ agent: "scout", resolved }));
+      session.running = resolved;
+      const reopened = yield* open(host, first.providerThread);
+      const values = yield* reopened.adapter.watchSelection!(session.id).pipe(Stream.toPull);
+      const initial = (yield* values)[0];
+      assert.isTrue(initial?.autoModel);
+      assert.deepEqual(initial?.resolved, {
+        instanceId: INSTANCE_ID,
+        model: "anthropic/fast",
+        options: [
+          { id: "preset", value: "lean" },
+          { id: "role", value: "scout" },
+          { id: "thinking", value: "low" },
+        ],
+      });
+      yield* turn(host, reopened, 1, "openai/plain", { preset: "lean" });
+      assert.deepEqual(host.selects, []);
+      session.running = {
+        model: "openai/plain",
+        preset: "lean",
+        role: "scout",
+        overrides: ["model"],
+      };
+      session.write((log) =>
+        log.noteSwitch({
+          model: "openai/plain",
+          resolved: { v: 1, preset: "lean", role: "scout", model: "openai/plain" },
+        }),
+      );
+      assert.equal((yield* values)[0]?.resolved.model, "openai/plain");
+      yield* turn(host, reopened, 2, "anthropic/fast", { thinking: "high" });
+      assert.deepEqual(host.selects, []);
+      const cold = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+      });
+      const observed = yield* cold.watchSelection!(session.id).pipe(Stream.runHead);
+      assert.equal(Option.getOrThrow(observed).resolved.model, "openai/plain");
+      yield* cold.editSelection!(session.id, "thinking", "high");
+      assert.deepEqual(host.selects, [{ session: session.id, thinking: "high" }]);
+      yield* cold.editSelection!(session.id, "model", "default");
+      yield* cold.editSelection!(session.id, "thinking", INHERIT);
+      assert.deepEqual(host.selects.slice(-2), [
+        { session: session.id, auto: "model" },
+        { session: session.id, auto: "thinking" },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("a fresh draft offers its choices once; a retry after refusal writes no pins", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      const opened = yield* open(host);
+      host.refuseSelection = () => "Unsupported level";
+      const model = {
+        instanceId: INSTANCE_ID,
+        model: "default",
+        options: [{ id: "thinking", value: "high" }],
+      };
+      const failure = yield* sendTurn(host, opened, 1, { model }).pipe(Effect.flip);
+      assert.match(String(failure.cause), /Unsupported level/);
+      assert.deepEqual(host.session().sends, []);
+      delete host.refuseSelection;
+      host.session().running = { model: "openai/plain" };
+      // The retry carries the picker's displayed host values, which are not the user's edits.
+      const shown = { instanceId: INSTANCE_ID, model: "openai/plain" };
+      const sent = yield* sendTurn(host, opened, 2, { model: shown });
+      const item = host.session().start(sent.key);
+      host.session().write((log) => log.end(item));
+      yield* opened.takeEvent(isTerminal);
+      assert.deepEqual(host.selects, []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("applies a pick made since the last send once, and never one the Session showed", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      const automatic = { instanceId: INSTANCE_ID, model: "default" };
+      const plain = { instanceId: INSTANCE_ID, model: "openai/plain" };
+      const first = yield* open(host);
+      yield* turn(host, first, 1, "default");
+      const opened = yield* open(host, first.providerThread);
+      const session = host.session();
+      const send = Effect.fnUntraced(function* (
+        ordinal: number,
+        previous: ModelSelection,
+        model: ModelSelection,
+      ) {
+        const { key } = yield* sendTurn(host, opened, ordinal, { model, previous });
+        const item = session.start(key);
+        session.write((log) => log.end(item));
+        yield* opened.takeEvent(isTerminal);
+      });
+      const switchInLume = (model: string, thinking: string) => {
+        session.running = { model, thinking };
+        session.write((log) =>
+          log.noteSwitch({ model, thinking, resolved: { v: 1, model, thinking } }),
+        );
+      };
+      const picks = [{ session: session.id, model: "openai/plain" }];
+
+      yield* send(2, automatic, plain);
+      assert.deepEqual(host.selects, picks);
+
+      switchInLume("anthropic/fast", "low");
+      yield* send(3, plain, plain);
+      assert.deepEqual(host.selects, picks, "an old pick is not replayed");
+      yield* send(4, plain, {
+        ...automatic,
+        model: "anthropic/fast",
+        options: [{ id: "thinking", value: "low" }],
+      });
+      assert.deepEqual(host.selects, picks, "what the picker shows is no pick");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("offers a first pick again when the connection was lost while lume took it", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      const opened = yield* open(host);
+      const model = { instanceId: INSTANCE_ID, model: "openai/plain" };
+      host.refuseSelection = () => {
+        void host.dropConnection();
+        return "never answered";
+      };
+      const failure = yield* sendTurn(host, opened, 1, { model }).pipe(Effect.flip);
+      assert.notMatch(String(failure.cause), /never answered/);
+      assert.deepEqual(host.session().sends, []);
+      delete host.refuseSelection;
+      yield* sendTurn(host, opened, 2, { model });
+      assert.deepEqual(host.selects, [{ session: "session-1", model: "openai/plain" }]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it("keeps the last catalogue of a part whose read failed", async () => {
+    const { models, roles } = withCatalogue();
+    const failing = new Set<string>();
+    const answer = async <A>(part: string, value: A) => {
+      if (failing.has(part)) throw new Error("transient read failure");
+      return value;
+    };
+    const items = models.map((model) => ({
+      topic: "models",
+      key: model.ref,
+      value: { kind: "model", ...model },
+    }));
+    const client = {
+      host: { list: () => answer("models", { items }) },
+      roles: {
+        catalogue: ({ preset }: { readonly preset?: string }) =>
+          answer(preset ?? "roles", preset === undefined ? roles : { ...roles, presets: [] }),
+      },
+    } as unknown as ConnectedClient;
+    const read = await readLumeCatalog(client);
+    assert.equal(read.models.length, 2);
+    assert.deepEqual(
+      read.roles.map((role) => [role.id, role.preset]),
+      [
+        ["coder", undefined],
+        ["scout", undefined],
+        ["coder", "lean"],
+        ["scout", "lean"],
+      ],
+    );
+    for (const part of ["models", "roles", "lean"]) {
+      failing.clear();
+      failing.add(part);
+      assert.deepEqual(await readLumeCatalog(client, read), read, part);
+    }
+    failing.add("models").add("roles");
+    assert.deepEqual(await readLumeCatalog(client), { models: [], presets: [], roles: [] });
+  });
+
+  it("decodes saved model aliases without listing them", () => {
+    assert.deepEqual(
+      lumeProviderModels(undefined).map((model) => model.slug),
+      ["default"],
+    );
+    assert.deepEqual(lumeSelect({ instanceId: INSTANCE_ID, model: "role:lean/coder" }), {
+      preset: "lean",
+      role: "coder",
+    });
+    assert.deepEqual(lumeSelect({ instanceId: INSTANCE_ID, model: "role:coder" }), {
+      role: "coder",
+    });
+  });
+});

@@ -14,6 +14,23 @@ import { copySorted } from "./Array.ts";
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 
+/** The existing Mac ACP instance stored a combined model before Lume split out its preset and role. */
+export function resolveSavedLumeAcpSelection(selection: ModelSelection): ModelSelection {
+  if (selection.instanceId !== "lume") return selection;
+  const preset = /^preset:([^/]+)\/role:main$/.exec(selection.model)?.[1];
+  if (!preset) return selection;
+  const options = selection.options ?? [];
+  return {
+    ...selection,
+    model: "auto",
+    options: [
+      { id: "preset", value: options.find((option) => option.id === "preset")?.value ?? preset },
+      { id: "role", value: options.find((option) => option.id === "role")?.value ?? "preset-root" },
+      ...options.filter((option) => option.id !== "preset" && option.id !== "role"),
+    ],
+  };
+}
+
 export function modelSelectionCommandType(
   currentInstanceId: ProviderInstanceId,
   selection: ModelSelection,

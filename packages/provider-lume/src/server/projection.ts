@@ -1,0 +1,213 @@
+import type { Failure, Json } from "@repo/data";
+import type { CallStatus } from "@repo/session-model";
+import {
+  humanInput,
+  inputTexts,
+  type InputPart,
+  type RecordedUsage,
+  type ToolPart,
+  type TurnView,
+} from "@repo/transcript";
+import type {
+  MessageId,
+  OrchestrationV2TurnItemStatus,
+  RunAttemptId,
+  TurnTokenUsage,
+} from "@t3tools/contracts";
+import { compactDigest } from "@t3tools/provider-core/server/IdAllocator";
+import * as DateTime from "effect/DateTime";
+import * as Predicate from "effect/Predicate";
+
+export type LumeTurnOutcome =
+  | { readonly status: "completed" | "interrupted" | "cancelled" }
+  | {
+      readonly status: "failed";
+      readonly message: string;
+      readonly failureClass: "usage_limit" | "provider_error";
+      readonly code?: string;
+      readonly resetAt?: string;
+    };
+
+const USAGE_LIMIT_KINDS = new Set<Failure["kind"]>(["quota", "rate_limit"]);
+
+/** How an ended turn reads as a T3 terminal; undefined while it has not ended. */
+export function lumeTurnOutcome(
+  turn: Pick<TurnView, "state" | "failure" | "endedAt">,
+): LumeTurnOutcome | undefined {
+  if (turn.state !== "done" && turn.state !== "failed") return undefined;
+  const failure = turn.failure;
+  if (turn.state === "done" || failure === undefined) return { status: "completed" };
+  if (failure.kind === "aborted") return { status: "interrupted" };
+  const usageLimit = USAGE_LIMIT_KINDS.has(failure.kind);
+  const resetAt =
+    usageLimit && failure.retryAfterMs !== undefined && turn.endedAt !== undefined
+      ? DateTime.formatIso(DateTime.makeUnsafe(Date.parse(turn.endedAt) + failure.retryAfterMs))
+      : undefined;
+  return {
+    status: "failed",
+    message: failure.message,
+    failureClass: usageLimit ? "usage_limit" : "provider_error",
+    code: failure.kind,
+    ...(resetAt === undefined ? {} : { resetAt }),
+  };
+}
+
+const count = (value: number | undefined) =>
+  value === undefined || !Number.isFinite(value) || value < 0 ? undefined : Math.trunc(value);
+
+/**
+ * The turn's usage as lume recorded it. It stays partial: a turn's totals leave out work outside
+ * its own steps, such as agents it started and compaction.
+ */
+export function lumeTurnTokenUsage(input: {
+  readonly usage: RecordedUsage;
+  readonly model: string | undefined;
+}): TurnTokenUsage {
+  const inputTokens = count(input.usage.inputTokens);
+  const outputTokens = count(input.usage.outputTokens);
+  const cachedInputTokens = count(input.usage.cacheReadTokens);
+  const cacheCreationTokens = count(input.usage.cacheWriteTokens);
+  const reasoningTokens = count(input.usage.reasoningTokens);
+  return {
+    usageScope: "main_agent",
+    usageStatus:
+      inputTokens === undefined && outputTokens === undefined ? "unavailable" : "partial",
+    hasSubagents: false,
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
+    ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+    ...(cacheCreationTokens === undefined ? {} : { cacheCreationTokens }),
+    ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+    ...(input.model === undefined ? {} : { models: [input.model] }),
+  };
+}
+
+const TOOL_STATUS = {
+  running: "running",
+  waiting: "running",
+  done: "completed",
+  failed: "failed",
+  cancelled: "interrupted",
+  unknown: "failed",
+} as const satisfies Record<CallStatus, OrchestrationV2TurnItemStatus>;
+
+/** A tool Call's status as its T3 row shows it. */
+export const lumeToolStatus = (status: CallStatus): OrchestrationV2TurnItemStatus =>
+  TOOL_STATUS[status];
+
+/**
+ * The text a tool row shows as its output: what the model received, else why the call failed, else
+ * the value it recorded. lume keeps only the head of a long text, which the row says.
+ */
+export function lumeToolOutput(part: ToolPart): string | undefined {
+  if (part.text !== undefined)
+    return part.textBytes === undefined
+      ? part.text
+      : `${part.text}\n\n[Output cut here; it is ${part.textBytes} bytes long.]`;
+  if (part.failure !== undefined) return part.failure.message;
+  if (part.value === undefined || part.value === null) return undefined;
+  return typeof part.value === "string" ? part.value : JSON.stringify(part.value, null, 2);
+}
+
+/** The command a shell tool ran, or "" when its input names none. */
+export function lumeShellCommand(input: Json | undefined): string {
+  const command = Predicate.isObject(input)
+    ? (input as Record<string, unknown>)["command"]
+    : undefined;
+  return typeof command === "string" ? command : "";
+}
+
+// The second text of a T3 send is runtime context. Mark the envelope, never match user prose.
+export const LUME_T3_INPUT = "t3:runtime:v1:";
+
+export const LUME_T3_STEER = "t3:steer:v1:";
+
+/**
+ * The key a run attempt's message is sent under. Derived, so a message sent again after a crash
+ * is the same one to lume, and a restarted T3 finds the run of an attempt it does not follow.
+ * The message is part of it: a T3 restored from a backup gives a new message an old attempt id.
+ */
+export const lumeSendKey = (attemptId: RunAttemptId, messageId: MessageId) =>
+  `${LUME_T3_INPUT}${compactDigest(`${attemptId}\n${messageId}`)}`;
+
+/** A restarted adapter has lost its local sets, but T3 already persisted both inputs. */
+export const lumeOwnInput = (key: string) =>
+  key.startsWith(LUME_T3_INPUT) || key.startsWith(LUME_T3_STEER);
+
+/** The keys of the tasks a Session's caller gives it: the one that made it, then each later one. */
+const CALLER_TASK = /^kernel\/(?:start|own\/\d+)$/u;
+
+type InputRow = { kind: "user" | "task" | "source"; text: string };
+
+export function lumeInputRows(input: TurnView | InputPart): InputRow[] {
+  const rows: InputRow[] = [];
+  if (input.kind !== "input") return rows;
+  const texts = inputTexts(input.input);
+  if (input.key.startsWith(LUME_T3_INPUT) && texts.length === 2) texts.pop();
+  for (const [index, raw] of texts.entries()) {
+    const hint = input.presentation?.[index];
+    if (hint?.report || !raw) continue;
+    if (hint?.task || (!hint && CALLER_TASK.test(input.key))) {
+      rows.push({ kind: "task", text: raw });
+      continue;
+    }
+    const source = hint?.source ?? (!hint && input.from !== "caller" ? input.from : undefined);
+    if (source !== undefined) {
+      rows.push({ kind: "source", text: `From ${source}\n${raw}` });
+      continue;
+    }
+    const text = humanInput(raw, hint);
+    if (!text) continue;
+    const last = rows.at(-1);
+    if (last?.kind === "user") last.text += text;
+    else rows.push({ kind: "user", text });
+  }
+  return rows;
+}
+
+/** A snapshot has no tool rows. A report stays on its Call, never in the conversation. */
+export function* lumeConversation(turns: Iterable<TurnView>) {
+  function* inputRows(input: TurnView | InputPart, id: string, at: string | undefined) {
+    for (const [index, row] of lumeInputRows(input).entries()) {
+      yield {
+        id: `input:${id}${index === 0 ? "" : `:${index}`}`,
+        role: row.kind === "source" ? ("system" as const) : ("user" as const),
+        createdBy: row.kind === "user" ? ("user" as const) : ("agent" as const),
+        text: row.text,
+        at,
+      };
+    }
+  }
+  for (const turn of turns) {
+    yield* inputRows(turn, turn.item, turn.startedAt);
+    for (const run of [turn, ...turn.linked]) {
+      let reply = "";
+      let id = `reply:${run.item}`;
+      for (const part of run.parts) {
+        if (part.kind === "text") reply += part.text;
+        if (part.kind !== "input") continue;
+        const rows = [...inputRows(part, part.id, run.startedAt)];
+        if (!rows.length) continue;
+        if (reply)
+          yield {
+            id,
+            role: "assistant" as const,
+            createdBy: "agent" as const,
+            text: reply,
+            at: run.startedAt,
+          };
+        yield* rows;
+        reply = "";
+        id = `reply:${run.item}:${part.id}`;
+      }
+      if (reply)
+        yield {
+          id,
+          role: "assistant" as const,
+          createdBy: "agent" as const,
+          text: reply,
+          at: run.endedAt,
+        };
+    }
+  }
+}

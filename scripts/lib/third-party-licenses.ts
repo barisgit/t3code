@@ -56,6 +56,7 @@ interface PackageJson {
   readonly module?: unknown;
   readonly name?: unknown;
   readonly optionalDependencies?: Readonly<Record<string, string>>;
+  readonly private?: unknown;
   readonly "react-native"?: unknown;
   readonly repository?: unknown;
   readonly sass?: unknown;
@@ -579,13 +580,42 @@ async function isTypeOnlyPackage(packageJson: PackageJson, packageRoot: string):
   return true;
 }
 
+// The private lume client workspaces scripts/sync-lume-client.mjs vendors from the owner's lume
+// repository: first-party code, so they carry no third-party notice. Only private workspaces under
+// packages/ named in its manifest qualify, never a published package of the same name.
+async function readVendoredLumeWorkspaces(
+  configDirectory: string | null,
+): Promise<(name: string, packageJson: PackageJson, packageRoot: string) => boolean> {
+  if (configDirectory === null) return () => false;
+  const packagesDirectory = NodePath.join(configDirectory, "packages");
+  let names: ReadonlySet<string>;
+  try {
+    const manifest: unknown = JSON.parse(
+      await NodeFSP.readFile(NodePath.join(packagesDirectory, "lume-source.json"), "utf8"),
+    );
+    const listed = isRecord(manifest) ? manifest.packages : undefined;
+    names = new Set(Array.isArray(listed) ? listed.filter((name) => typeof name === "string") : []);
+  } catch (error) {
+    const code = isRecord(error) && typeof error.code === "string" ? error.code : null;
+    if (code !== "ENOENT") throw error;
+    return () => false;
+  }
+  const workspaceRoot = await NodeFSP.realpath(packagesDirectory);
+  return (name, packageJson, packageRoot) =>
+    names.has(name) &&
+    packageJson.private === true &&
+    NodePath.dirname(packageRoot) === workspaceRoot;
+}
+
 async function collectProductionDependencyPackages(
   packageManifests: ReadonlyArray<ThirdPartyLicensePackageManifest>,
+  configDirectory: string | null,
 ): Promise<PackageCollection> {
   const collection: PackageCollection = {
     byIdentity: new Map(),
   };
   const visited = new Set<string>();
+  const isVendoredLumeWorkspace = await readVendoredLumeWorkspaces(configDirectory);
 
   const visitManifest = async (packageJsonPath: string, bundle: string): Promise<void> => {
     const packageJson = await readPackageJson(packageJsonPath);
@@ -602,6 +632,7 @@ async function collectProductionDependencyPackages(
       // Type-only packages ship nothing, but what they depend on may, so the walk goes on below.
       if (
         !name.startsWith(FIRST_PARTY_PACKAGE_PREFIX) &&
+        !isVendoredLumeWorkspace(name, resolved.packageJson, resolved.packageRoot) &&
         !(await isTypeOnlyPackage(resolved.packageJson, resolved.packageRoot))
       ) {
         const identity = packageIdentity(resolved.packageJson, resolved.packageRoot);
@@ -978,7 +1009,10 @@ export async function generateThirdPartyLicenseManifest(input: {
 }): Promise<ThirdPartyLicenseManifest> {
   const [{ config, directory }, collection] = await Promise.all([
     readConfig(input.configFile),
-    collectProductionDependencyPackages(input.packageManifests),
+    collectProductionDependencyPackages(
+      input.packageManifests,
+      input.configFile === undefined ? null : NodePath.dirname(asPath(input.configFile)),
+    ),
   ]);
   if (input.bundledModuleIds && input.bundleName) {
     await addBundledModulePackages(collection, input.bundledModuleIds, input.bundleName);
