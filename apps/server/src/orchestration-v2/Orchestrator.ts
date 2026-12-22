@@ -19112,10 +19112,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               threadId: command.threadId,
               cause: repaired.cause,
             });
-          yield* Ref.update(effects, (existing) => [
-            ...existing,
-            delegatedTasksStopEffect(command),
-          ]);
+          const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
+            stopRunIds: [command.runId],
+          });
+          const run = runs.find((candidate) => candidate.id === command.runId);
+          if (run === undefined || !(yield* endsReplyOnly(run)))
+            yield* Ref.update(effects, (existing) => [
+              ...existing,
+              delegatedTasksStopEffect(command),
+            ]);
         }
         break;
       case "thread.stop":

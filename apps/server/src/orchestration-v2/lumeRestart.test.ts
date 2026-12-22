@@ -176,7 +176,18 @@ const controls = Effect.gen(function* () {
       threadId,
     }),
   );
-  return { orchestrator, send, stop, letGo, ...waits };
+  /** Stops the thread as the phone does, which names the run it shows. */
+  const stopOnPhone = Effect.gen(function* () {
+    const { runs } = yield* waits.projection;
+    yield* orchestrator.dispatch({
+      type: "run.interrupt",
+      commandId: CommandId.make(`stop:${++seq}`),
+      threadId,
+      runId: runs.at(-1)!.id,
+      holdQueue: true,
+    });
+  });
+  return { orchestrator, send, stop, stopOnPhone, letGo, ...waits };
 });
 type Controls = Effect.Success<typeof controls>;
 
@@ -818,6 +829,10 @@ describe("restarting T3 Code while lume runs on", () => {
     });
   };
 
+  const DEVICES = [
+    { name: "on the web", phone: false },
+    { name: "on the phone", phone: true },
+  ];
   /** Has the thread's running turn hand a task to an agent on `instanceId`, in a thread of its own. */
   const delegate = (t: Controls, instanceId: ProviderInstanceId) =>
     Effect.gen(function* () {
@@ -932,65 +947,69 @@ describe("restarting T3 Code while lume runs on", () => {
     ]),
   );
 
-  it.live("a delegated agent that Stop left at work reports back once it is done", () =>
-    processes("stop-reply-delegate", { continues: true }, (host, other) => [
-      (t) =>
-        Effect.gen(function* () {
-          yield* t.send("ONE");
-          const sent = yield* prompted(host, "ONE");
-          const session = host.session();
-          const item = session.start(sent.key);
-          yield* t.followed(1);
-          yield* delegate(t, OTHER);
-          const delegated = yield* prompted(other, "DELEGATED");
-          const task = other.session().start(delegated.key);
-          yield* t.stop;
-          yield* asked(host, () => session.aborted.length === 1);
-          endStopped(session, item);
-          assert.equal((yield* t.settled(1)).status, "interrupted");
-          // Sent on once T3 is done with the Stop, which so had its time to reach the agent.
-          yield* t.send("TWO");
-          const next = yield* prompted(host, "TWO");
-          end(session, session.start(next.key));
-          yield* t.settled(2);
-          assert.deepEqual(agentStates(yield* t.projection), ["running"]);
-          say(other.session(), task, "d1", "Delegated answer.");
-          end(other.session(), task);
-          const told = yield* asked(host, () => session.sends[2]);
-          assert.include(JSON.stringify(told.input), "delegated");
-          assert.deepEqual(agentStates(yield* t.projection), ["completed"]);
-          assert.deepEqual([...other.session().stops, ...other.session().aborted], []);
-        }),
-    ]),
+  it.live.each(DEVICES)(
+    "a delegated agent that Stop $name left at work reports back once it is done",
+    ({ phone }) =>
+      processes("stop-reply-delegate", { continues: true }, (host, other) => [
+        (t) =>
+          Effect.gen(function* () {
+            yield* t.send("ONE");
+            const sent = yield* prompted(host, "ONE");
+            const session = host.session();
+            const item = session.start(sent.key);
+            yield* t.followed(1);
+            yield* delegate(t, OTHER);
+            const delegated = yield* prompted(other, "DELEGATED");
+            const task = other.session().start(delegated.key);
+            yield* phone ? t.stopOnPhone : t.stop;
+            yield* asked(host, () => session.aborted.length === 1);
+            endStopped(session, item);
+            assert.equal((yield* t.settled(1)).status, "interrupted");
+            // Sent on once T3 is done with the Stop, which so had its time to reach the agent.
+            yield* t.send("TWO");
+            const next = yield* prompted(host, "TWO");
+            end(session, session.start(next.key));
+            yield* t.settled(2);
+            assert.deepEqual(agentStates(yield* t.projection), ["running"]);
+            say(other.session(), task, "d1", "Delegated answer.");
+            end(other.session(), task);
+            const told = yield* asked(host, () => session.sends[2]);
+            assert.include(JSON.stringify(told.input), "delegated");
+            assert.deepEqual(agentStates(yield* t.projection), ["completed"]);
+            assert.deepEqual([...other.session().stops, ...other.session().aborted], []);
+          }),
+      ]),
   );
 
-  it.live("Stop everything also ends what a delegated lume agent left running mid-reply", () =>
-    processes("stop-all-delegate", { continues: true }, (host) => [
-      (t) =>
-        Effect.gen(function* () {
-          yield* t.send("ONE");
-          const sent = yield* prompted(host, "ONE");
-          const session = host.session();
-          const item = session.start(sent.key);
-          yield* t.followed(1);
-          yield* delegate(t, LUME);
-          const child = yield* asked(host, () => {
-            const own = host.sessions.get("session-2");
-            return own?.sends[0] && own;
-          });
-          const task = child.start(child.sends[0]!.key);
-          release(child, task);
-          end(session, item);
-          yield* t.settled(1);
-          yield* t.stop;
-          yield* asked(host, () => child.stops.length === 1);
-          assert.deepEqual(child.aborted, []);
-          endStopped(child, task);
-          yield* t.until((thread) =>
-            agentStates(thread).join() === "interrupted" ? true : undefined,
-          );
-        }),
-    ]),
+  it.live.each(DEVICES)(
+    "Stop everything $name also ends what a delegated lume agent left running mid-reply",
+    ({ phone }) =>
+      processes("stop-all-delegate", { continues: true }, (host) => [
+        (t) =>
+          Effect.gen(function* () {
+            yield* t.send("ONE");
+            const sent = yield* prompted(host, "ONE");
+            const session = host.session();
+            const item = session.start(sent.key);
+            yield* t.followed(1);
+            yield* delegate(t, LUME);
+            const child = yield* asked(host, () => {
+              const own = host.sessions.get("session-2");
+              return own?.sends[0] && own;
+            });
+            const task = child.start(child.sends[0]!.key);
+            release(child, task);
+            end(session, item);
+            yield* t.settled(1);
+            yield* phone ? t.stopOnPhone : t.stop;
+            yield* asked(host, () => child.stops.length === 1);
+            assert.deepEqual(child.aborted, []);
+            endStopped(child, task);
+            yield* t.until((thread) =>
+              agentStates(thread).join() === "interrupted" ? true : undefined,
+            );
+          }),
+      ]),
   );
 
   it.live("lists an agent alone at work, and Stop on it ends all the session left", () => {
