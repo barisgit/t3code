@@ -115,7 +115,7 @@ describe("prompt-controlled reasoning", () => {
     const prompt = "Ultrathink:\nsolve it";
     expect(
       getTraitSelectChange(
-        { ...getPromptControlledTraits(descriptors, prompt), descriptors, selections: undefined },
+        { ...getPromptControlledTraits(descriptors, prompt), descriptors },
         effortDescriptor,
         prompt,
         "ultracode",
