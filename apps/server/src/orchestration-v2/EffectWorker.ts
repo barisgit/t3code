@@ -296,6 +296,7 @@ export const layerExecutor: Layer.Layer<
                 providerSessionId: request.providerSessionId,
                 providerThreadId: request.providerThreadId,
                 providerTurnId: request.providerTurnId,
+                replyOnly: request.replyOnly,
                 ...(request.subagent === undefined
                   ? {}
                   : {
@@ -356,6 +357,7 @@ export const layerExecutor: Layer.Layer<
                           threadId: effect.threadId,
                           providerThreadId: request.providerThreadId,
                           providerTurnId: request.providerTurnId,
+                          replyOnly: request.replyOnly,
                         }),
                 ),
                 Effect.mapError(
@@ -370,7 +372,9 @@ export const layerExecutor: Layer.Layer<
             // Outside what settles the work: a session that did not load says nothing about it.
             return providerSessions.isLive(request.providerSessionId).pipe(
               Effect.flatMap((live) =>
-                live ? Effect.void : providerTurnStart.reattach(effect.threadId),
+                live
+                  ? Effect.void
+                  : providerTurnStart.reattach(effect.threadId, request.providerThreadId),
               ),
               Effect.mapError(
                 (cause) =>

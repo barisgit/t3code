@@ -421,15 +421,12 @@ export const make = Effect.gen(function* () {
       const outlivingThreadIds = new Set<ProviderThreadId>();
       for (const { id, providerInstanceId } of projection.providerThreads ?? [])
         if (yield* workOutlivesServer(adapters, providerInstanceId)) outlivingThreadIds.add(id);
-      const { activeProviderThreadId, archivedAt, deletedAt } = projection.thread;
-      /** The provider thread whose work stays open: its next load shows what became of it. */
-      const followedThreadId =
-        activeProviderThreadId !== null &&
-        outlivingThreadIds.has(activeProviderThreadId) &&
-        archivedAt === null &&
-        deletedAt === null
-          ? activeProviderThreadId
-          : undefined;
+      const { archivedAt, deletedAt } = projection.thread;
+      /** The provider threads whose work stays open: their next load shows what became of it. */
+      const followedThreadIds =
+        archivedAt === null && deletedAt === null
+          ? outlivingThreadIds
+          : new Set<ProviderThreadId>();
       const recordCancelledBackgroundWork = (
         providerThreadId: ProviderThreadId | null | undefined,
         work: OrchestrationV2RestartCancelledBackgroundWork,
@@ -979,8 +976,8 @@ export const make = Effect.gen(function* () {
         }
         if (isDurableChildItem(item) || (inDurableChild && item.runId === null)) continue;
         if (
-          followedThreadId !== undefined &&
-          item.providerThreadId === followedThreadId &&
+          item.providerThreadId != null &&
+          followedThreadIds.has(item.providerThreadId) &&
           item.runId !== null
         )
           continue;
@@ -1047,7 +1044,7 @@ export const make = Effect.gen(function* () {
       for (const providerThread of projection.providerThreads ?? []) {
         const needsIdle = providerThread.status === "active";
         const needsRosterClear =
-          providerThread.id !== followedThreadId &&
+          !followedThreadIds.has(providerThread.id) &&
           providerThreadHasPendingBackgroundTasks(providerThread);
         if (!needsIdle && !needsRosterClear) {
           continue;
@@ -1075,7 +1072,7 @@ export const make = Effect.gen(function* () {
           payload: {
             ...providerThread,
             status: needsIdle ? "idle" : providerThread.status,
-            ...(providerThread.id === followedThreadId ? {} : { pendingBackgroundTasks: [] }),
+            ...(followedThreadIds.has(providerThread.id) ? {} : { pendingBackgroundTasks: [] }),
             updatedAt: now,
           },
         });

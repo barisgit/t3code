@@ -1009,6 +1009,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     args: ProviderAdapter.ProviderAdapterInterruptInput,
   ) {
     const turn = active;
+    if (args.replyOnly === true && turn?.providerTurn.id !== args.providerTurnId)
+      return Effect.void;
     if (!turn && args.requestRuntimeRestart === true) {
       const settled = latest;
       // A later turn is not what this Stop was for, running or ended.

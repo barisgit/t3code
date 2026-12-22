@@ -107,6 +107,14 @@ describe("lume background roster", () => {
         const opened = yield* open(host);
         const { item, providerTurn, session } = yield* releasing(host, opened, { service: true });
         yield* rosterWhere(opened, (tasks) => tasks.length === 2);
+        // A Stop for the reply, which ended by itself before the Stop arrived.
+        yield* opened.runtime.interruptTurn({
+          providerThread: opened.providerThread,
+          providerTurnId: providerTurn.id,
+          requestRuntimeRestart: true,
+          replyOnly: true,
+        });
+        assert.equal(session.stops.length, 0);
 
         session.write((log) => log.status("idle"));
         const left = yield* rosterWhere(opened, (tasks) => tasks.length === 1);

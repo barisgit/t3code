@@ -23,6 +23,8 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  type ProviderSessionId,
+  type ProviderThreadId,
   type ProviderTurnId,
   idleCompactionOf,
   isCompactionCommandMessage,
@@ -45,6 +47,7 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import * as EffectAcpErrors from "effect-acp/errors";
@@ -470,11 +473,17 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly message?: string;
   }) => Effect.Effect<void, ProviderTurnStartError | ProviderTurnStartRunStateMissingError>;
   /**
-   * Loads the thread's provider session without a turn, so T3 follows the background work that
+   * Loads a provider thread's session without a turn, so T3 follows the background work that
    * outlived it and a Stop reaches it. Does nothing while the session is live or a run starts it.
    */
-  readonly reattach: (threadId: ThreadId) => Effect.Effect<void, ProviderReattachError>;
-  /** Reattaches every thread that lists such work. Runs once recovery has settled the rest. */
+  readonly reattach: (
+    threadId: ThreadId,
+    providerThreadId: ProviderThreadId,
+  ) => Effect.Effect<void, ProviderReattachError>;
+  /**
+   * Reattaches every thread that lists such work, then each whose session T3 lets go. Starts once
+   * recovery has settled the rest, and runs as long as the server.
+   */
   readonly reattachOutlivingWork: Effect.Effect<void>;
 }
 
@@ -687,6 +696,16 @@ export const layer: Layer.Layer<
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    /** A session left open without its thread would look loaded to the next try. */
+    const releaseUnloaded = (providerSessionId: ProviderSessionId, throughRunOrdinal: number) =>
+      providerSessions
+        .releaseUnlessBusy({
+          providerSessionId,
+          ownProviderThreadIds: [],
+          throughRunOrdinal,
+          reason: "manual_shutdown",
+        })
+        .pipe(Effect.ignore);
     /** The native session that delegated `thread`, while `run`'s provider instance runs it too. */
     const delegatingNativeThread = Effect.fn("ProviderTurnStartService.delegatingNativeThread")(
       function* (
@@ -3055,10 +3074,12 @@ export const layer: Layer.Layer<
         const knownChildren = outlives
           ? yield* knownDurableChildren(projection, run, providerThread)
           : [];
-        const resumed = yield* Effect.result(
+        const needsFreshSession =
           uncertainDelivery ||
-            (nativeSessionLacksKeptTurns && !nativeSessionUnprompted) ||
-            rejectedHistory
+          (nativeSessionLacksKeptTurns && !nativeSessionUnprompted) ||
+          rejectedHistory;
+        const resumed = yield* Effect.result(
+          needsFreshSession
             ? Effect.fail(
                 new ProviderAdapter.ProviderAdapterTurnStartError({
                   driver: session.driver,
@@ -3143,6 +3164,19 @@ export const layer: Layer.Layer<
         resumedHandoffContext = undefined;
         resumedRetryHandoff = undefined;
         if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
+        // The native session may still run what a new one would then do a second time.
+        if (
+          resumed._tag === "Failure" &&
+          outlives &&
+          !needsFreshSession &&
+          !(
+            resumed.failure._tag === "ProviderAdapterResumeThreadError" &&
+            resumed.failure.nativeThreadGone === true
+          )
+        ) {
+          yield* releaseUnloaded(providerSessionId, run.ordinal);
+          return yield* loadFromProvider(Effect.fail(resumed.failure));
+        }
         // Another client is still writing to the native thread, or the provider may have
         // resumed it without answering. A fresh session would split the conversation.
         if (
@@ -4116,7 +4150,7 @@ export const layer: Layer.Layer<
         ),
     );
     const reattach = Effect.fn("ProviderTurnStartService.reattach")(
-      function* (threadId: ThreadId) {
+      function* (threadId: ThreadId, providerThreadId: ProviderThreadId) {
         const projection = yield* projectionStore.getThreadRecords(threadId, [
           "runs",
           "attempts",
@@ -4125,15 +4159,17 @@ export const layer: Layer.Layer<
           "providerSessions",
         ]);
         const { thread, runs } = projection;
-        const providerThread = projection.providerThreads.find(
-          ({ id }) => id === thread.activeProviderThreadId,
-        );
+        const providerThread = projection.providerThreads.find(({ id }) => id === providerThreadId);
         if (providerThread === undefined || providerThread.providerSessionId === null) return;
         const { providerInstanceId, providerSessionId } = providerThread;
         const run = latestStartedRun(runs, providerThread.id);
         if (
           run === undefined ||
-          runs.some(({ status }) => status === "starting" || status === "running") ||
+          runs.some(
+            (live) =>
+              live.providerThreadId === providerThread.id &&
+              (live.status === "starting" || live.status === "running"),
+          ) ||
           !(yield* workOutlivesServer(adapters, providerInstanceId)) ||
           (yield* providerSessions.isLive(providerSessionId))
         )
@@ -4156,19 +4192,9 @@ export const layer: Layer.Layer<
           knownChildren: yield* knownDurableChildren(projection, run, providerThread),
           storedTurns: Effect.orDie(storedTurns(projection, undefined, providerThread)),
         };
-        // A session left open without its thread would look followed to the next try.
-        yield* session.resumeThread(resumed).pipe(
-          Effect.onError(() =>
-            providerSessions
-              .releaseUnlessBusy({
-                providerSessionId,
-                ownProviderThreadIds: [],
-                throughRunOrdinal: run.ordinal,
-                reason: "manual_shutdown",
-              })
-              .pipe(Effect.ignore),
-          ),
-        );
+        yield* session
+          .resumeThread(resumed)
+          .pipe(Effect.onError(() => releaseUnloaded(providerSessionId, run.ordinal)));
       },
       (effect, threadId) =>
         effect.pipe(Effect.mapError((cause) => new ProviderReattachError({ threadId, cause }))),
@@ -4182,31 +4208,28 @@ export const layer: Layer.Layer<
             "providerThreads",
             "subagents",
           ]);
-        const { activeProviderThreadId } = thread;
-        if (activeProviderThreadId === null) return;
-        const works =
-          providerThreads.some(
-            ({ id, pendingBackgroundTasks }) =>
-              id === activeProviderThreadId && (pendingBackgroundTasks?.length ?? 0) > 0,
-          ) ||
-          subagents.some(
-            (subagent) =>
-              subagent.providerThreadId === activeProviderThreadId &&
-              isOpenDurableSubagent(subagent),
-          );
-        if (!works || thread.archivedAt !== null || thread.deletedAt !== null) return;
-        // The run that goes on with a cut one loads the session for itself.
-        const run = latestStartedRun(runs, activeProviderThreadId);
-        const continuation = yield* outbox.get(`effect:restart-continuation:${run?.id}`);
-        if (Option.exists(continuation, ({ status }) => ["pending", "running"].includes(status)))
-          return;
-        yield* reattach(threadId);
+        if (thread.archivedAt !== null || thread.deletedAt !== null) return;
+        // The thread may have moved to another provider since.
+        for (const { id, pendingBackgroundTasks } of providerThreads) {
+          const works =
+            (pendingBackgroundTasks?.length ?? 0) > 0 ||
+            subagents.some(
+              (subagent) => subagent.providerThreadId === id && isOpenDurableSubagent(subagent),
+            );
+          if (!works) continue;
+          // The run that goes on with a cut one loads the session for itself.
+          const run = latestStartedRun(runs, id);
+          const continuation = yield* outbox.get(`effect:restart-continuation:${run?.id}`);
+          if (Option.exists(continuation, ({ status }) => ["pending", "running"].includes(status)))
+            continue;
+          yield* reattach(threadId, id);
+        }
       },
     );
 
-    const reattachOutlivingWork = Effect.gen(function* () {
-      let left = yield* projectionStore.getRecoveryThreadIds("runtime");
-      yield* Effect.suspend(() => {
+    const followAgain = (followed: ReadonlyArray<ThreadId>) => {
+      let left = followed;
+      return Effect.suspend(() => {
         const threadIds = left;
         const failed: Array<ThreadId> = [];
         left = failed;
@@ -4227,10 +4250,20 @@ export const layer: Layer.Layer<
             ),
           { concurrency: REATTACH_CONCURRENCY, discard: true },
         );
-      }).pipe(Effect.repeat({ ...REATTACH_RETRY, while: () => left.length > 0 }));
-    }).pipe(
+      }).pipe(Effect.repeat({ ...REATTACH_RETRY, while: () => left.length > 0 }), Effect.ignore);
+    };
+    const reattachOutlivingWork = projectionStore.getRecoveryThreadIds("runtime").pipe(
+      Effect.flatMap(followAgain),
       Effect.catch((cause) =>
         Effect.logWarning("Could not look for background work to follow again", cause),
+      ),
+      Effect.andThen(
+        providerSessions.letGo.pipe(
+          Stream.mapEffect((threadIds) => followAgain(threadIds), {
+            concurrency: REATTACH_CONCURRENCY,
+          }),
+          Stream.runDrain,
+        ),
       ),
       Effect.withSpan("ProviderTurnStartService.reattachOutlivingWork"),
     );

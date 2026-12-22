@@ -360,6 +360,8 @@ export class ProviderAdapterResumeThreadError extends Schema.TaggedError<Provide
     driver: ProviderDriverKind,
     providerSessionId: ProviderSessionId,
     providerThreadId: ProviderThreadId,
+    /** The provider says it no longer has the native thread. */
+    nativeThreadGone: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -730,6 +732,8 @@ export interface ProviderAdapterInterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart?: boolean;
+  /** The Stop was for the turn's reply: once that ended, it leaves the background work alone. */
+  readonly replyOnly?: true;
 }
 
 export interface ProviderAdapterRuntimeRequestResponseInput {

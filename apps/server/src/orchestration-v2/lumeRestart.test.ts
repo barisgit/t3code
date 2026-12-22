@@ -35,22 +35,29 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 
 const LUME = ProviderInstanceId.make("lume");
+/** Any other provider, whose work ends with T3: a second instance with its own host. */
+const OTHER = ProviderInstanceId.make("other");
 const threadId = ThreadId.make("thread:restart");
 const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
 const modelSelection: ModelSelection = { instanceId: LUME, model: "default" };
 
-const registry = (host: TestLumeHost, workOutlivesServer: boolean) =>
+const registry = (host: TestLumeHost, other: TestLumeHost, workOutlivesServer: boolean) =>
   ProviderAdapterRegistry.layerFromAdaptersEffect(
     Effect.gen(function* () {
       const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-      const adapter = yield* makeLumeAdapterV2({
-        instanceId: LUME,
-        settings,
-        environment: {},
-        connector: host.connector,
-        continuationRequests,
-      });
-      return [workOutlivesServer ? adapter : Struct.omit(adapter, ["workOutlivesServer"])];
+      const adapter = (instanceId: ProviderInstanceId, { connector }: TestLumeHost) =>
+        makeLumeAdapterV2({
+          instanceId,
+          settings,
+          environment: {},
+          connector,
+          continuationRequests,
+        });
+      const lume = yield* adapter(LUME, host);
+      return [
+        workOutlivesServer ? lume : Struct.omit(lume, ["workOutlivesServer"]),
+        Struct.omit(yield* adapter(OTHER, other), ["workOutlivesServer"]),
+      ];
     }),
   ).pipe(
     Layer.provide(
@@ -72,6 +79,7 @@ const controls = Effect.gen(function* () {
       Parameters<typeof orchestrator.dispatch>[0],
       { type: "message.dispatch" }
     >["dispatchMode"] = { type: "start_immediately" },
+    instanceId = LUME,
   ) =>
     orchestrator.dispatch({
       type: "message.dispatch",
@@ -80,7 +88,7 @@ const controls = Effect.gen(function* () {
       messageId: MessageId.make(`message:${seq}`),
       text,
       attachments: [],
-      modelSelection,
+      modelSelection: { ...modelSelection, instanceId },
       dispatchMode,
       createdBy: "user",
       creationSource: "web",
@@ -96,7 +104,15 @@ const controls = Effect.gen(function* () {
           .release({ providerSessionId, reason: "idle_timeout" })
           .pipe(Effect.orDie);
   });
-  return { orchestrator, send, letGo, ...waits };
+  /** Stops the thread as the client's Stop button does. */
+  const stop = Effect.suspend(() =>
+    orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make(`stop:${++seq}`),
+      threadId,
+    }),
+  );
+  return { orchestrator, send, stop, letGo, ...waits };
 });
 type Controls = Effect.Success<typeof controls>;
 
@@ -127,12 +143,13 @@ type Step =
 const processes = (
   name: string,
   options: { readonly continues: boolean; readonly workEnds?: true },
-  steps: (host: TestLumeHost) => ReadonlyArray<Step>,
+  steps: (host: TestLumeHost, other: TestLumeHost) => ReadonlyArray<Step>,
 ) =>
   Effect.gen(function* () {
     const database = yield* Layer.build(SqlitePersistence.layerMemory);
     const host = new TestLumeHost();
-    for (const [index, step] of steps(host).entries()) {
+    const other = new TestLumeHost();
+    for (const [index, step] of steps(host, other).entries()) {
       if (typeof step === "object") {
         step.away();
         continue;
@@ -147,14 +164,21 @@ const processes = (
         yield* recovery.reconcile("shutdown");
       }).pipe(
         Effect.provide(
-          ProviderReplayHarness.layerWithRegistry({ name }, registry(host, !options.workEnds), {
-            databaseLayer: Layer.succeedContext(database),
-            recoverOnStartup: true,
-            continueThreadsAfterServerUpdate: options.continues,
-            settings: {
-              providerInstances: { [LUME]: { driver: "lume" as never, enabled: true } },
+          ProviderReplayHarness.layerWithRegistry(
+            { name },
+            registry(host, other, !options.workEnds),
+            {
+              databaseLayer: Layer.succeedContext(database),
+              recoverOnStartup: true,
+              continueThreadsAfterServerUpdate: options.continues,
+              settings: {
+                providerInstances: {
+                  [LUME]: { driver: "lume" as never, enabled: true },
+                  [OTHER]: { driver: "lume" as never, enabled: true },
+                },
+              },
             },
-          }),
+          ),
         ),
         Effect.scoped,
       );
@@ -218,6 +242,10 @@ describe("restarting T3 Code while lume runs on", () => {
       say(session, session.start(sent.key), "first", "Before.");
       yield* t.until(shows("Before."));
     });
+  const refuseOnce = (host: TestLumeHost) => {
+    let refusals = 1;
+    host.refuseOpen = () => (refusals-- > 0 ? new Error("The host is starting.") : undefined);
+  };
   const itemOf = (session: TestLumeSession) => session.sends[0]!.item;
   const finishAway = (host: TestLumeHost) => {
     const session = host.session();
@@ -241,6 +269,61 @@ describe("restarting T3 Code while lume runs on", () => {
             { status: "completed", texts: ["After."] },
           ]);
           assert.equal(session.sends.length, 1);
+        }),
+    ]),
+  );
+
+  it.live.each([
+    { name: "refuses the session", away: (host: TestLumeHost) => refuseOnce(host) },
+    {
+      name: "loses the connection as it opens the session",
+      away: (host: TestLumeHost) => {
+        let drops = 1;
+        host.refuseOpen = () => {
+          if (drops-- > 0) void host.dropConnection();
+          return undefined;
+        };
+      },
+    },
+  ])("goes on with a run in its own session after lume $name", ({ away }) =>
+    processes("restart-open-fails", { continues: true }, (host) => [
+      cutOff(host),
+      { away: () => away(host) },
+      (t) =>
+        Effect.gen(function* () {
+          const session = host.session("session-1");
+          yield* t.followed(2);
+          say(session, itemOf(session), "second", "After.");
+          end(session, itemOf(session));
+          yield* t.settled(2);
+          assert.deepEqual(shape(yield* t.projection), [
+            { status: "cancelled", texts: ["Before."] },
+            { status: "completed", texts: ["After."] },
+          ]);
+          assert.equal(host.sessions.size, 1);
+          assert.equal(session.sends.length, 1);
+        }),
+    ]),
+  );
+
+  it.live("continues in a new session when lume no longer has the old one", () =>
+    processes("restart-deleted", { continues: false }, (host) => [
+      cutOff(host),
+      {
+        away: () => {
+          host.sessions.delete("session-1");
+          // The host names a new Session by how many it holds.
+          host.add("unrelated");
+        },
+      },
+      (t) =>
+        Effect.gen(function* () {
+          yield* t.send("TWO");
+          const session = yield* asked(host, () => host.sessions.get("session-2"));
+          const sent = yield* asked(host, () => session.sends[0]);
+          assert.include(JSON.stringify(sent.input), "Before.");
+          end(session, session.start(sent.key));
+          assert.equal((yield* t.settled(2)).status, "completed");
         }),
     ]),
   );
@@ -661,7 +744,7 @@ describe("restarting T3 Code while lume runs on", () => {
   // Lume keeps what a run left at work through an abort of that run only from the version after
   // the one in packages/lume-source.json; the test host stands in for it.
   it.live("Stop during a reply ends that reply, and a second Stop the work beside it", () =>
-    processes("stop-reply", { continues: true }, (host) => [
+    processes("stop-reply", { continues: true }, (host, other) => [
       (t) =>
         Effect.gen(function* () {
           yield* t.send("ONE");
@@ -686,11 +769,21 @@ describe("restarting T3 Code while lume runs on", () => {
               : undefined,
           );
           yield* t.orchestrator.dispatch({
-            type: "run.interrupt",
-            commandId: CommandId.make(`stop:${++seq}`),
-            threadId,
-            runId: runs[0]!.id,
+            type: "delegated_task.request",
+            commandId: CommandId.make(`delegate:${++seq}`),
+            parentThreadId: threadId,
+            parentRunId: runs[0]!.id,
+            parentNodeId: runs[0]!.rootNodeId!,
+            task: "DELEGATED",
+            modelSelection: { ...modelSelection, instanceId: OTHER },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdBy: "agent",
+            creationSource: "mcp",
           });
+          const delegated = yield* prompted(other, "DELEGATED");
+          other.session().start(delegated.key);
+          yield* t.stop;
           yield* asked(host, () => session.aborted.length === 1);
           session.write((log) =>
             log.end(item, {
@@ -701,8 +794,9 @@ describe("restarting T3 Code while lume runs on", () => {
             thread.runs[0]?.status === "interrupted" ? thread : undefined,
           );
           assert.deepEqual(listed(stopped), ["make all", "bun run dev"]);
-          assert.deepEqual(agentStates(stopped), ["running"]);
+          assert.deepEqual(agentStates(stopped), ["running", "running"]);
           assert.deepEqual([...session.stops, ...agent.stops, ...agent.aborted], []);
+          assert.deepEqual(other.session().aborted, []);
 
           agent.write((log) => {
             log.step(task, "c1", ["Answer one."]);
@@ -712,10 +806,14 @@ describe("restarting T3 Code while lume runs on", () => {
             log.settle(item, "job", { status: "done", value: 0, text: "Built." }),
           );
           const later = yield* t.until((thread) =>
-            agentStates(thread).join() === "completed" ? lists("bun run dev")(thread) : undefined,
+            agentStates(thread).join() === "completed,running"
+              ? lists("bun run dev")(thread)
+              : undefined,
           );
           assert.deepEqual(calls(later), ["completed", "running", "completed"]);
-          yield* stopWork(host, t);
+          yield* t.stop;
+          yield* asked(host, () => session.stops.length === 1);
+          yield* asked(other, () => other.session().aborted.length === 1);
         }),
     ]),
   );
@@ -736,16 +834,89 @@ describe("restarting T3 Code while lume runs on", () => {
     ]);
   });
 
+  it.live("follows an agent whose session T3 has let go, with nothing sent", () => {
+    const child = { item: "" };
+    return processes("released-agent-follow", { continues: true }, (host) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* leaveAgent(host, child)(t);
+          yield* t.letGo;
+          agentAnswers(host, child);
+          yield* t.until((thread) =>
+            agentStates(thread).join() === "completed" ? true : undefined,
+          );
+          assert.equal(host.session("session-1").sends.length, 1);
+        }),
+    ]);
+  });
+
+  /** Moves the thread to the other provider, which answers one message. */
+  const moveAway = (other: TestLumeHost) => (t: Controls) =>
+    Effect.gen(function* () {
+      yield* t.send("AWAY", { type: "start_immediately" }, OTHER);
+      const sent = yield* prompted(other, "AWAY");
+      end(other.session(), other.session().start(sent.key));
+      yield* t.settled(2);
+    });
+
+  it.live("follows an agent after a restart when the thread moved to another provider", () => {
+    const child = { item: "" };
+    return processes("moved-agent-follow", { continues: true }, (host, other) => [
+      (t) => leaveAgent(host, child)(t).pipe(Effect.andThen(moveAway(other)(t))),
+      (t) =>
+        Effect.gen(function* () {
+          yield* asked(host, () => host.session("session-1").opened === 2);
+          agentAnswers(host, child);
+          yield* t.until((thread) =>
+            agentStates(thread).join() === "completed" ? true : undefined,
+          );
+        }),
+    ]);
+  });
+
+  it.live("Stop shows an agent as running until lume, which the thread left, was reached", () => {
+    const child = { item: "" };
+    let away = true;
+    return processes("moved-agent-stop", { continues: true }, (host, other) => [
+      (t) => leaveAgent(host, child)(t).pipe(Effect.andThen(moveAway(other)(t))),
+      {
+        away: () => {
+          host.refuseOpen = () => (away ? new Error("The host is starting.") : undefined);
+        },
+      },
+      (t) =>
+        Effect.gen(function* () {
+          yield* t.stop;
+          assert.deepEqual(agentStates(yield* t.projection), ["running"]);
+          away = false;
+          yield* asked(host, () => host.session("session-1").stops.length === 1);
+          yield* t.until((thread) =>
+            agentStates(thread).join() === "interrupted" ? true : undefined,
+          );
+        }),
+    ]);
+  });
+
+  it.live("keeps work listed over a restart when the thread moved to another provider", () =>
+    processes("moved-work", { continues: true }, (host, other) => [
+      (t) => leaveWork(host)(t).pipe(Effect.andThen(moveAway(other)(t))),
+      (t) =>
+        Effect.gen(function* () {
+          const thread = yield* t.projection;
+          assert.deepEqual(listed(thread), ["make all", "bun run dev"]);
+          assert.deepEqual(calls(thread), ["running", "running"]);
+          yield* asked(host, () => host.session().opened === 2);
+          finishJob(host.session());
+          yield* t.until(lists("bun run dev"));
+        }),
+    ]),
+  );
+
   it.live("follows an agent once lume answers again, when it was away as T3 started", () => {
     const child = { item: "" };
     return processes("restart-agent-retry", { continues: true }, (host) => [
       leaveAgent(host, child),
-      {
-        away: () => {
-          let refusals = 1;
-          host.refuseOpen = () => (refusals-- > 0 ? new Error("The host is starting.") : undefined);
-        },
-      },
+      { away: () => refuseOnce(host) },
       (t) =>
         Effect.gen(function* () {
           yield* asked(host, () => host.session("session-1").opened === 2);
