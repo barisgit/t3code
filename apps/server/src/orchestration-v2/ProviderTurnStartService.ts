@@ -506,7 +506,7 @@ function isDurableChildOf(
  * The selection `run`'s provider thread last ran a prompt with. A start that failed before its
  * provider turn, and a run the provider began by itself, applied none.
  */
-export function previousThreadSelection(
+function previousThreadSelection(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns" | "messages">,
   run: Pick<OrchestrationV2Run, "ordinal" | "providerThreadId">,
 ): OrchestrationV2Run["modelSelection"] | undefined {
@@ -564,7 +564,7 @@ const continuedNativeThread = (thread: Pick<OrchestrationV2ProviderThread, "nati
     : { parentNativeThreadId: thread.nativeThreadRef.nativeId };
 
 /** Pairs each child with the card it shows in `thread`; a child without one is left out. */
-export function knownChildrenWithCards(
+function knownChildrenWithCards(
   thread: OrchestrationV2AppThread,
   subagents: ReadonlyArray<OrchestrationV2Subagent>,
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
@@ -593,7 +593,7 @@ export function knownChildrenWithCards(
  * native turn. A later turn that went on with the same native turn takes the place of the one
  * before it.
  */
-export function cutProviderTurns(
+function cutProviderTurns(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,
   run: Pick<OrchestrationV2Run, "activeAttemptId" | "restartContinuationOfRunId"> | undefined,
   providerThread: Pick<OrchestrationV2ProviderThread, "id" | "nativeThreadRef">,
