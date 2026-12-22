@@ -884,7 +884,6 @@ describe("restarting T3 Code while lume runs on", () => {
           assert.deepEqual(listed(stopped), ["make all", "bun run dev"]);
           assert.deepEqual(agentStates(stopped), ["running", "running"]);
           assert.deepEqual([...session.stops, ...agent.stops, ...agent.aborted], []);
-          assert.deepEqual(other.session().aborted, []);
 
           agent.write((log) => {
             log.step(task, "c1", ["Answer one."]);
@@ -929,6 +928,38 @@ describe("restarting T3 Code while lume runs on", () => {
           const thread = yield* t.projection;
           assert.deepEqual(listed(thread), ["make all", "bun run dev"]);
           assert.deepEqual(calls(thread), ["running", "running"]);
+        }),
+    ]),
+  );
+
+  it.live("a delegated agent that Stop left at work reports back once it is done", () =>
+    processes("stop-reply-delegate", { continues: true }, (host, other) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* t.send("ONE");
+          const sent = yield* prompted(host, "ONE");
+          const session = host.session();
+          const item = session.start(sent.key);
+          yield* t.followed(1);
+          yield* delegate(t, OTHER);
+          const delegated = yield* prompted(other, "DELEGATED");
+          const task = other.session().start(delegated.key);
+          yield* t.stop;
+          yield* asked(host, () => session.aborted.length === 1);
+          endStopped(session, item);
+          assert.equal((yield* t.settled(1)).status, "interrupted");
+          // Sent on once T3 is done with the Stop, which so had its time to reach the agent.
+          yield* t.send("TWO");
+          const next = yield* prompted(host, "TWO");
+          end(session, session.start(next.key));
+          yield* t.settled(2);
+          assert.deepEqual(agentStates(yield* t.projection), ["running"]);
+          say(other.session(), task, "d1", "Delegated answer.");
+          end(other.session(), task);
+          const told = yield* asked(host, () => session.sends[2]);
+          assert.include(JSON.stringify(told.input), "delegated");
+          assert.deepEqual(agentStates(yield* t.projection), ["completed"]);
+          assert.deepEqual([...other.session().stops, ...other.session().aborted], []);
         }),
     ]),
   );

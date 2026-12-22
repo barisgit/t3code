@@ -4723,6 +4723,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // An interrupted or cancelled wake disposes only the results it carried. The cohort stays
       // open, and its delivery stays the wake's, so the wake's terminal reserves any sibling's result.
       readonly interruptedWakeTaskIds?: ReadonlyArray<NodeId>;
+      // Its running tasks go on, so they still report to it.
+      readonly replyOnly?: boolean;
     },
   ) {
     const parentRun = input.projection.runs.find((candidate) => candidate.id === input.parentRunId);
@@ -4786,9 +4788,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    const keepsRunning = input.replyOnly === true && wakeTaskIds === undefined;
+    if (keepsRunning && (cohort === undefined || cohort.disposition === "open")) {
+      for (const task of tasks)
+        if (isOrchestrationV2WorkActive(task.status)) keptTaskIds.add(task.id);
+    }
     const keepOpen = keptTaskIds.size > 0;
     const nextCohort = keepOpen
-      ? cohort!
+      ? keepsRunning
+        ? { nextGeneration: 1, ...cohort, disposition: "open" as const, delivery: null }
+        : cohort!
       : ({
           disposition: cohort?.disposition === "disposed" ? "disposed" : input.disposition,
           nextGeneration: cohort?.nextGeneration ?? 1,
@@ -4833,7 +4842,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
-    if (keepOpen || input.cancelQueuedDelivery === false) return;
+    if ((keepOpen && !keepsRunning) || input.cancelQueuedDelivery === false) return;
     const deliveryRun = completionDeliveryRun(input.projection, cohort?.delivery);
     if (deliveryRun?.status === "queued") {
       yield* emitQueuedRunCancellation({
@@ -15748,6 +15757,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly parentRunId: RunId;
       readonly now: DateTime.Utc;
       readonly interruptedWakeTaskIds?: ReadonlyArray<NodeId>;
+      readonly replyOnly?: boolean;
     }) {
       const { projection, parentRunId, command, events } = input;
       const parentRun =
@@ -15815,6 +15825,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "subagents">;
     readonly cohortRunIds: ReadonlyArray<RunId>;
     readonly now: DateTime.Utc;
+    readonly replyOnly?: boolean;
   }) {
     const emitEvent = emit(input.events, input.command);
     const { runs, subagents } = input.projection;
@@ -15954,6 +15965,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection: input.projection,
         parentRunId,
         now: input.now,
+        replyOnly: input.replyOnly === true,
       });
     }
     yield* closePendingLinkRequests({ ...input, threadId: thread.id });
@@ -16365,6 +16377,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       messageIds: [run.userMessageId],
     });
     const completionCohortRunId = completionMessage?.delegatedCompletion?.parentRunId ?? run.id;
+    const replyOnly = command.everything !== true && (yield* endsReplyOnly(run));
     const stopRemainingWork = () =>
       (command.holdQueue === true
         ? holdStoppedThread({
@@ -16373,6 +16386,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             projection,
             cohortRunIds: [completionCohortRunId],
             now,
+            replyOnly,
           })
         : Effect.gen(function* () {
             for (const parentRunId of new Set([completionCohortRunId, run.id])) {
@@ -16382,6 +16396,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 projection,
                 parentRunId,
                 now,
+                replyOnly,
                 ...(parentRunId !== run.id && completionMessage?.delegatedCompletion !== undefined
                   ? { interruptedWakeTaskIds: completionMessage.delegatedCompletion.taskIds }
                   : {}),
@@ -16756,7 +16771,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: interruptRequestItem,
     });
-    const replyOnly = command.everything !== true && (yield* endsReplyOnly(run));
     yield* stopRemainingWork();
     yield* Ref.update(effects, (existing) => [
       ...existing,
