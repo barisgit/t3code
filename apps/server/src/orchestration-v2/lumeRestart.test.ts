@@ -29,6 +29,8 @@ import {
 import { LumeSettings } from "../../../../packages/provider-lume/src/settings.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { threadWaits } from "../../testkit/ThreadWaits.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -48,6 +50,8 @@ interface Server {
   rebuilding: boolean;
   /** Done once lume's instance was looked for meanwhile. */
   readonly missed: Deferred.Deferred<void>;
+  /** The instance each MCP credential of the thread was for, the valid one last. */
+  readonly issued: Array<ProviderInstanceId>;
   /** Set by a test: what comes between T3 sending a Stop on and it reaching lume's adapter. */
   beforeInterrupt: Effect.Effect<void>;
   /** Done once lume's adapter has answered a Stop. */
@@ -71,6 +75,18 @@ const layerWhileRebuilding = (server: Server) =>
         }),
     })),
   );
+
+const layerRecordedCredentials = (server: Server) =>
+  Layer.effect(
+    McpSessionRegistry.McpSessionRegistry,
+    Effect.map(McpSessionRegistry.McpSessionRegistry, (credentials) => ({
+      ...credentials,
+      issue: (input) => {
+        if (input.threadId === threadId) server.issued.push(input.providerInstanceId);
+        return credentials.issue(input);
+      },
+    })),
+  ).pipe(Layer.provide(McpSessionRegistryTestkit.layer));
 
 const registry = (
   host: TestLumeHost,
@@ -200,6 +216,7 @@ const processes = (
     const server: Server = {
       rebuilding: false,
       missed: yield* Deferred.make<void>(),
+      issued: [],
       beforeInterrupt: Effect.void,
       interrupted: yield* Deferred.make<void>(),
     };
@@ -224,6 +241,7 @@ const processes = (
               Layer.provide(registry(host, other, server, !options.workEnds)),
             ),
             {
+              mcpSessionRegistry: layerRecordedCredentials(server),
               databaseLayer: Layer.succeedContext(database),
               recoverOnStartup: true,
               continueThreadsAfterServerUpdate: options.continues,
@@ -1081,6 +1099,31 @@ describe("restarting T3 Code while lume runs on", () => {
         }),
     ]);
   });
+
+  it.live(
+    "leaves T3's tools with the provider that replies when it follows lume's work again",
+    () =>
+      processes("moved-work-tools", { continues: true }, (host, other, server) => [
+        (t) =>
+          Effect.gen(function* () {
+            yield* leaveWork(host)(t);
+            yield* t.send("AWAY", { type: "start_immediately" }, OTHER);
+            const away = yield* prompted(other, "AWAY");
+            const item = other.session().start(away.key);
+            yield* t.followed(2);
+            assert.deepEqual(server.issued, [LUME, OTHER]);
+            yield* t.letGo;
+            finishJob(host.session());
+            yield* t.until(lists("bun run dev"));
+            assert.deepEqual(server.issued, [LUME, OTHER]);
+            end(other.session(), item);
+            yield* t.settled(2);
+            yield* t.send("BACK");
+            yield* prompted(host, "BACK");
+            assert.deepEqual(server.issued, [LUME, OTHER, LUME]);
+          }),
+      ]),
+  );
 
   it.live("keeps lume's answer to its work for when the thread is back on lume", () =>
     processes("moved-work-answer", { continues: true }, (host, other) => [

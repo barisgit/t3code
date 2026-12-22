@@ -114,6 +114,7 @@ import { restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import { ProviderAdapterRegistryV2, workOutlivesServer } from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -4176,14 +4177,17 @@ export const layer: Layer.Layer<
           return;
         const { modelSelection } = run;
         const policy = yield* runtimePolicy.resolve({ thread, modelSelection });
-        const session = yield* providerSessions.open(
-          sessionOpenInput(providerThread, projection.providerSessions, {
+        const session = yield* providerSessions.open({
+          ...sessionOpenInput(providerThread, projection.providerSessions, {
             threadId,
             providerSessionId,
             modelSelection,
             runtimePolicy: policy,
           }),
-        );
+          ...(latestExecutedRun(runs)?.providerThreadId === providerThread.id
+            ? {}
+            : { withoutMcpCredential: true }),
+        });
         const resumed = {
           providerThread,
           threadId,

@@ -280,6 +280,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly resumeFromSession?: OrchestrationV2ProviderSession;
     readonly initialNativeThreadId?: string;
     readonly initialProviderItemIdentityVersion?: 2;
+    /** Follows work of a provider the thread left: T3's tools stay with the one it is on. */
+    readonly withoutMcpCredential?: true;
   }) => Effect.Effect<ProviderAdapter.ProviderAdapterSessionRuntime, ProviderSessionManagerV2Error>;
   /** Refuses, before any workspace change, a session `open` would refuse for its driver. */
   readonly checkCompatible: (input: {
@@ -4002,6 +4004,15 @@ export const layerWithOptions = (
               if (existing !== undefined) {
                 yield* checkDriver(target, existing.runtime.driver);
                 const attached = existing.attachedThreadIds.has(input.threadId);
+                if (
+                  attached &&
+                  input.withoutMcpCredential !== true &&
+                  !existing.mcpCredentialIdByThread.has(input.threadId)
+                ) {
+                  // The thread is back on a provider whose work was only followed. Attached anew,
+                  // it gets T3's tools.
+                  yield* removeThreadAttachment({ ...input, runtime: existing.runtime });
+                }
                 if (!attached && !existing.supportsMultipleProviderThreads) {
                   return yield* new ProviderSessionOpenError({
                     instanceId: input.modelSelection.instanceId,
@@ -4023,10 +4034,10 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
-              const prepared = yield* prepareMcpSession(
-                input.threadId,
-                input.modelSelection.instanceId,
-              );
+              const prepared: PreparedMcpCredential =
+                input.withoutMcpCredential === true
+                  ? { mcpCredentialId: undefined, issued: false }
+                  : yield* prepareMcpSession(input.threadId, input.modelSelection.instanceId);
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;
               const dropReservation = Effect.sync(() => {

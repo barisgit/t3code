@@ -410,7 +410,15 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         cwd,
         eventPermit,
         link: shared,
-        mcp: mcpSessions.read,
+        // The thread's tools are another provider's while the thread is on that one.
+        mcp: (threadId) =>
+          mcpSessions
+            .read(threadId)
+            .pipe(
+              Effect.map((mcp) =>
+                mcp?.providerInstanceId === options.instanceId ? mcp : undefined,
+              ),
+            ),
         records,
         turnActive: () => runner.active !== undefined,
         onChange,

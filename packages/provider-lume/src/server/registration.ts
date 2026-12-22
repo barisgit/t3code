@@ -118,8 +118,9 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
     | undefined;
   /** The app thread whose MCP server the Session takes, once registered. */
   let mcpThread: ThreadId | undefined;
-  /** The Client that last took T3's MCP server for the Session. */
+  /** The Client that last took T3's MCP server for the Session, and the credential it was with. */
   let offeredOn: ConnectedClient | undefined;
+  let offeredWith: string | undefined;
 
   const threadRef = (sessionId: string) => ({
     driver,
@@ -172,7 +173,12 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
       const left = lumeServersLeftOut(outcome.value);
       if (left.length > 0) throw new Error(`MCP servers left out: ${left.join("; ")}`);
     }).pipe(
-      Effect.tap(() => Effect.sync(() => (offeredOn = client))),
+      Effect.tap(() =>
+        Effect.sync(() => {
+          offeredOn = client;
+          offeredWith = mcp.authorizationHeader;
+        }),
+      ),
       // lume's own servers stay available without T3's tools.
       Effect.catch((error) =>
         Effect.logWarning("lume did not take T3 Code's MCP server", error.detail),
@@ -224,8 +230,15 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
       !replaces &&
       sameThread &&
       (requestedId === undefined || requestedId === attachment.sessionId)
-    )
+    ) {
+      // The thread was on another provider meanwhile, which had T3's tools.
+      const mcp = yield* context.mcp(args.threadId);
+      if (mcp !== undefined && mcp.authorizationHeader !== offeredWith) {
+        const { client } = yield* lumeCall("sessions.open", opened);
+        yield* offerMcp(client, attachment.sessionId, args.threadId);
+      }
       return thread;
+    }
     if (attachment && !(replaces && sameThread))
       return yield* lumeProtocolError("Open a new lume session to attach another thread");
 
