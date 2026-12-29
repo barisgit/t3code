@@ -57,7 +57,12 @@ import {
 } from "./selection.ts";
 import { INHERIT, LUME_AUTO } from "../modelSelection.ts";
 import { pickerFacts, watchLumeSelection } from "./liveSelection.ts";
-import { lumeSkillCommand, lumeSkillPrompt, readLumeSkills } from "./slashCommands.ts";
+import {
+  lumeCompactFocus,
+  lumeSkillCommand,
+  lumeSkillPrompt,
+  readLumeSkills,
+} from "./slashCommands.ts";
 import { makeLumeStdio } from "./stdio.ts";
 import { makeLumeTurnItems } from "./turn.ts";
 import { type LumeContinuations, makeLumeTurnRunner } from "./turnRunner.ts";
@@ -501,8 +506,12 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
             attachment.watch.view.selected?.model
           );
         }),
-        messageText: Effect.fnUntraced(function* (message) {
-          const skill = lumeSkillCommand(message.text);
+        refusedAfterSelect: ({ modelSelection }) => {
+          if (offered !== undefined) offered = { ...offered, before: modelSelection };
+        },
+        messageText: Effect.fnUntraced(function* (message, inlineContextLength = 0) {
+          const context = message.text.slice(0, inlineContextLength);
+          const skill = lumeSkillCommand(message.text.slice(inlineContextLength));
           if (skill !== undefined) {
             const { client } = yield* lumeCall("sessions.open", registration.opened);
             // A host that cannot list them leaves it to the agent to find the skill.
@@ -510,12 +519,12 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
               readLumeSkills(client, sessionId()),
             ).pipe(Effect.option);
             if (known._tag === "Some" && !known.value.includes(skill.name))
-              return yield* lumeProtocolError(
-                `lume has no skill ${skill.name} for this thread's project and role`,
-              );
+              return yield* new ProviderSelectionRefusedError({
+                reason: `lume has no skill ${skill.name} for this thread's project and role.`,
+              });
           }
           return yield* providerMessageTextWithAttachmentPaths({
-            text: skill === undefined ? message.text : lumeSkillPrompt(skill),
+            text: skill === undefined ? message.text : `${context}${lumeSkillPrompt(skill)}`,
             attachments: message.attachments,
             resolveAttachmentPath: providerHost.resolveAttachmentPath,
             resolveExtractedTextPath: providerHost.resolveExtractedTextPath,
@@ -744,7 +753,8 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         // Whatever T3 selected: the Session runs its own model until a pick reaches it.
         getModelContextWindow: () => lumeContextWindow(catalogue, sessionModel()),
         compactsBeforePrompt: true,
-        runsSlashCommands: false,
+        // A skill command is a prompt, so it carries T3's context; a compaction has nowhere to.
+        runsSlashCommand: (message) => lumeCompactFocus(message) !== undefined,
         ensureThread: (args) =>
           registration.register(args).pipe(
             Effect.tap(readWindow),

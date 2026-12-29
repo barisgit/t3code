@@ -1037,8 +1037,13 @@ export interface ProviderAdapterSessionRuntime {
   readonly canReuseContextUsage?: (previous: ModelSelection, next: ModelSelection) => boolean;
   /** The native session compacts itself before a prompt that would not fit, however full it is. */
   readonly compactsBeforePrompt?: true;
-  /** False when the agent reads a leading slash as plain text, so such a turn can carry context. */
-  readonly runsSlashCommands?: false;
+  /**
+   * Whether a message with a leading slash runs as a command, whose turn waits to carry context.
+   * False for one the agent reads as text, which can carry it. Unset, every one is a command.
+   */
+  readonly runsSlashCommand?: (
+    message: Pick<ProviderAdapterTurnMessage, "text" | "attachments">,
+  ) => boolean;
   /**
    * False when the native session no longer holds a cancelled turn's request. Set only by
    * providers that can drop one, so a turn a restart cut off is settled like a Stop.

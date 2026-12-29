@@ -1,15 +1,20 @@
 import { assert, describe, it } from "@effect/vitest";
 import { inputTexts } from "@repo/transcript";
 import { RemoteError } from "@repo/wire";
+import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import {
+  INSTANCE_ID,
+  isBound,
   isTerminal,
   itemOf,
   layerTest,
   open,
+  runClock,
   sendTurn,
   startTurn,
 } from "./adapterHarness.testkit.ts";
@@ -52,7 +57,7 @@ describe("lume slash commands", () => {
       const host = skilledHost();
       const opened = yield* open(host);
       const error = yield* startTurn(opened, 1, { text: "/skill:report" }).pipe(Effect.flip);
-      assert.match(String(error.cause), /no skill report/);
+      assert.match(knownProviderFailureMessage(error) ?? "", /no skill report/);
       assert.equal(host.session().sends.length, 0);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
@@ -95,6 +100,111 @@ describe("lume slash commands", () => {
       const ended = yield* opened.takeEvent(isTerminal);
       assert.equal(ended.status, "failed");
       assert.match(ended.failure?.message ?? "", message);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps T3's context ahead of a skill command", () =>
+    Effect.gen(function* () {
+      const host = skilledHost();
+      const opened = yield* open(host);
+      const context = "Earlier work.\n\nUser message:\n";
+      yield* sendTurn(host, opened, 1, {
+        text: `${context}/skill:teach joins`,
+        inlineContextLength: context.length,
+      });
+      const [text] = inputTexts(host.session().sends[0]!.input);
+      assert.match(text ?? "", /^Earlier work\.\n\nUser message:\nUse skill teach\..*\n\njoins$/s);
+      const runs = (message: string) =>
+        opened.runtime.runsSlashCommand!({ text: message, attachments: [] });
+      assert.deepEqual(["/compact", "/compact the API", "/skill:teach", "/tmp is full"].map(runs), [
+        true,
+        true,
+        false,
+        false,
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("applies a switch back after a refused skill's pick", () =>
+    Effect.gen(function* () {
+      const host = skilledHost();
+      const opened = yield* open(host);
+      const a = { instanceId: INSTANCE_ID, model: "anthropic/opus" };
+      const b = { instanceId: INSTANCE_ID, model: "openai/sol" };
+      const { key } = yield* sendTurn(host, opened, 1, { model: a });
+      const item = host.session().start(key);
+      host.session().write((log) => log.end(item));
+      yield* opened.takeEvent(isTerminal);
+      yield* startTurn(opened, 2, { model: b, previous: a, text: "/skill:nope" }).pipe(Effect.flip);
+      yield* startTurn(opened, 3, { model: a, previous: a });
+      assert.deepEqual(
+        host.selects.map(({ model }) => model),
+        [a.model, b.model, a.model],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  const stopping = Effect.fnUntraced(function* (hold: "queued" | "running") {
+    const host = skilledHost();
+    const opened = yield* open(host);
+    const session = host.session();
+    session.compactReply = { status: "compacted", tokensBefore: 9_000, tokensAfter: 1_000 };
+    session.compactHold = hold;
+    yield* startTurn(opened, 1, { text: "/compact" });
+    const stop = (everything: boolean) =>
+      opened.takeEvent(isBound).pipe(
+        Effect.flatMap(({ providerTurn }) =>
+          opened.runtime.interruptTurn({
+            providerThread: opened.providerThread,
+            providerTurnId: providerTurn.id,
+            ...(everything ? { requestRuntimeRestart: true } : {}),
+          }),
+        ),
+        Effect.forkScoped,
+      );
+    const ends = Effect.fnUntraced(function* (fiber: Effect.Success<ReturnType<typeof stop>>) {
+      const { item } = session.compactions[0]!;
+      session.write((log) =>
+        log.end(item, {
+          failure: { kind: "aborted", message: "Stopped.", retryable: false },
+        }),
+      );
+      assert.equal((yield* opened.takeEvent(isTerminal)).status, "interrupted");
+      yield* Fiber.join(fiber);
+    });
+    return { host, session, stop, ends };
+  });
+
+  it.effect("stops a running compaction by its run", () =>
+    Effect.gen(function* () {
+      const { host, session, stop, ends } = yield* stopping("running");
+      const fiber = yield* stop(false);
+      yield* Effect.promise(() => host.until(() => session.aborted.length > 0));
+      yield* ends(fiber);
+      assert.deepEqual(session.aborted, ["*"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("leaves the run a queued compaction waits behind, and stops it once it starts", () =>
+    Effect.gen(function* () {
+      const { host, session, stop, ends } = yield* stopping("queued");
+      yield* runClock;
+      const fiber = yield* stop(false);
+      yield* Effect.promise(() => host.until(() => session.inboxReads > 1));
+      assert.deepEqual(session.aborted, []);
+      session.startCompaction();
+      yield* Effect.promise(() => host.until(() => session.aborted.length > 0));
+      yield* ends(fiber);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stops everything of a Session that compacts", () =>
+    Effect.gen(function* () {
+      const { host, session, stop, ends } = yield* stopping("running");
+      const fiber = yield* stop(true);
+      yield* Effect.promise(() => host.until(() => session.stops.length > 0));
+      yield* ends(fiber);
+      assert.equal(session.stops.length, 1);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });

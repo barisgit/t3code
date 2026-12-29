@@ -57,7 +57,7 @@ export type TurnItemEvent = Extract<Event, { type: "turn_item.updated" }>;
 
 export const isTerminal = (event: Event): event is Extract<Event, { type: "turn.terminal" }> =>
   event.type === "turn.terminal";
-const isBound = (event: Event): event is Extract<Event, { type: "provider_turn.updated" }> =>
+export const isBound = (event: Event): event is Extract<Event, { type: "provider_turn.updated" }> =>
   event.type === "provider_turn.updated" && event.providerTurn.nativeTurnRef !== null;
 export const itemOf =
   <T extends TurnItemEvent["turnItem"]["type"]>(type: T, status?: string) =>
@@ -174,6 +174,7 @@ type TurnOptions = {
   readonly restarts?: RunId;
   readonly offer?: ProviderAdapter.ProviderAdapterTurnInput["onPromptOffer"];
   readonly text?: string;
+  readonly inlineContextLength?: number;
 };
 
 /** Starts a T3 turn, for an input lume may never show; `sendTurn` also waits for its run. */
@@ -209,6 +210,9 @@ export const startTurn = Effect.fnUntraced(function* (
             creationSource: "provider",
           },
     modelSelection: options.model ?? modelSelection,
+    ...(options.inlineContextLength === undefined
+      ? {}
+      : { inlineContextLength: options.inlineContextLength }),
     ...(options.previous === undefined ? {} : { previousSelection: options.previous }),
     ...(options.restarts === undefined ? {} : { restartContinuationOfRunId: options.restarts }),
     ...(options.offer === undefined ? {} : { onPromptOffer: options.offer }),

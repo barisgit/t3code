@@ -2486,8 +2486,9 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
+      const runsSlashCommand = session.runsSlashCommand ?? (() => true);
       const isNativeCommandMessage = (candidate: typeof message) =>
-        session.runsSlashCommands !== false && isSlashCommandMessage(candidate);
+        isSlashCommandMessage(candidate) && runsSlashCommand(candidate);
       const slashCommand = isNativeCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||
@@ -2616,8 +2617,15 @@ export const layer: Layer.Layer<
         projection.attempts,
       );
       // An agent that reads a leading slash as plain text took such a prompt like any other.
+      const plainMessageIds = new Set(
+        projection.messages
+          .filter(
+            (candidate) => isSlashCommandMessage(candidate) && !isNativeCommandMessage(candidate),
+          )
+          .map((candidate) => candidate.id),
+      );
       const nativeCommandMessageIds: ReadonlySet<MessageId> =
-        session.runsSlashCommands === false ? new Set() : commandMessageIds;
+        commandMessageIds.difference(plainMessageIds);
       const compactionMessageIds = () => nativeCommandMessageIds;
       const restartCancelledWork = pendingRestartCancelledBackgroundWork({
         runs: projection.runs,

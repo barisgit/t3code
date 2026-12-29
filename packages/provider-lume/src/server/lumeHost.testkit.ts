@@ -117,6 +117,10 @@ export class TestLumeSession {
   readonly compacts: Array<CompactOptions> = [];
   /** Set by a test: what a compaction answers, or the error it is refused with. */
   compactReply: CompactResult | Error = { status: "unsupported" };
+  inboxReads = 0;
+  readonly compactions: Array<{ readonly key: string; readonly item: string }> = [];
+  /** Set by a test: a compaction waits behind another run, or runs until it is ended. */
+  compactHold: "queued" | "running" | undefined;
   /** The waits `ask` opened, by wait id: the run and Call key that answer them. */
   readonly #asked = new Map<string, { readonly item: string; readonly call: string }>();
 
@@ -208,6 +212,14 @@ export class TestLumeSession {
         },
       });
     });
+  }
+
+  /** Starts the compaction a test held in the queue. */
+  startCompaction(): string {
+    const { item } = this.compactions.at(-1)!;
+    this.#started.add(item);
+    this.write((log) => log.start(item));
+    return item;
   }
 
   itemOf(key: string): string {
@@ -373,18 +385,31 @@ export class TestLumeSession {
       },
       submission,
       inbox: async () => {
+        this.inboxReads += 1;
+        this.#asks.notify();
         if (this.refuseInbox) throw this.refuseInbox;
-        return this.sends.map(({ key, item, input, delivery }) => ({
+        const status = (item: string) =>
+          this.#started.has(item) ? ("consumed" as const) : ("pending" as const);
+        const compactions = this.compactions.map(({ key, item }) => ({
           id: item,
           key,
           from: "caller",
           at: recordedAt(0),
-          status: this.#started.has(item) ? ("consumed" as const) : ("pending" as const),
+          status: status(item),
+          kind: "compact" as const,
+        }));
+        const inputs = this.sends.map(({ key, item, input, delivery }) => ({
+          id: item,
+          key,
+          from: "caller",
+          at: recordedAt(0),
+          status: status(item),
           kind: "input" as const,
           delivery,
           input,
           transport: "wire",
         }));
+        return [...inputs, ...compactions];
       },
       waits: async () => [],
       complete: async (wait, value) => {
@@ -433,16 +458,22 @@ export class TestLumeSession {
         if (this.compactReply instanceof Error) throw this.compactReply;
         const result = this.compactReply;
         if (result.status === "unsupported") return result;
+        let item = "";
         this.write((log) => {
-          const item = log.compact();
+          item = log.compact();
           const at = log.events.findLastIndex((event) => event.type === "inbox");
           const asked = log.events[at] as Extract<SessionEvent, { type: "inbox" }>;
           if (options.key !== undefined)
             log.events[at] = { ...asked, item: { ...asked.item, key: options.key } };
+          this.compactions.push({ key: options.key ?? "", item });
+          if (this.compactHold === "queued") return;
+          this.#started.add(item);
           log.start(item);
+          if (this.compactHold === "running") return;
           if (result.status === "compacted") log.compaction(item, "summary");
           log.end(item, { value: result });
         });
+        if (this.compactHold !== undefined) return new Promise<CompactResult>(() => undefined);
         return result;
       },
       fork: unsupported,

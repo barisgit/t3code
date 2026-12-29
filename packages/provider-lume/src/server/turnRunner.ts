@@ -75,9 +75,17 @@ export interface LumeTurnRunnerContext extends Pick<
     string | undefined,
     ProviderAdapter.ProviderAdapterProtocolError | ProviderSelectionRefusedError
   >;
+  /** `input`'s picks reached lume, but its message was refused, so T3 never counts them as run. */
+  readonly refusedAfterSelect: (
+    input: Pick<ProviderAdapter.ProviderAdapterTurnInput, "modelSelection">,
+  ) => void;
   readonly messageText: (
     message: ProviderAdapter.ProviderAdapterTurnMessage,
-  ) => Effect.Effect<string, ProviderAdapter.ProviderAdapterProtocolError>;
+    inlineContextLength?: number,
+  ) => Effect.Effect<
+    string,
+    ProviderAdapter.ProviderAdapterProtocolError | ProviderSelectionRefusedError
+  >;
 }
 
 const userMessage = Effect.fnUntraced(function* (text: string, instructions?: string) {
@@ -749,7 +757,9 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       model = yield* context.select(turnInput);
       if (model !== undefined) records.setModel(model);
       if (focus === undefined) {
-        const text = yield* context.messageText(turnInput.message);
+        const text = yield* context
+          .messageText(turnInput.message, turnInput.inlineContextLength)
+          .pipe(Effect.tapError(() => Effect.sync(() => context.refusedAfterSelect(turnInput))));
         const instructions = buildRuntimeInstructions({
           harness: "lume",
           model: records.session.model ?? undefined,
@@ -1009,6 +1019,25 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     const stillWanted = () => {
       if (everything ? latest !== turn : active !== turn) throw new Error("the turn already ended");
     };
+    // lume knows a submission by an input's key only, so a compaction is stopped by its run.
+    const compaction =
+      source.kind === "sent"
+        ? (await session.inbox()).find(({ key, kind }) => kind === "compact" && key === source.key)
+        : undefined;
+    if (compaction !== undefined) {
+      stillWanted();
+      if (everything) {
+        await session.stop(STOPPED);
+        return "ended";
+      }
+      if (await cancelHeld(session)) return "ended";
+      stillWanted();
+      // Behind another client's run, which this Stop must not end; it is asked again.
+      if (compaction.status === "pending") throw new Error("the compaction has not started");
+      await session.abort();
+      if (turn.hold !== undefined) throw new Error("lume held the compaction before its abort");
+      return "ended";
+    }
     // A wake has no input of T3's: it stops the run the Session is running.
     const submission = source.kind === "sent" ? session.submission(source.key) : undefined;
     if ((await submission?.withdraw()) === "withdrawn") {
