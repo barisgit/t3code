@@ -34,6 +34,7 @@ describe("lume availability probe", () => {
         expect(status.auth.status).toBe("unknown");
         expect(status.supportedRuntimeModes).toEqual(["full-access"]);
         expect(status.showInteractionModeToggle).toBe(false);
+        expect(status.slashCommands.map(({ name }) => name)).toEqual(["compact"]);
         const disabled = yield* checkLumeProviderStatus(decode({ commandPath: "/missing/lu" }), {});
         expect(disabled.installed).toBe(false);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

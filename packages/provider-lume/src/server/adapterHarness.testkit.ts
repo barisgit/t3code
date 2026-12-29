@@ -173,6 +173,7 @@ type TurnOptions = {
   /** The run a restart cut off, which this turn continues. */
   readonly restarts?: RunId;
   readonly offer?: ProviderAdapter.ProviderAdapterTurnInput["onPromptOffer"];
+  readonly text?: string;
 };
 
 /** Starts a T3 turn, for an input lume may never show; `sendTurn` also waits for its run. */
@@ -195,7 +196,7 @@ export const startTurn = Effect.fnUntraced(function* (
       options.wake === undefined
         ? {
             messageId: MessageId.make(`message:lume:${ordinal}`),
-            text: "Hello lume",
+            text: options.text ?? "Hello lume",
             attachments: [],
             createdBy: "user",
             creationSource: "web",

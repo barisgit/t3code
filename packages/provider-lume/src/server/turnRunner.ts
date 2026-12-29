@@ -32,6 +32,7 @@ import {
 } from "./projection.ts";
 import type { LumeRecords } from "./records.ts";
 import type { LumeRegistration } from "./registration.ts";
+import { lumeCompactFocus } from "./slashCommands.ts";
 import {
   type LumeItemContext,
   type LumeRun,
@@ -742,15 +743,19 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     wakes.delete(turnInput.message.messageId);
     let input: Message | undefined;
     let model: string | undefined;
+    const focus = lumeCompactFocus(turnInput.message);
     if (!continuation && adopted === undefined) {
-      const text = yield* context.messageText(turnInput.message);
+      // A role picked with this message decides which skills it can name.
       model = yield* context.select(turnInput);
       if (model !== undefined) records.setModel(model);
-      const instructions = buildRuntimeInstructions({
-        harness: "lume",
-        model: records.session.model ?? undefined,
-      });
-      input = yield* userMessage(text, instructions);
+      if (focus === undefined) {
+        const text = yield* context.messageText(turnInput.message);
+        const instructions = buildRuntimeInstructions({
+          harness: "lume",
+          model: records.session.model ?? undefined,
+        });
+        input = yield* userMessage(text, instructions);
+      }
     }
     const sendKey = lumeSendKey(turnInput.attemptId, turnInput.message.messageId);
     const done = yield* Deferred.make<void>();
@@ -829,7 +834,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       else return adopted === undefined;
       return false;
     }).pipe(context.eventPermit.withPermits(1));
-    if (!sends || input === undefined) return;
+    if (!sends) return;
     const message = input;
 
     const failSend = Effect.fn("LumeTurnRunner.failSend")(function* (
@@ -863,6 +868,29 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     yield* (turnInput.onPromptOffer ?? Effect.void).pipe(
       Effect.tapError(() => failSend("T3 Code could not record this message's delivery.", true)),
     );
+    if (message === undefined) {
+      // It resolves with the compaction's result, whose turn the transcript shows meanwhile.
+      yield* lumeCall("session.compact", () =>
+        session.compact({ key: sendKey, ...(focus ? { focus } : {}) }),
+      ).pipe(
+        Effect.flatMap(({ status }) =>
+          status === "unsupported"
+            ? failSend("This lume session cannot compact its context.", true)
+            : Effect.void,
+        ),
+        Effect.catch((error) =>
+          Effect.promise(() => lookUpReceipt(sendKey)).pipe(
+            Effect.flatMap((receipt) =>
+              receipt.status === "admitted"
+                ? Effect.void
+                : failSend(error.detail, receipt.status === "absent"),
+            ),
+          ),
+        ),
+        Effect.forkIn(context.scope),
+      );
+      return;
+    }
     const submitted = yield* lumeCall("session.send", async () =>
       session.send(message, { key: sendKey }),
     ).pipe(

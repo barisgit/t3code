@@ -4,6 +4,8 @@ import {
   type AgentOpen,
   allScopes,
   type CatalogueModel,
+  type CompactOptions,
+  type CompactResult,
   type RecoverOutcome,
   type RoleCatalogue,
   type RunningSelection,
@@ -112,6 +114,9 @@ export class TestLumeSession {
   readonly firstWithdraw = this.#withdraw.promise;
   readonly completions: Array<{ readonly wait: string; readonly value: Json }> = [];
   readonly cancels: Array<{ readonly call: string; readonly reason: string }> = [];
+  readonly compacts: Array<CompactOptions> = [];
+  /** Set by a test: what a compaction answers, or the error it is refused with. */
+  compactReply: CompactResult | Error = { status: "unsupported" };
   /** The waits `ask` opened, by wait id: the run and Call key that answer them. */
   readonly #asked = new Map<string, { readonly item: string; readonly call: string }>();
 
@@ -422,7 +427,24 @@ export class TestLumeSession {
         this.status = "idle";
         return action === "cancel" ? { status: "cancelled" } : { status: "resumed" };
       },
-      compact: async () => ({ status: "unsupported" }),
+      compact: async (options = {}) => {
+        this.compacts.push(options);
+        this.#asks.notify();
+        if (this.compactReply instanceof Error) throw this.compactReply;
+        const result = this.compactReply;
+        if (result.status === "unsupported") return result;
+        this.write((log) => {
+          const item = log.compact();
+          const at = log.events.findLastIndex((event) => event.type === "inbox");
+          const asked = log.events[at] as Extract<SessionEvent, { type: "inbox" }>;
+          if (options.key !== undefined)
+            log.events[at] = { ...asked, item: { ...asked.item, key: options.key } };
+          log.start(item);
+          if (result.status === "compacted") log.compaction(item, "summary");
+          log.end(item, { value: result });
+        });
+        return result;
+      },
       fork: unsupported,
       abort: async () => {
         this.#refuseStop();
@@ -460,6 +482,11 @@ export class TestLumeHost {
   /** The `models` host-data topic. */
   models: ReadonlyArray<CatalogueModel> = [];
   roles: RoleCatalogue = { roles: [], presets: [] };
+  /** The skills `skill.list` names without a Session, and for one. */
+  skills: { user: ReadonlyArray<string>; session: ReadonlyArray<string> } = {
+    user: [],
+    session: [],
+  };
   readonly #fake = new FakeBackend({});
   #closeLatest: (() => Promise<void>) | undefined;
 
@@ -550,12 +577,25 @@ export class TestLumeHost {
     },
   };
 
+  readonly #actions: Backend["actions"] = {
+    ...this.#fake.actions,
+    run: (name, input, options) => {
+      if (name !== "skill.list") return this.#fake.actions.run(name, input, options);
+      const names = options?.session === undefined ? this.skills.user : this.skills.session;
+      return {
+        output: (async function* () {})(),
+        result: Promise.resolve(names.map((skill) => ({ name: skill }))),
+      };
+    },
+  };
+
   readonly backend: Backend = new Proxy(this.#fake, {
     get: (target, property) => {
       if (property === "sessions") return this.#sessions;
       if (property === "extension") return this.#extension;
       if (property === "host") return this.#host;
       if (property === "roles") return this.#roles;
+      if (property === "actions") return this.#actions;
       const value = Reflect.get(target, property) as unknown;
       return typeof value === "function" ? value.bind(target) : value;
     },
