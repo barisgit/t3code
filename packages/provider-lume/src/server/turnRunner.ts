@@ -1026,14 +1026,19 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         : undefined;
     if (compaction !== undefined) {
       stillWanted();
+      if (compaction.status === "pending") {
+        // It cannot be withdrawn, and `stop` would leave it for the Session's next input to start.
+        // So the queue goes on to it, and the Stop, asked again, ends it there. Another client's
+        // run ahead of it is ended only by a Stop for everything.
+        if (!(await cancelHeld(session)) && everything) await session.abort();
+        throw new Error("the compaction has not started");
+      }
       if (everything) {
         await session.stop(STOPPED);
         return "ended";
       }
       if (await cancelHeld(session)) return "ended";
       stillWanted();
-      // Behind another client's run, which this Stop must not end; it is asked again.
-      if (compaction.status === "pending") throw new Error("the compaction has not started");
       await session.abort();
       if (turn.hold !== undefined) throw new Error("lume held the compaction before its abort");
       return "ended";

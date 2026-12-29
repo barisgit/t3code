@@ -198,6 +198,35 @@ describe("lume slash commands", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("keeps a Stop for a compaction queued behind a held run", () =>
+    Effect.gen(function* () {
+      const { host, session, stop, ends } = yield* stopping("queued");
+      session.status = "held";
+      yield* runClock;
+      const fiber = yield* stop(false);
+      yield* Effect.promise(() => host.until(() => session.recovers.length > 0));
+      session.startCompaction();
+      yield* Effect.promise(() => host.until(() => session.aborted.length > 0));
+      yield* ends(fiber);
+      assert.deepEqual(session.recovers, ["cancel"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stops everything once a queued compaction's turn comes", () =>
+    Effect.gen(function* () {
+      const { host, session, stop, ends } = yield* stopping("queued");
+      yield* runClock;
+      const fiber = yield* stop(true);
+      // The run ahead is aborted, which lets lume start the compaction.
+      yield* Effect.promise(() => host.until(() => session.aborted.length > 0));
+      assert.deepEqual(session.stops, []);
+      session.startCompaction();
+      yield* Effect.promise(() => host.until(() => session.stops.length > 0));
+      yield* ends(fiber);
+      assert.equal(session.stops.length, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("stops everything of a Session that compacts", () =>
     Effect.gen(function* () {
       const { host, session, stop, ends } = yield* stopping("running");
