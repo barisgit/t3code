@@ -142,6 +142,10 @@ runs:
       run: |
         if [[ "$RUNNER_OS" == Windows ]]; then PATH="$(cygpath -S):$PATH"; fi
         vp install $INSTALL_ARGS
+        # Filtered jobs without the provider do not install the client build dependencies.
+        if [[ -d packages/provider-lume/node_modules/@repo/session-client ]]; then
+          vp run build:lume-client
+        fi
 
     - name: Save lockfile verification
       if: inputs.install == 'true' && steps.pnpm_verified.outputs.cache-hit != 'true'
