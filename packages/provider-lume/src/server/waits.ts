@@ -1,17 +1,16 @@
 import type { Json } from "@repo/data";
 import type { Session } from "@repo/session-model";
 import type { WaitPart } from "@repo/transcript";
+import type { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ExecutionNode,
   OrchestrationV2ProviderThread,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2TurnItem,
   OrchestrationV2UserInputQuestion,
-  ProviderSessionId,
-  ProviderUserInputAnswers,
-  ThreadId,
-} from "@t3tools/contracts";
-import { RuntimeRequestId } from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
+import { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";

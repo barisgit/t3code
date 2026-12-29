@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { sessionCursor } from "@repo/session-model";
 import { transcript } from "@repo/transcript";
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";

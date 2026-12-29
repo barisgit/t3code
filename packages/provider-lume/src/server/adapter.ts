@@ -1,16 +1,16 @@
 import { completeTranscript, type ConnectedClient } from "@repo/session-client";
 import type { AgentSession } from "@repo/session-model";
 import { transcript, transcriptView } from "@repo/transcript";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
-  type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
-  type ProviderInstanceId,
-  type RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

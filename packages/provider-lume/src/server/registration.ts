@@ -1,11 +1,8 @@
 import type { ConnectedClient, SessionWatch } from "@repo/session-client";
 import type { AgentOpen, AgentSession } from "@repo/session-model";
 import { transcript, type TranscriptView, transcriptView } from "@repo/transcript";
-import type {
-  OrchestrationV2ProviderThread,
-  ProviderSessionId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";

@@ -1,5 +1,6 @@
 import { ConnectError, type ConnectedClient } from "@repo/session-client";
-import { type ModelSelection, ServerProviderModel } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ServerProviderModel } from "@t3tools/contracts/server";
 import { assert, describe, it } from "@effect/vitest";
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,

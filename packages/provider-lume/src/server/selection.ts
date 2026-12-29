@@ -8,7 +8,9 @@ import type {
   SessionSelect,
 } from "@repo/session-model";
 import { modelSelection } from "@repo/session-model";
-import type { ModelCapabilities, ModelSelection, ServerProviderModel } from "@t3tools/contracts";
+import type { ModelCapabilities } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { createModelCapabilities, getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 
 import { INHERIT, LUME_AUTO, LUME_OPTIONS, normalizeLumeSelection } from "../modelSelection.ts";

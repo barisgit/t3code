@@ -1,6 +1,8 @@
 import { transcript, transcriptView } from "@repo/transcript";
 import type { RoleCatalogue } from "@repo/session-model";
-import type { ModelSelection, ProviderInstanceId, PickerSelection } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { PickerSelection } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Equal from "effect/Equal";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";

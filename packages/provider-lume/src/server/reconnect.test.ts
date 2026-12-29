@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { RemoteError } from "@repo/wire";
-import { EnvironmentId, MessageId, ProviderInstanceId, RunId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";

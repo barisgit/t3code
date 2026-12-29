@@ -5,7 +5,7 @@ import {
   type ProviderAdapterRuntimePolicy,
   type ProviderAdapterSessionRuntime,
 } from "@t3tools/provider-core/server/ProviderAdapter";
-import type { RuntimeMode } from "@t3tools/contracts";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 
 export function lumePolicyIsSupported(policy: {
   readonly runtimeMode: RuntimeMode;

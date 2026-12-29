@@ -1,11 +1,11 @@
 import type {
   ModelCapabilities,
-  ModelSelection,
-  PickerSelection,
   ProviderOptionDescriptor,
   ProviderOptionSelection,
-  ServerProviderModel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { PickerSelection } from "@t3tools/contracts/orchestrationV2";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 
 // Keep the durable model id used by existing threads and project defaults.
 export const LUME_AUTO = "default";

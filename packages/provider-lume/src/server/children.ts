@@ -1,16 +1,14 @@
 import { completeTranscript, type SessionWatch } from "@repo/session-client";
 import type { Selection } from "@repo/session-model";
 import { transcript, type TranscriptView, transcriptView, type ToolPart } from "@repo/transcript";
+import type { NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
-  type ModelSelection,
-  type NodeId,
   type OrchestrationV2AppThread,
   type OrchestrationV2TurnItem,
   type OrchestrationV2TurnItemStatus,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";

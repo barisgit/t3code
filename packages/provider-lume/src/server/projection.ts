@@ -8,12 +8,9 @@ import {
   type ToolPart,
   type TurnView,
 } from "@repo/transcript";
-import type {
-  MessageId,
-  OrchestrationV2TurnItemStatus,
-  RunAttemptId,
-  TurnTokenUsage,
-} from "@t3tools/contracts";
+import type { MessageId, RunAttemptId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItemStatus } from "@t3tools/contracts/orchestrationV2";
+import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import { compactDigest } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Predicate from "effect/Predicate";

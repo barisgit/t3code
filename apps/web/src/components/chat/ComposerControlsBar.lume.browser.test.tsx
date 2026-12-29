@@ -1,13 +1,9 @@
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { getAppModelOptionsForInstance } from "../../modelSelection";
-import { useState } from "react";
+import { createStore } from "zustand";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import "~/index.css";
@@ -100,8 +96,8 @@ it("shows the live native role and sends only the level clicked in the picker", 
   ];
   const selection = { instanceId, model: "test/astra", options };
   const edit = vi.fn();
+  const modelPickerOpen = createStore(() => false);
   function Footer() {
-    const [open, setOpen] = useState(false);
     return (
       <div className="flex w-full bg-background">
         <ComposerControlsBar
@@ -155,8 +151,7 @@ it("shows the live native role and sends only the level clicked in the picker", 
             ])
           }
           terminalOpen={false}
-          modelPickerOpen={open}
-          onModelPickerOpenChange={setOpen}
+          modelPickerOpen={modelPickerOpen}
           modelPickerIconClassName={undefined}
           getModelDisabledReason={() => null}
         />

@@ -1,4 +1,5 @@
-import { ProviderDriverKind, type OrchestrationV2Subagent } from "@t3tools/contracts";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { assert, describe, it } from "@effect/vitest";
 
 import { isUnsettledEndedSubagent } from "./subagentProjection.ts";

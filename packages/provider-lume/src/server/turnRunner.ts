@@ -2,7 +2,8 @@ import type { Message } from "@repo/data";
 import { ConnectError } from "@repo/session-client";
 import type { AgentSession, SessionInfo } from "@repo/session-model";
 import type { PersistentList, TranscriptView, TurnPart, TurnView } from "@repo/transcript";
-import type { MessageId, OrchestrationV2TurnItem, RunAttemptId, RunId } from "@t3tools/contracts";
+import type { MessageId, RunAttemptId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -847,13 +848,24 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         ...(promptDropped ? { promptDropped } : {}),
       });
     }, context.eventPermit.withPermits(1));
-    const submitted = yield* lumeCall("session.send", async () => {
+    const ready = yield* lumeCall("session.send", async () => {
       const session = await registration.session();
       // ACP does the same: an input sent behind a held run never runs, and T3 offers no choice.
       await cancelHeld(session);
-      return session.send(message, { key: sendKey });
+      return session;
     }).pipe(
       // Nothing was sent yet.
+      Effect.tapError((error) => failSend(error.detail, true)),
+      Effect.option,
+    );
+    if (ready._tag === "None") return;
+    const session = ready.value;
+    yield* (turnInput.onPromptOffer ?? Effect.void).pipe(
+      Effect.tapError(() => failSend("T3 Code could not record this message's delivery.", true)),
+    );
+    const submitted = yield* lumeCall("session.send", async () =>
+      session.send(message, { key: sendKey }),
+    ).pipe(
       Effect.tapError((error) => failSend(error.detail, true)),
       Effect.option,
     );

@@ -1,5 +1,5 @@
 import type { ToolPart } from "@repo/transcript";
-import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts";
+import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts/orchestrationV2";
 
 import { lumeShellCommand } from "./projection.ts";
 

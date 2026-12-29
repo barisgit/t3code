@@ -12,17 +12,18 @@ import type {
 } from "@repo/transcript";
 import type {
   NodeId,
-  OrchestrationV2ExecutionNode,
-  OrchestrationV2ProviderTurn,
-  OrchestrationV2TurnItem,
-  OrchestrationV2TurnItemStatus,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2TurnItem,
+  OrchestrationV2TurnItemStatus,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import type * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

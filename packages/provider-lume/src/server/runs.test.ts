@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { recordedAt } from "@repo/transcript/testing";
 import * as DateTime from "effect/DateTime";
-import { MessageId, ProviderSessionId, RunId } from "@t3tools/contracts";
+import { MessageId, ProviderSessionId, RunId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";

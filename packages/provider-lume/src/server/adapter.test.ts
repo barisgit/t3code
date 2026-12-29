@@ -1,8 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { recordedAt } from "@repo/transcript/testing";
 import { RemoteError } from "@repo/wire";
-import { ProviderSessionId } from "@t3tools/contracts";
+import { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { ProviderAdapterTurnStartError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 
@@ -14,6 +17,7 @@ import {
   itemOf,
   layerTest,
   open,
+  runIdOf,
   runtimePolicy,
   sendTurn,
   startTurn,
@@ -261,6 +265,36 @@ describe("LumeAdapterV2", () => {
       const terminal = yield* opened.takeEvent(isTerminal);
       assert.equal(terminal.status, "failed");
       assert.equal(terminal.failure?.message, "The model is down.");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("sends no input when its offer cannot be recorded", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const refused = yield* startTurn(opened, 1, {
+        offer: Effect.fail(
+          new ProviderAdapterTurnStartError({
+            driver: ProviderDriverKind.make("lume"),
+            threadId: THREAD_ID,
+            providerThreadId: opened.providerThread.id,
+            runId: runIdOf(1),
+            refusedBeforePrompt: true,
+          }),
+        ),
+      }).pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(refused));
+      assert.equal((yield* opened.takeEvent(isTerminal)).status, "failed");
+      assert.deepEqual(host.session().sends, []);
+
+      let sentBeforeOffer = -1;
+      yield* sendTurn(host, opened, 2, {
+        offer: Effect.sync(() => {
+          sentBeforeOffer = host.session().sends.length;
+        }),
+      });
+      assert.equal(sentBeforeOffer, 0);
+      assert.equal(host.session().sends.length, 1);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
