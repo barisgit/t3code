@@ -212,8 +212,8 @@ import {
 } from "./runFoldExpansion.ts";
 import { threadStreamHaptics } from "./threadStreamHaptics.ts";
 import {
-  automationRowId,
-  isAutomationMessage,
+  foldedMessageRowId,
+  isFoldedMessage,
   LoadEarlier,
   PendingGuestMessageRow,
   type TimelineActions,
@@ -237,7 +237,7 @@ import { resolveWorktreeSetupAnchorIndex } from "./worktreeSetupState.ts";
 // every native view (markdown text views included) on the main thread.
 const ENTRY_CELL_TYPES = [
   "user-message",
-  "automation-message",
+  "folded-message",
   "assistant-message",
   "run-fold",
   "thinking",
@@ -261,7 +261,7 @@ function entryCellType(entry: TimelineRow["entry"]): EntryCellType {
   switch (entry.type) {
     case "message":
       if (entry.message.role !== "user") return "assistant-message";
-      return isAutomationMessage(entry.message) ? "automation-message" : "user-message";
+      return isFoldedMessage(entry.message) ? "folded-message" : "user-message";
     case "run-fold":
     case "thinking":
     case "work-toggle":
@@ -416,7 +416,7 @@ function expandedIdsForEntry(
 ): ReadonlyArray<string> {
   if (expandedRows.size === 0) return NO_EXPANDED_ROWS;
   if (entry.type === "message") {
-    const rowId = automationRowId(entry.message.id);
+    const rowId = foldedMessageRowId(entry.message.id);
     return expandedRows.has(rowId) ? [rowId] : NO_EXPANDED_ROWS;
   }
   if (entry.type !== "activity-group") return NO_EXPANDED_ROWS;
