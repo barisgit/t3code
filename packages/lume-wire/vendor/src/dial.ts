@@ -9,8 +9,16 @@ import { type TransportLimits, wireLimits } from "./limits";
  * socket opens go out once it does, in order, and are held until then; the `WebSocket` global says
  * nothing of what it buffers after, so a sent frame counts as taken. A socket that cannot open
  * closes the connection with the reason, so the client's `connect` rejects with `unreachable`.
+ * `signal` cancels only the opening socket, discarding frames it has not sent.
  */
-export function dial(url: string, options: Partial<TransportLimits> = {}): Connection {
+export function dial(
+	url: string,
+	{
+		signal,
+		...options
+	}: Partial<TransportLimits> & { readonly signal?: AbortSignal | undefined } = {},
+): Connection {
+	signal?.throwIfAborted();
 	const limits = wireLimits(options);
 	const socket = new WebSocket(url);
 	const pending: { readonly text: string; readonly taken: () => void }[] = [];
@@ -33,7 +41,15 @@ export function dial(url: string, options: Partial<TransportLimits> = {}): Conne
 		},
 		limits,
 	);
+	// Unlike graceful close, cancellation must not wait for the upgrade or send a late hello.
+	const abort = () => {
+		pending.length = 0;
+		socket.close();
+		framed.ended();
+	};
+	signal?.addEventListener("abort", abort, { once: true });
 	socket.addEventListener("open", () => {
+		signal?.removeEventListener("abort", abort);
 		for (const { text, taken } of pending.splice(0)) {
 			socket.send(text);
 			taken();
@@ -45,6 +61,7 @@ export function dial(url: string, options: Partial<TransportLimits> = {}): Conne
 	});
 	// An `error` is always followed by `close`, which carries the reason.
 	socket.addEventListener("close", (closed) => {
+		signal?.removeEventListener("abort", abort);
 		framed.ended(closed.reason || `The socket to ${url} closed (${closed.code}).`);
 	});
 	return framed.connection;

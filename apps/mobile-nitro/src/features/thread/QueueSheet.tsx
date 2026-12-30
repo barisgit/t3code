@@ -57,6 +57,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { useMentionedModels } from "./mentionLinks.ts";
+import { useMessageSender } from "./messageSender.ts";
 import { useMissingWorkspace } from "./useThreadWorkspace.ts";
 
 type QueueTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
@@ -65,16 +66,25 @@ type QueueAction = "steer" | "edit" | "moveUp" | "moveDown" | "remove";
 
 const targetAtom = Atom.make<QueueTarget | null>(null).pipe(Atom.keepAlive);
 
-function QueuedAutomationSender(props: {
+/** Names the automation or agent that queued a message, as the timeline does. */
+function QueuedSender(props: {
   readonly environmentId: EnvironmentId;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
+  /** Set when another agent sent it. */
+  readonly agentMessage: Parameters<typeof useMessageSender>[1];
 }) {
   const theme = useTheme();
   const m = useMessages();
   const taskTitle = useScheduledTaskTitle(props.environmentId, props.scheduledTaskId);
+  const agent = useMessageSender(props.environmentId, props.agentMessage);
+  const fromAgent = props.agentMessage !== undefined;
   return (
     <View layout={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-      <Icon name="calendar.badge.clock" size={11} color={theme.muted} />
+      <Icon
+        name={fromAgent ? "bubble.left.and.bubble.right" : "calendar.badge.clock"}
+        size={11}
+        color={theme.muted}
+      />
       <Text
         fontSize={11}
         fontWeight="medium"
@@ -83,7 +93,7 @@ function QueuedAutomationSender(props: {
         iosRenderer="label"
         layout={{ flexShrink: 1 }}
       >
-        {taskTitle ?? m(msg("Automation"))}
+        {fromAgent ? agent.title || m(msg("Agent")) : (taskTitle ?? m(msg("Automation")))}
       </Text>
     </View>
   );
@@ -287,10 +297,11 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
                 }}
               >
                 <View layout={{ flex: 1, gap: 2 }}>
-                  {attribution === "automation" ? (
-                    <QueuedAutomationSender
+                  {attribution === "automation" || attribution === "agent" ? (
+                    <QueuedSender
                       environmentId={target.environmentId}
                       scheduledTaskId={presentation?.scheduledTaskId}
+                      agentMessage={attribution === "agent" ? (message ?? undefined) : undefined}
                     />
                   ) : attribution === "t3code" ? (
                     <Text fontSize={11} fontWeight="medium" color={theme.muted}>

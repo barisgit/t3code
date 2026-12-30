@@ -1,7 +1,8 @@
 // Plain data shared by every layer: JSON and schemas with a data form, messages with ids, the tool
 // offer, declaration tokens, steps, turns, loop events and tool results, and the general helpers
-// over them (ids, media sniffing, byte formats, asset limits). It loads no other workspace and does
-// no IO, so a client, a store or a native binding reads these shapes without a layer above.
+// over them (ids, media sniffing, byte formats, line paging, output cuts, asset limits). It loads
+// no other workspace and does no IO, so a client, a store or a native binding reads these shapes without a
+// layer above.
 
 export {
 	ASSET_INLINE_MAX_BYTES,
@@ -63,6 +64,23 @@ export {
 	type UserPart,
 	user,
 } from "./message";
+export {
+	type CutFact,
+	type CutKeep,
+	clipUtf8,
+	cutFact,
+	cutOutput,
+	type OutputCut,
+	type OutputLimits,
+	renderCut,
+} from "./output-cut";
+export {
+	type PageRequest,
+	pageText,
+	READ_MAX_BYTES,
+	readFileTooLargeMessage,
+	type TextPage,
+} from "./paging";
 export { mediaChars, messageChars } from "./request-size";
 export {
 	dataSchema,
@@ -72,6 +90,7 @@ export {
 	type SchemaIssue,
 	type SchemaOptions,
 	type SchemaResult,
+	schemaProblem,
 	toJsonSchema,
 } from "./schema";
 export {

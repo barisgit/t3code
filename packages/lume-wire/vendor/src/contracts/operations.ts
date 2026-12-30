@@ -45,6 +45,7 @@ import type {
 	RunningSelection,
 	SendOptions,
 	SessionChange,
+	SessionEnvironment,
 	SessionEvent,
 	SessionInfo,
 	SessionOp,
@@ -72,7 +73,7 @@ import type { ErrorBody } from "../frames";
 /**
  * The protocol a hello names. A Session event stream can end with `lagged`, action output with a
  * `lagged` frame before its result, and an operation stream with a `lagged` failure; a Call its
- * body released (a service) reads `detached`, so a client tells it from work it waits on; a peer
+ * body detached (a service) reads `detached`, so a client tells it from work it waits on; a peer
  * speaking another version is refused before dispatch.
  */
 export const protocolVersion = 24;
@@ -124,6 +125,7 @@ type CatalogRequest<Op, A> = { readonly op: Op; readonly args: A };
 export type ClientRequest<Op extends ClientOp | HostDataOp, A> = Op extends
 	| "sessions.select"
 	| "sessions.rename"
+	| "sessions.environment"
 	? CatalogRequest<Op, A> & { readonly attachment: string }
 	: CatalogRequest<Op, A>;
 
@@ -375,6 +377,12 @@ export interface WireOperations {
 		"sessions.rename",
 		readonly [SessionRename],
 		SessionRenamed
+	>;
+	/** Answers once the backend took the declaration; its refusals repeat no name and no value. */
+	readonly "sessions.environment": ClientOperation<
+		"sessions.environment",
+		readonly [SessionEnvironment],
+		null
 	>;
 	/** Answers once every change of the pass settled; a refused change is listed, not an error. */
 	readonly "extensions.reload": ClientOperation<

@@ -3,7 +3,7 @@
 // as a snapshot one process folds and another carries on.
 
 import { type Snapshot, type Watcher, watch } from "@repo/fold";
-import type { SessionEvent } from "@repo/session-model";
+import type { InputPresentation, SessionEvent } from "@repo/session-model";
 import { transcript } from "./fold";
 import type { TranscriptState } from "./state";
 import { transcriptView } from "./view";
@@ -15,7 +15,13 @@ export {
 	TOOL_OUTPUT_LIMIT_BYTES,
 	TOOL_VALUE_OMISSION_LIMIT_BYTES,
 } from "./bound";
-export { humanInput, inputTexts } from "./facts/input";
+export {
+	humanInput,
+	inputTexts,
+	sentPresentation,
+	shownInput,
+	validInputPresentation,
+} from "./facts/input";
 export { LIVE_THINKING_LIMIT_BYTES } from "./facts/thinking";
 export { type WaitPhase, waitMachine } from "./facts/waits";
 export { isFinished } from "./finished";
@@ -32,6 +38,7 @@ export {
 	type RunPhase,
 	runMachine,
 } from "./machines";
+export { laterTextCall, stepTexts } from "./response";
 export type { TranscriptState } from "./state";
 export { transcriptView } from "./view";
 export type {
@@ -39,9 +46,10 @@ export type {
 	ContextUse,
 	DeliveryPart,
 	InputPart,
-	InputPresentation,
 	LinkedRunView,
 	LiveThinking,
+	MeasuredCompaction,
+	MeasuredCompactions,
 	ModelUse,
 	NoticePart,
 	ReasoningPart,
@@ -64,6 +72,7 @@ export {
 	transcriptPrefix,
 	transcriptUnitBytes,
 } from "./window/pages";
+export type { InputPresentation };
 
 /** A transcript a reader feeds with one Session's events, from `from` when the fold loads it. */
 export function watchTranscript(

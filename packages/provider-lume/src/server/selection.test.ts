@@ -90,6 +90,7 @@ describe("lume model selection", () => {
     const { models } = withCatalogue();
     const main = { id: "main", name: "Main", color: "sky", model: "anthropic/fast#low" };
     const snapshot = lumeProviderModels({
+      skills: [],
       models,
       presets: [{ ...main, id: "lean", name: "Lean", role: "main" }],
       roles: [
@@ -112,6 +113,7 @@ describe("lume model selection", () => {
     const { models } = withCatalogue();
     const main = { id: "main", name: "Main", color: "sky", model: "anthropic/fast#low" };
     const snapshot = lumeProviderModels({
+      skills: [],
       models,
       presets: [{ ...main, id: "lean", name: "Lean", role: "main" }],
       roles: [
@@ -168,6 +170,7 @@ describe("lume model selection", () => {
   it("keeps a retired preset and an unoffered level explicit, resettable and independent", () => {
     const { models } = withCatalogue();
     const snapshot = lumeProviderModels({
+      skills: [],
       models,
       presets: [{ id: "lean", name: "Lean", role: "main" }],
       roles: [
@@ -211,6 +214,7 @@ describe("lume model selection", () => {
 
   it("keeps a pin shown and resettable after the catalogue drops its last choice of that kind", () => {
     const snapshot = lumeProviderModels({
+      skills: [],
       models: [{ ref: "openai/plain", provider: "openai", name: "Plain", thinking: [] }],
       presets: [],
       roles: [],
@@ -607,7 +611,12 @@ describe("lume model selection", () => {
       assert.deepEqual(await readLumeCatalog(client, read), read, part);
     }
     failing.add("models").add("roles");
-    assert.deepEqual(await readLumeCatalog(client), { models: [], presets: [], roles: [] });
+    assert.deepEqual(await readLumeCatalog(client), {
+      models: [],
+      presets: [],
+      roles: [],
+      skills: [],
+    });
   });
 
   it("decodes saved model aliases without listing them", () => {

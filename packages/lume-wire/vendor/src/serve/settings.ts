@@ -1,6 +1,7 @@
 import { isJsonValue } from "@repo/data";
 import { type SettingsIssue, SettingsRejected } from "@repo/session-model";
 import { jsonBytes } from "../connection";
+import { secretOperations } from "../envelope";
 import type { ErrorBody, Response } from "../frames";
 import { untilAborted } from "./abort";
 import type { Caller, Dispatched, Frame } from "./dispatch";
@@ -8,7 +9,7 @@ import type { Backend } from "./reach";
 
 /** Classify secret-bearing requests before looking at any value. */
 export function needsProtection(backend: Backend, request: Dispatched): boolean {
-	if (request.op === "accounts.answer" || request.op === "extension.signInAnswer") return true;
+	if (secretOperations.has(request.op)) return true;
 	if (request.op !== "settings.set" || backend.settings === undefined) return false;
 	if (backend.isSecretSetting === undefined) return true;
 	const input: unknown = request.args[0];

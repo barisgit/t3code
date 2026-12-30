@@ -29,6 +29,7 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { type LumeAdapterV2DriverEnv, makeLumeAdapterV2 } from "./adapter.ts";
 import type { LumeCatalog } from "./selection.ts";
+import { lumeSlashCommands } from "./slashCommands.ts";
 import {
   buildInitialLumeProviderSnapshot,
   checkLumeProviderStatus,
@@ -122,6 +123,7 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
               : publishSnapshot({
                   ...snapshot,
                   models: lumeSnapshotModels(settings.provider, read),
+                  slashCommands: lumeSlashCommands(read.skills),
                 }),
           ),
         ),

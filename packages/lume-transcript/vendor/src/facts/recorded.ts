@@ -27,6 +27,7 @@ import { stepResponse } from "../response";
 import type { RecordPart, TranscriptState } from "../state";
 import { changed } from "../turns";
 import type { ContextUse, DeliveryPart, ModelUse, RecordedUsage } from "../view-types";
+import { compactedAt, measuredBy } from "./measured";
 
 // What an agent Session's runs spent and chose beside their parts: the usage and cost of each
 // recorded model Step, summed per run and for the Session as running sums, so a step costs the
@@ -52,22 +53,23 @@ export function recordedModelStep(
 	const response = conversation && stepResponse(state, record, seq);
 	const step = recordedMeta(record.value);
 	if (step === undefined) return response;
-	const { model, usage, cost, answered } = step;
+	const { model, answered } = step;
 	if (conversation) {
 		if (model !== undefined) state.model = model;
 		// Context is the last answered invocation, never the spend of an unsuccessful retry.
 		if (answered) {
 			delete state.context;
-			if (model !== undefined && usage?.inputTokens !== undefined)
-				state.context = { model: model.model, inputTokens: usage.inputTokens };
+			if (model !== undefined && step.usage?.inputTokens !== undefined)
+				state.context = { model: model.model, inputTokens: step.usage.inputTokens };
+			measuredBy(state, step.usage);
 		}
 	}
-	addSpend(state, usage, cost);
-	const spend = usage !== undefined || cost !== undefined;
+	addSpend(state, step);
+	const spend = step.usage !== undefined || step.cost !== undefined || step.unpriced;
 	if (spend) {
 		const run = heldRun(state, record.run);
 		if (run !== undefined) {
-			addSpend(run, usage, cost);
+			addSpend(run, step);
 			changed(state, run);
 		}
 	}
@@ -130,6 +132,7 @@ export function agentEntry(
 	const name = typeof data?.name === "string" ? data.name : undefined;
 	const after = compactedContext(state, data);
 	if (after !== undefined) state.context = after;
+	compactedAt(state, item, id);
 	const added = addPart(state, item, seq, {
 		kind: "compaction",
 		id,
@@ -232,6 +235,8 @@ interface RecordedMeta {
 	readonly model?: ModelUse;
 	readonly usage?: RecordedUsage;
 	readonly cost?: Cost;
+	/** It recorded usage without a price, or a cost it says is unknown. */
+	readonly unpriced: boolean;
 	readonly answered: boolean;
 }
 
@@ -260,6 +265,7 @@ function recordedMeta(value: Json | undefined): RecordedMeta | undefined {
 		...(model === undefined ? {} : { model }),
 		...(usage === undefined ? {} : { usage }),
 		...(cost === undefined ? {} : { cost }),
+		unpriced: cost === undefined && (usage !== undefined || price?.complete === false),
 		answered: step?.stop !== "error" && step?.stop !== "aborted",
 	};
 }
@@ -292,20 +298,21 @@ function sum(before: RecordedUsage | undefined, usage: RecordedUsage): RecordedU
 }
 
 /**
- * Before the first price, existing usage proves some usage was unpriced. After it, Cost.complete
- * retains that fact. Both fields are already snapshotted, so no separate durable flag is needed.
+ * Cost stays absent until a price is in, so `unpriced` holds what came before it: a call may record
+ * an unknown cost and no usage to infer it from. Once there is a cost, `complete` retains it.
  */
 function addSpend(
-	holder: Pick<TranscriptState, "usage" | "cost">,
-	usage: RecordedUsage | undefined,
-	cost: Cost | undefined,
+	holder: Pick<TranscriptState, "usage" | "cost" | "unpriced">,
+	{ usage, cost, unpriced }: Pick<RecordedMeta, "usage" | "cost" | "unpriced">,
 ): void {
-	const complete = holder.cost?.complete ?? holder.usage === undefined;
 	if (usage !== undefined) holder.usage = sum(holder.usage, usage);
-	if (cost !== undefined)
-		holder.cost = { usd: (holder.cost?.usd ?? 0) + cost.usd, complete: complete && cost.complete };
-	else if (usage !== undefined && holder.cost !== undefined)
-		holder.cost = { ...holder.cost, complete: false };
+	if (unpriced) holder.unpriced = true;
+	if (cost === undefined && holder.cost === undefined) return;
+	holder.cost = {
+		usd: (holder.cost?.usd ?? 0) + (cost?.usd ?? 0),
+		complete:
+			(holder.cost?.complete ?? true) && (cost?.complete ?? true) && holder.unpriced !== true,
+	};
 }
 
 function objectOf(value: Json | undefined): JsonObject | undefined {

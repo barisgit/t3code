@@ -5,6 +5,7 @@ import type {
 	CallStatus,
 	CompactResult,
 	Delivery,
+	InputPresentation,
 	Selection,
 	SessionStatus,
 	WaitInfo,
@@ -104,10 +105,12 @@ export interface TurnView {
 	readonly endedAt?: string;
 	/**
 	 * What its own run's recorded model steps used and cost, summed; absent until a step that
-	 * reports them is in. `cost.complete` is false if any recorded usage lacks a price.
+	 * reports them is in. `cost.complete` is false if any of them lacks a price.
 	 */
 	readonly usage?: RecordedUsage;
 	readonly cost?: Cost;
+	/** What its own run's compactions measured (`MeasuredCompactions`); absent until one is in. */
+	readonly measuredCompactions?: MeasuredCompactions;
 	/**
 	 * Its own run's parts in log order: a tool or wait Call at its first record, a joined steer at its
 	 * consumption, a text at its first recorded batch, or until one is in, just after the entries
@@ -162,6 +165,7 @@ export interface LinkedRunView {
 	readonly endedAt?: string;
 	readonly usage?: RecordedUsage;
 	readonly cost?: Cost;
+	readonly measuredCompactions?: MeasuredCompactions;
 	readonly parts: PersistentList<TurnPart>;
 	readonly thinking?: readonly LiveThinking[];
 	readonly degraded?: Degraded;
@@ -288,16 +292,6 @@ export interface WaitPart {
 	readonly degraded?: Degraded;
 }
 
-/** Context offsets are half-open UTF-16 ranges local to one text part. */
-export interface InputPresentation {
-	/** The parent-issued opening task, not a human message. */
-	readonly task?: true;
-	/** The exact historical Call. The input may be shown without its original page. */
-	readonly report?: { readonly record: string };
-	readonly source?: string;
-	readonly context?: readonly { readonly start: number; readonly end: number }[];
-}
-
 /** An input the run joined at a step boundary: a steer, which opens no turn of its own. */
 export interface InputPart {
 	readonly kind: "input";
@@ -368,4 +362,17 @@ export interface CompactionPart {
 	readonly name?: string;
 	/** Verbatim recorded context edit, including replaced IDs and replacement messages. */
 	readonly edit?: JsonObject;
+}
+
+/**
+ * What a run's compactions did to the context as the provider counted it, by the id of their part.
+ * One is in once a later step answers and reports its input, before any later compaction.
+ */
+export type MeasuredCompactions = Readonly<Record<string, MeasuredCompaction>>;
+
+export interface MeasuredCompaction {
+	/** The input and reply of the last answered step before it; absent when none was counted. */
+	readonly before?: number;
+	/** The input of the first answered step after it. */
+	readonly after: number;
 }

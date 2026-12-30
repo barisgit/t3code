@@ -20,7 +20,13 @@ import {
 	type TranscriptState,
 } from "./state";
 import { showAll } from "./turns";
-import type { ContextUse, ModelUse, RecordedUsage, TurnPart } from "./view-types";
+import type {
+	ContextUse,
+	MeasuredCompactions,
+	ModelUse,
+	RecordedUsage,
+	TurnPart,
+} from "./view-types";
 
 // The transcript state as JSON, for a snapshot. What follows from the rest (change counts, the
 // texts of an open run, which its reader holds, the parts and the turns, the open turns and their
@@ -41,7 +47,10 @@ interface SavedWide {
 	readonly waits?: readonly (readonly [string, { readonly run: string; readonly id: string }])[];
 	readonly usage?: RecordedUsage;
 	readonly cost?: Cost;
+	readonly unpriced?: true;
 	readonly context?: ContextUse;
+	readonly measured?: number;
+	readonly unmeasured?: TranscriptState["unmeasured"];
 	readonly model?: ModelUse;
 	readonly selection?: JsonObject;
 	readonly selected?: Selection;
@@ -59,7 +68,9 @@ interface SavedRun {
 	readonly endedAt?: string;
 	readonly usage?: RecordedUsage;
 	readonly cost?: Cost;
+	readonly unpriced?: true;
 	readonly compaction?: CompactResult;
+	readonly measuredCompactions?: MeasuredCompactions;
 	readonly records: readonly PartRecord[];
 	readonly stream?: Json;
 	/** Slots with settled content, plus every remaining slot when the run has ended. */
@@ -87,8 +98,11 @@ export function savedWide(state: TranscriptState): SavedWide {
 		...(state.waits.size === 0 ? {} : { waits: [...state.waits] }),
 		...(state.usage === undefined ? {} : { usage: state.usage }),
 		...(state.cost === undefined ? {} : { cost: state.cost }),
+		...(state.unpriced === undefined ? {} : { unpriced: state.unpriced }),
 		...(state.model === undefined ? {} : { model: state.model }),
 		...(state.context === undefined ? {} : { context: state.context }),
+		...(state.measured === undefined ? {} : { measured: state.measured }),
+		...(state.unmeasured === undefined ? {} : { unmeasured: state.unmeasured }),
 		...(state.selection === undefined ? {} : { selection: state.selection }),
 		...(state.selected === undefined ? {} : { selected: state.selected }),
 	};
@@ -100,7 +114,7 @@ export function savedWide(state: TranscriptState): SavedWide {
  */
 export function saveRun(run: RunRecord, parts?: readonly TurnPart[]): SavedRun {
 	const { item, turn, link, phase, degraded, startedAt, endedAt, usage, cost } = run;
-	const { stream, compaction } = run;
+	const { stream, compaction, measuredCompactions, unpriced } = run;
 	const { records, texts } = parts === undefined ? run : sourcesOf(run, parts);
 	const savedTexts = stream === undefined ? texts : texts.filter((text) => text.settled);
 	return {
@@ -113,8 +127,10 @@ export function saveRun(run: RunRecord, parts?: readonly TurnPart[]): SavedRun {
 		...(endedAt === undefined ? {} : { endedAt }),
 		...(usage === undefined ? {} : { usage }),
 		...(cost === undefined ? {} : { cost }),
+		...(unpriced === undefined ? {} : { unpriced }),
 		records: records.map(withoutLive),
 		...(compaction === undefined ? {} : { compaction }),
+		...(measuredCompactions === undefined ? {} : { measuredCompactions }),
 		...(stream === undefined ? {} : { stream: stream.save() }),
 		...(savedTexts.length === 0 ? {} : { texts: savedTexts.map(saveText) }),
 	};
@@ -193,8 +209,11 @@ function loadWide(state: TranscriptState, data: SavedWide): void {
 	for (const [id, target] of data.waits ?? []) state.waits.set(id, target);
 	if (data.usage !== undefined) state.usage = data.usage;
 	if (data.cost !== undefined) state.cost = data.cost;
+	if (data.unpriced !== undefined) state.unpriced = data.unpriced;
 	if (data.model !== undefined) state.model = data.model;
 	if (data.context !== undefined) state.context = data.context;
+	if (data.measured !== undefined) state.measured = data.measured;
+	if (data.unmeasured !== undefined) state.unmeasured = data.unmeasured;
 	if (data.selection !== undefined) state.selection = data.selection;
 	if (data.selected !== undefined) state.selected = data.selected;
 }
@@ -214,7 +233,7 @@ function loadRun(saved: SavedRun): RunRecord | undefined {
 	const stream = saved.stream === undefined ? undefined : StreamedTextReader.load(saved.stream);
 	if (saved.stream !== undefined && stream === undefined) return undefined;
 	const { item, turn, link, phase, degraded, startedAt, endedAt, usage, cost } = saved;
-	const { records, texts, compaction } = saved;
+	const { records, texts, compaction, measuredCompactions, unpriced } = saved;
 	const byId = new Map(records.map(({ part }, index) => [part.id, index]));
 	const savedTexts = (texts ?? []).map(
 		(text): TextRecord => ({ ...text, at: text.at ?? Number.POSITIVE_INFINITY }),
@@ -234,8 +253,10 @@ function loadRun(saved: SavedRun): RunRecord | undefined {
 		...(endedAt === undefined ? {} : { endedAt }),
 		...(usage === undefined ? {} : { usage }),
 		...(cost === undefined ? {} : { cost }),
+		...(unpriced === undefined ? {} : { unpriced }),
 		records: [...records],
 		...(compaction === undefined ? {} : { compaction }),
+		...(measuredCompactions === undefined ? {} : { measuredCompactions }),
 		byId,
 		...(stream === undefined ? {} : { stream }),
 		texts: loaded,

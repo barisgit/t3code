@@ -18,8 +18,8 @@ import type {
 	CompleteOutcome,
 	ResolveOutcome,
 	WaitInfo,
-} from "./calls";
-import type { InboxItem, Receipt, SendOptions } from "./inbox";
+} from "./calls/calls";
+import type { InboxItem, Receipt, RequestedCompaction, SendOptions } from "./inbox";
 
 /**
  * `waiting`: every Call the run left unfinished awaits an answer from outside (a wait, a clock, a
@@ -68,7 +68,7 @@ export interface SessionInfo {
 	/** On a held Session's handle, or a reader in the kernel holding it, why it is held, when that
 	 * is known. Absent from catalog rows. */
 	readonly heldReason?: RecoverHoldReason;
-	/** Idle, with pending items no run takes before a new input; from a handle or a reader only. */
+	/** Idle, with pending items no run takes before a new input, or the answer to a wait opened outside a run since the stop that holds them back; from a handle or a reader only. */
 	readonly heldBack?: true;
 	readonly parent?: string;
 	readonly meta?: Json;
@@ -404,10 +404,11 @@ export interface PageOptions {
 	readonly bytes?: number;
 }
 
-/** What `Session.compact` is asked: a Session-unique `key`, and a `focus` to keep in view. */
+/** What `Session.compact` is asked: a Session-unique `key`, a `focus` to keep in view, and why. */
 export interface CompactOptions {
 	readonly key?: string;
 	readonly focus?: string;
+	readonly reason?: RequestedCompaction;
 }
 
 export type CompactResult =
@@ -539,9 +540,11 @@ export interface Session<I = Json, O = Json> {
 	cancelCall(callId: string, reason: string): Promise<CancelCallOutcome>;
 	/**
 	 * Stops the Session and every agent it owns: its open Calls are cancelled (their owned
-	 * children stopped, no report of them given), the late results it has not accepted are
-	 * withdrawn and its run ends with `reason`, so nothing of the stop wakes it. It resolves once
-	 * the stop is carried out; input sent later starts a run as usual.
+	 * children stopped, no report of them given), the late results of its work it has not accepted
+	 * are withdrawn and its run ends with `reason`, so nothing of the stop wakes it. What agents
+	 * that already answered left running stops too, where this process holds them. It resolves once
+	 * the stop is carried out; input sent later starts a run as usual, which also takes what a
+	 * person answered before the stop; so does a run that a later answer starts.
 	 */
 	stop(reason: string): Promise<void>;
 	/**

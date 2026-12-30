@@ -149,11 +149,16 @@ function times(run: RunRecord | undefined): Pick<LinkedRunView, "startedAt" | "e
 	};
 }
 
-/** What a run's counted steps used and cost, as a view shows them. */
-function spent(run: RunRecord | undefined): Pick<LinkedRunView, "usage" | "cost"> {
+/** What a run's counted steps used and cost and its compactions measured, as a view shows them. */
+function spent(
+	run: RunRecord | undefined,
+): Pick<LinkedRunView, "usage" | "cost" | "measuredCompactions"> {
 	return {
 		...(run?.usage === undefined ? {} : { usage: run.usage }),
 		...(run?.cost === undefined ? {} : { cost: run.cost }),
+		...(run?.measuredCompactions === undefined
+			? {}
+			: { measuredCompactions: run.measuredCompactions }),
 	};
 }
 

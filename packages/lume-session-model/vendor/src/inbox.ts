@@ -10,6 +10,24 @@ export interface SendOptions {
 	readonly key?: string;
 }
 
+/** Display hints of one text of an input. Its ranges are half-open UTF-16 offsets into that text. */
+export interface InputPresentation {
+	/** The parent-issued opening task, not a human message. */
+	readonly task?: true;
+	/** The exact historical Call. The input may be shown without its original page. */
+	readonly report?: { readonly record: string };
+	/** Who the text is from, as a reader is shown it; absent for a person's. */
+	readonly source?: string;
+	/** What was added for the model, which a reader is not shown as the message. */
+	readonly context?: readonly { readonly start: number; readonly end: number }[];
+}
+
+/**
+ * Why a Session was asked to compact: `manual`, when absent, for a person or a program that wants
+ * it now, `idle` because nobody is working in it.
+ */
+export type RequestedCompaction = "manual" | "idle";
+
 /**
  * One durable inbox item. Every input, wait answer, late tool result and requested compaction
  * arrives here.
@@ -29,6 +47,8 @@ export type InboxItem = {
 			readonly kind: "input";
 			readonly delivery: Delivery;
 			readonly input: Json;
+			/** Display hints, one per text of `input`, from the code that sent it; none from a client. */
+			readonly presentation?: readonly InputPresentation[];
 			/** How it came (in process, a client connection, a source), whoever sent it. */
 			readonly transport: string;
 	  }
@@ -54,9 +74,13 @@ export type InboxItem = {
 	  }
 	/**
 	 * A `compact()` request: run by the harness's compaction in its turn, like an input, with the
-	 * caller's `focus` text verbatim.
+	 * caller's `focus` text and `reason` verbatim.
 	 */
-	| { readonly kind: "compact"; readonly focus?: string }
+	| {
+			readonly kind: "compact";
+			readonly focus?: string;
+			readonly reason?: RequestedCompaction;
+	  }
 );
 
 /** Durable admission: the item is in the inbox. */

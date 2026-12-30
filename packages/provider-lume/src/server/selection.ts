@@ -14,6 +14,7 @@ import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { createModelCapabilities, getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 
 import { INHERIT, LUME_AUTO, LUME_OPTIONS, normalizeLumeSelection } from "../modelSelection.ts";
+import { readLumeSkills } from "./slashCommands.ts";
 
 /** A parentless role as it resolves under `preset`, or with no preset when the host has none. */
 export type LumeRoleChoice = RoleChoice & { readonly preset?: string };
@@ -26,6 +27,8 @@ export interface LumeCatalog {
   readonly models: ReadonlyArray<CatalogueModel>;
   readonly presets: ReadonlyArray<PresetChoice>;
   readonly roles: ReadonlyArray<LumeRoleChoice>;
+  /** The user's skills by name, for the slash menu. */
+  readonly skills: ReadonlyArray<string>;
 }
 
 /** The parts of `sessions.select` a picker entry chooses; the Session is added when applied. */
@@ -61,8 +64,11 @@ export async function readLumeCatalog(
   } catch {
     if (last) models = [...last.models];
   }
-  const listed = await client.roles.catalogue({}).catch(() => undefined);
-  if (!listed) return { models, presets: last?.presets ?? [], roles: last?.roles ?? [] };
+  const [listed, skills] = await Promise.all([
+    client.roles.catalogue({}).catch(() => undefined),
+    readLumeSkills(client).catch(() => last?.skills ?? []),
+  ]);
+  if (!listed) return { models, presets: last?.presets ?? [], roles: last?.roles ?? [], skills };
   const { presets, roles } = listed;
   const underPresets = await Promise.all(
     presets.map(({ id: preset }) =>
@@ -76,6 +82,7 @@ export async function readLumeCatalog(
     models,
     presets,
     roles: [...roles, ...underPresets.flat()],
+    skills,
   };
 }
 

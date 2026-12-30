@@ -4,6 +4,7 @@
 // operation, so a method left out does not compile. A host is the backend in the server; tests
 // supply a fake.
 import {
+	checkedEnvironment,
 	checkedSessionQuery,
 	checkedSessionSummary,
 	closeScope,
@@ -218,6 +219,19 @@ const clientOps: {
 			throw new RemoteError("unavailable", "This backend does not rename Sessions.");
 		yield { id, value: json(await untilAborted(rename(input), signal)) };
 	},
+	async *"sessions.environment"(
+		{ id, args: [input], attachment },
+		{ backend, reach, signal, attachments },
+	) {
+		if (!(await reach(input.session))) return yield refused(id, input.session);
+		attachments.find(input.session, attachment);
+		checkedEnvironment(input.variables);
+		const { environment } = backend.sessions;
+		if (environment === undefined)
+			throw new RemoteError("unavailable", "This backend takes no environment.");
+		await untilAborted(environment(input), signal);
+		yield { id, value: null };
+	},
 	async *"data.list"({ id, args }, { backend, signal }) {
 		const prefix: unknown = args[0]?.prefix;
 		if (prefix !== undefined && typeof prefix !== "string")
@@ -314,6 +328,8 @@ function clientFrame(request: Request & ClientFrame, at: Caller): AsyncGenerator
 		case "sessions.select":
 			return clientOps[request.op](request, at);
 		case "sessions.rename":
+			return clientOps[request.op](request, at);
+		case "sessions.environment":
 			return clientOps[request.op](request, at);
 		case "extensions.reload":
 			return clientOps[request.op](request, at);

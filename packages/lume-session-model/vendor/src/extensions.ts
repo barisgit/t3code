@@ -186,8 +186,10 @@ export interface ReportedProblem {
  * `kind` says what found it and is open: a host may add kinds, so a reader shows a kind it does
  * not know by its `message`. Known kinds are the planner's (`missing`, `incompatible`, `blocked`,
  * `disabled`, `selection`, `conflict`, `cycle`, `recommended`), the host's (`load` when its code
- * could not be loaded or activated, `withheld` when the host withheld a grant it requires) and
- * the extension's own (`reported`).
+ * could not be loaded or activated, `withheld` when the host withheld a grant it requires,
+ * `claimed` when another contribution holds the key of one of its own, `replaced` when another
+ * extension replaces the same operation, with one message on each of them) and the extension's own
+ * (`reported`).
  */
 export interface HostExtensionProblem extends ReportedProblem {
 	readonly kind: string;

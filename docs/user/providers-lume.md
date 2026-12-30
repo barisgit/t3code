@@ -99,6 +99,10 @@ runs on the session's current choice.
 - A subagent stays running while it waits for its own background work, and runs again when its
   parent gives it another task. A question it asks appears on the parent thread under its name, and
   its card shows Waiting until you answer.
+- Typing `/` lists `/compact [what to keep in view]`, which runs lume's own compaction, and
+  `/skill:<name> [arguments]` for each of your user skills. The skills appear once T3 Code reaches
+  the lume host. A skill of the thread's project works when typed but is not listed. A skill the
+  thread's role does not select is refused before anything is sent.
 - Compactions appear as compaction items.
 - Work lume starts without a T3 Code message (a background result arriving, an answered question,
   another client's message or compaction) continues the thread as a new turn.

@@ -16,6 +16,7 @@ import {
   type ProviderProbeResult,
 } from "@t3tools/provider-core/server/snapshotProbe";
 import { type LumeCatalog, lumeCustomModelCapabilities, lumeProviderModels } from "./selection.ts";
+import { lumeSlashCommands } from "./slashCommands.ts";
 
 /** Auto and real models share the host's preset and role controls. */
 export const lumeSnapshotModels = (settings: LumeSettings, catalog: LumeCatalog | undefined) =>
@@ -39,6 +40,7 @@ function snapshot(settings: LumeSettings, checkedAt: string, probe: ProviderProb
     enabled: settings.enabled,
     checkedAt,
     models: lumeSnapshotModels(settings, undefined),
+    slashCommands: lumeSlashCommands([]),
     probe,
   });
 }

@@ -32,6 +32,7 @@ import {
 } from "./projection.ts";
 import type { LumeRecords } from "./records.ts";
 import type { LumeRegistration } from "./registration.ts";
+import { lumeCompactFocus } from "./slashCommands.ts";
 import {
   type LumeItemContext,
   type LumeRun,
@@ -74,9 +75,17 @@ export interface LumeTurnRunnerContext extends Pick<
     string | undefined,
     ProviderAdapter.ProviderAdapterProtocolError | ProviderSelectionRefusedError
   >;
+  /** `input`'s picks reached lume, but its message was refused, so T3 never counts them as run. */
+  readonly refusedAfterSelect: (
+    input: Pick<ProviderAdapter.ProviderAdapterTurnInput, "modelSelection">,
+  ) => void;
   readonly messageText: (
     message: ProviderAdapter.ProviderAdapterTurnMessage,
-  ) => Effect.Effect<string, ProviderAdapter.ProviderAdapterProtocolError>;
+    inlineContextLength?: number,
+  ) => Effect.Effect<
+    string,
+    ProviderAdapter.ProviderAdapterProtocolError | ProviderSelectionRefusedError
+  >;
 }
 
 const userMessage = Effect.fnUntraced(function* (text: string, instructions?: string) {
@@ -742,15 +751,21 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     wakes.delete(turnInput.message.messageId);
     let input: Message | undefined;
     let model: string | undefined;
+    const focus = lumeCompactFocus(turnInput.message);
     if (!continuation && adopted === undefined) {
-      const text = yield* context.messageText(turnInput.message);
+      // A role picked with this message decides which skills it can name.
       model = yield* context.select(turnInput);
       if (model !== undefined) records.setModel(model);
-      const instructions = buildRuntimeInstructions({
-        harness: "lume",
-        model: records.session.model ?? undefined,
-      });
-      input = yield* userMessage(text, instructions);
+      if (focus === undefined) {
+        const text = yield* context
+          .messageText(turnInput.message, turnInput.inlineContextLength)
+          .pipe(Effect.tapError(() => Effect.sync(() => context.refusedAfterSelect(turnInput))));
+        const instructions = buildRuntimeInstructions({
+          harness: "lume",
+          model: records.session.model ?? undefined,
+        });
+        input = yield* userMessage(text, instructions);
+      }
     }
     const sendKey = lumeSendKey(turnInput.attemptId, turnInput.message.messageId);
     const done = yield* Deferred.make<void>();
@@ -829,7 +844,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       else return adopted === undefined;
       return false;
     }).pipe(context.eventPermit.withPermits(1));
-    if (!sends || input === undefined) return;
+    if (!sends) return;
     const message = input;
 
     const failSend = Effect.fn("LumeTurnRunner.failSend")(function* (
@@ -863,6 +878,29 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     yield* (turnInput.onPromptOffer ?? Effect.void).pipe(
       Effect.tapError(() => failSend("T3 Code could not record this message's delivery.", true)),
     );
+    if (message === undefined) {
+      // It resolves with the compaction's result, whose turn the transcript shows meanwhile.
+      yield* lumeCall("session.compact", () =>
+        session.compact({ key: sendKey, ...(focus ? { focus } : {}) }),
+      ).pipe(
+        Effect.flatMap(({ status }) =>
+          status === "unsupported"
+            ? failSend("This lume session cannot compact its context.", true)
+            : Effect.void,
+        ),
+        Effect.catch((error) =>
+          Effect.promise(() => lookUpReceipt(sendKey)).pipe(
+            Effect.flatMap((receipt) =>
+              receipt.status === "admitted"
+                ? Effect.void
+                : failSend(error.detail, receipt.status === "absent"),
+            ),
+          ),
+        ),
+        Effect.forkIn(context.scope),
+      );
+      return;
+    }
     const submitted = yield* lumeCall("session.send", async () =>
       session.send(message, { key: sendKey }),
     ).pipe(
@@ -981,6 +1019,30 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     const stillWanted = () => {
       if (everything ? latest !== turn : active !== turn) throw new Error("the turn already ended");
     };
+    // lume knows a submission by an input's key only, so a compaction is stopped by its run.
+    const compaction =
+      source.kind === "sent"
+        ? (await session.inbox()).find(({ key, kind }) => kind === "compact" && key === source.key)
+        : undefined;
+    if (compaction !== undefined) {
+      stillWanted();
+      if (compaction.status === "pending") {
+        // It cannot be withdrawn, and `stop` would leave it for the Session's next input to start.
+        // So the queue goes on to it, and the Stop, asked again, ends it there. Another client's
+        // run ahead of it is ended only by a Stop for everything.
+        if (!(await cancelHeld(session)) && everything) await session.abort();
+        throw new Error("the compaction has not started");
+      }
+      if (everything) {
+        await session.stop(STOPPED);
+        return "ended";
+      }
+      if (await cancelHeld(session)) return "ended";
+      stillWanted();
+      await session.abort();
+      if (turn.hold !== undefined) throw new Error("lume held the compaction before its abort");
+      return "ended";
+    }
     // A wake has no input of T3's: it stops the run the Session is running.
     const submission = source.kind === "sent" ? session.submission(source.key) : undefined;
     if ((await submission?.withdraw()) === "withdrawn") {

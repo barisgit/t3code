@@ -8,6 +8,7 @@ export const allScopes = Object.freeze([
 	"sessions.start",
 	"sessions.manage",
 	"sessions.recover",
+	"sessions.environment",
 	"waits.complete",
 	"actions.run",
 	"host.read",
@@ -67,6 +68,7 @@ export type HostDataOp =
 	| "accounts.useResetCredit"
 	| "sessions.select"
 	| "sessions.rename"
+	| "sessions.environment"
 	| "extensions.reload";
 
 /**
@@ -154,6 +156,8 @@ export const operationScopes: OperationScopes = Object.freeze({
 		"accounts.useResetCredit": "accounts.spend",
 		"sessions.select": send,
 		"sessions.rename": manage,
+		// It decides what every command of the Session runs, so it is no part of managing one.
+		"sessions.environment": "sessions.environment",
 		// A reload runs the extension code and settings already on disk: the owner's settings
 		// authority, not a new one.
 		"extensions.reload": "settings.write",

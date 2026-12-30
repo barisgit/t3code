@@ -57,6 +57,12 @@ import {
 } from "./selection.ts";
 import { INHERIT, LUME_AUTO } from "../modelSelection.ts";
 import { pickerFacts, watchLumeSelection } from "./liveSelection.ts";
+import {
+  lumeCompactFocus,
+  lumeSkillCommand,
+  lumeSkillPrompt,
+  readLumeSkills,
+} from "./slashCommands.ts";
 import { makeLumeStdio } from "./stdio.ts";
 import { makeLumeTurnItems } from "./turn.ts";
 import { type LumeContinuations, makeLumeTurnRunner } from "./turnRunner.ts";
@@ -357,6 +363,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       const items = makeLumeTurnItems({
         ...context,
         sessionId,
+        threadOf: (id) => children.threadOf(id),
         showChildren: (turn, part) => children.show(turn, part),
         wait: (turn, part) =>
           waits.apply(part, { threadId: records.thread?.appThreadId ?? turn.input.threadId, turn }),
@@ -382,6 +389,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         scope,
         waits,
         threadId: () => records.thread?.appThreadId ?? input.threadId,
+        sessionId,
         isCut,
         onChange,
         settled: () => records.updateThread({}),
@@ -500,13 +508,30 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
             attachment.watch.view.selected?.model
           );
         }),
-        messageText: (message) =>
-          providerMessageTextWithAttachmentPaths({
-            text: message.text,
+        refusedAfterSelect: ({ modelSelection }) => {
+          if (offered !== undefined) offered = { ...offered, before: modelSelection };
+        },
+        messageText: Effect.fnUntraced(function* (message, inlineContextLength = 0) {
+          const context = message.text.slice(0, inlineContextLength);
+          const skill = lumeSkillCommand(message.text.slice(inlineContextLength));
+          if (skill !== undefined) {
+            const { client } = yield* lumeCall("sessions.open", registration.opened);
+            // A host that cannot list them leaves it to the agent to find the skill.
+            const known = yield* lumeCall("skill.list", () =>
+              readLumeSkills(client, sessionId()),
+            ).pipe(Effect.option);
+            if (known._tag === "Some" && !known.value.includes(skill.name))
+              return yield* new ProviderSelectionRefusedError({
+                reason: `lume has no skill ${skill.name} for this thread's project and role.`,
+              });
+          }
+          return yield* providerMessageTextWithAttachmentPaths({
+            text: skill === undefined ? message.text : `${context}${lumeSkillPrompt(skill)}`,
             attachments: message.attachments,
             resolveAttachmentPath: providerHost.resolveAttachmentPath,
             resolveExtractedTextPath: providerHost.resolveExtractedTextPath,
-          }),
+          });
+        }),
       });
 
       // A link waiting out a retry resumes the watch on its own; only a refused one ends the turn.
@@ -638,7 +663,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         const view = history.value;
         const threadId = current.appThreadId ?? input.threadId;
         const messages: Array<OrchestrationV2ConversationMessage> = [];
-        for (const { id, role, createdBy, text, at } of lumeConversation(view.turns)) {
+        for (const { id, at, ...shown } of lumeConversation(view.turns, children.threadOf)) {
           const createdAt = at === undefined ? now : DateTime.makeUnsafe(at);
           messages.push({
             id: idAllocator.derive.messageFromProviderItem({
@@ -648,11 +673,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
             threadId,
             runId: null,
             nodeId: null,
-            role,
-            text,
+            ...shown,
             attachments: [],
             streaming: false,
-            createdBy,
             creationSource: "provider",
             createdAt,
             updatedAt: createdAt,
@@ -698,6 +721,23 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         });
       });
 
+      const startTurn = (args: ProviderAdapter.ProviderAdapterTurnInput) =>
+        runner.start(args).pipe(
+          commands.withPermits(1),
+          Effect.mapError(
+            (cause) =>
+              new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver: LUME_PROVIDER,
+                threadId: args.threadId,
+                providerThreadId: args.providerThread.id,
+                runId: args.runId,
+                cause,
+                // A start fails only before its send; a send that fails ends the turn instead.
+                refusedBeforePrompt: true,
+              }),
+          ),
+        );
+
       const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
         instanceId: options.instanceId,
         driver: LUME_PROVIDER,
@@ -715,7 +755,8 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         // Whatever T3 selected: the Session runs its own model until a pick reaches it.
         getModelContextWindow: () => lumeContextWindow(catalogue, sessionModel()),
         compactsBeforePrompt: true,
-        runsSlashCommands: false,
+        // A skill command is a prompt, so it carries T3's context; a compaction has nowhere to.
+        runsSlashCommand: (message) => lumeCompactFocus(message) !== undefined,
         ensureThread: (args) =>
           registration.register(args).pipe(
             Effect.tap(readWindow),
@@ -771,22 +812,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         retryRestartLoad: ({ runId, retryRunId }) =>
           Effect.sync(() => runner.retryRestart(runId, retryRunId)),
         endRestartLoad: ({ runId }) => runner.endRestart(runId),
-        startTurn: (args) =>
-          runner.start(args).pipe(
-            commands.withPermits(1),
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterTurnStartError({
-                  driver: LUME_PROVIDER,
-                  threadId: args.threadId,
-                  providerThreadId: args.providerThread.id,
-                  runId: args.runId,
-                  cause,
-                  // A start fails only before its send; a send that fails ends the turn instead.
-                  refusedBeforePrompt: true,
-                }),
-            ),
-          ),
+        startTurn,
+        // A `/compact` message is a turn like any other, which the runner sends as a compaction.
+        compactThread: startTurn,
         steerTurn: (args) =>
           runner.steer(args).pipe(
             commands.withPermits(1),

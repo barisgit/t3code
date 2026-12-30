@@ -63,6 +63,7 @@ import {
   collectAssistantCitations,
 } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
@@ -115,6 +116,7 @@ import { renderArtifactTemplate } from "./ArtifactTemplateCard.tsx";
 import { ForkButton } from "./ForkButton.tsx";
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle.tsx";
 import { MessageMarkdown, useThreadLinkPress } from "./MessageMarkdown.tsx";
+import { useMessageSender } from "./messageSender.ts";
 import { useLinkedThreadReach } from "./ThreadAgentsScreen.tsx";
 import { useThreadInspectorPreviewOpener } from "./threadInspectorContext.ts";
 import { ToolActivityIconView, useMcpServerIcon } from "./ToolActivityIcon.tsx";
@@ -334,9 +336,9 @@ const USER_BUBBLE_LAYOUT = {
   paddingTop: 10,
   paddingBottom: 10,
 } as const;
-const AUTOMATION_BUBBLE_COLLAPSED_LAYOUT = { maxWidth: "100%" } as const;
-const AUTOMATION_BUBBLE_EXPANDED_LAYOUT = { alignSelf: "stretch" } as const;
-const AUTOMATION_HEADER_LAYOUT = {
+const FOLDED_BUBBLE_COLLAPSED_LAYOUT = { maxWidth: "100%" } as const;
+const FOLDED_BUBBLE_EXPANDED_LAYOUT = { alignSelf: "stretch" } as const;
+const FOLDED_HEADER_LAYOUT = {
   minHeight: 40,
   flexDirection: "row",
   alignItems: "center",
@@ -346,19 +348,20 @@ const AUTOMATION_HEADER_LAYOUT = {
   paddingTop: 8,
   paddingBottom: 8,
 } as const;
-const AUTOMATION_BODY_LAYOUT = {
+const FOLDED_SENDER_LAYOUT = { maxWidth: "50%", flexShrink: 0 } as const;
+const FOLDED_BODY_LAYOUT = {
   gap: 8,
   paddingLeft: 14,
   paddingRight: 14,
   paddingBottom: 12,
 } as const;
-const AUTOMATION_META_LAYOUT = {
+const FOLDED_META_LAYOUT = {
   flexDirection: "row",
   alignItems: "center",
   gap: 8,
   marginRight: 2,
 } as const;
-const AUTOMATION_LINK_LAYOUT = {
+const FOLDED_LINK_LAYOUT = {
   minHeight: 28,
   justifyContent: "center",
 } as const;
@@ -499,18 +502,17 @@ export const CopyButton = memo(function CopyButton(props: {
   );
 });
 
-export function automationRowId(messageId: string): string {
-  return `automation:${messageId}`;
+export function foldedMessageRowId(messageId: string): string {
+  return `folded-message:${messageId}`;
 }
 
-export function isAutomationMessage(
+/** An automation's prompt or another agent's message, which show as one line until opened. */
+export function isFoldedMessage(
   message: Extract<ThreadFeedEntry, { type: "message" }>["message"],
 ): boolean {
-  return (
-    message.role === "user" &&
-    !isThreadMoveMessage(message) &&
-    resolveUserMessagePresentation(message).attribution === "automation"
-  );
+  if (message.role !== "user" || isThreadMoveMessage(message)) return false;
+  const { attribution } = resolveUserMessagePresentation(message);
+  return attribution === "automation" || attribution === "agent";
 }
 
 function UserMessageBubbleContent(props: {
@@ -668,8 +670,8 @@ function DeliveryBadge(props: {
   );
 }
 
-/** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
-const AutomationMessage = memo(function AutomationMessage(props: {
+/** Automation prompts and other agents' messages fold, so the user's own are easy to find. */
+const FoldedMessage = memo(function FoldedMessage(props: {
   readonly entry: Extract<ThreadFeedEntry, { type: "message" }>;
   readonly expanded: boolean;
   readonly continuesSteer: boolean;
@@ -687,6 +689,10 @@ const AutomationMessage = memo(function AutomationMessage(props: {
       : undefined;
   const presentation = resolveUserMessagePresentation(message);
   const taskTitle = useScheduledTaskTitle(threadRef.environmentId, presentation.scheduledTaskId);
+  const fromAgent = presentation.attribution === "agent";
+  const sender = useMessageSender(threadRef.environmentId, fromAgent ? message : undefined);
+  const senderRef = sender.ref;
+  const openLink = useThreadLinkPress(threadRef);
   const body = splitUserMessageFileQuotes(
     withSecretNames(presentation.text),
     message.context?.records,
@@ -703,32 +709,37 @@ const AutomationMessage = memo(function AutomationMessage(props: {
   const markdown = text.length > 0 ? userMessageMarkdown(body.text, shown) : null;
   const attachments = message.attachments ?? [];
   const inlineAttachmentIds = inlineReferencedAttachmentIds(message);
-  const summary = (taskTitle ?? text.split(/\r?\n/, 1)[0] ?? "").normalize("NFC");
+  const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
+  const summary = (
+    taskTitle ?? (fromAgent ? composerFileLinksToPlainText(firstLine) : firstLine)
+  ).normalize("NFC");
   const hasBody =
     text.length > 0 || attachments.length > 0 || citations.length > 0 || body.quotes.length > 0;
-  const rowId = automationRowId(message.id);
+  const rowId = foldedMessageRowId(message.id);
   const scheduledTaskId = presentation.scheduledTaskId;
 
   return (
     <View>
       <View layout={USER_OUTER_LAYOUT}>
         <View
-          layout={
-            props.expanded ? AUTOMATION_BUBBLE_EXPANDED_LAYOUT : AUTOMATION_BUBBLE_COLLAPSED_LAYOUT
-          }
+          layout={props.expanded ? FOLDED_BUBBLE_EXPANDED_LAYOUT : FOLDED_BUBBLE_COLLAPSED_LAYOUT}
           style={styles.userBubble}
         >
-          <Pressable onPress={() => toggleRow(rowId)} layout={AUTOMATION_HEADER_LAYOUT}>
-            <Icon name="calendar.badge.clock" size={14} color={theme.userBubbleForegroundMuted} />
+          <Pressable onPress={() => toggleRow(rowId)} layout={FOLDED_HEADER_LAYOUT}>
+            <Icon
+              name={fromAgent ? "bubble.left.and.bubble.right" : "calendar.badge.clock"}
+              size={14}
+              color={theme.userBubbleForegroundMuted}
+            />
             <Text
               fontSize={14}
               fontWeight="medium"
               color={theme.userBubbleForegroundMuted}
               numberOfLines={1}
               iosRenderer="label"
-              layout={NO_SHRINK}
+              layout={fromAgent ? FOLDED_SENDER_LAYOUT : NO_SHRINK}
             >
-              {m(msg("Automation"))}
+              {fromAgent ? sender.title || m(msg("Agent")) : m(msg("Automation"))}
             </Text>
             {summary.length > 0 ? (
               <Text
@@ -746,7 +757,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
             <Chevron expanded={props.expanded} collapsed="down" size={11} />
           </Pressable>
           {props.expanded && hasBody ? (
-            <View layout={AUTOMATION_BODY_LAYOUT}>
+            <View layout={FOLDED_BODY_LAYOUT}>
               <UserMessageBubbleContent
                 threadRef={threadRef}
                 citations={citations}
@@ -763,7 +774,9 @@ const AutomationMessage = memo(function AutomationMessage(props: {
             </View>
           ) : null}
         </View>
-        <DeliveryBadge message={message} continuesSteer={props.continuesSteer} note />
+        {fromAgent && props.expanded ? null : (
+          <DeliveryBadge message={message} continuesSteer={props.continuesSteer} note />
+        )}
         {modelSwitch ? (
           <ThreadModelSwitchNote
             environmentId={threadRef.environmentId}
@@ -771,14 +784,27 @@ const AutomationMessage = memo(function AutomationMessage(props: {
           />
         ) : null}
         {props.expanded ? (
-          <View layout={AUTOMATION_META_LAYOUT}>
+          <View layout={FOLDED_META_LAYOUT}>
+            {fromAgent ? (
+              <DeliveryBadge message={message} continuesSteer={props.continuesSteer} />
+            ) : null}
             {scheduledTaskId !== undefined ? (
               <Pressable
                 onPress={() => openScheduledTask(threadRef.environmentId, scheduledTaskId)}
-                layout={AUTOMATION_LINK_LAYOUT}
+                layout={FOLDED_LINK_LAYOUT}
               >
                 <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
                   {m(msg("Open automation"))}
+                </Text>
+              </Pressable>
+            ) : null}
+            {senderRef !== null ? (
+              <Pressable
+                onPress={() => openLink(hostedThreadLink(senderRef))}
+                layout={FOLDED_LINK_LAYOUT}
+              >
+                <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+                  {m(msg("Open thread"))}
                 </Text>
               </Pressable>
             ) : null}
@@ -2178,11 +2204,11 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
       if (entry.message.role !== "user") {
         return <AssistantMessage entry={entry} showMeta={props.row.showAssistantMeta} />;
       }
-      if (isAutomationMessage(entry.message)) {
+      if (isFoldedMessage(entry.message)) {
         return (
-          <AutomationMessage
+          <FoldedMessage
             entry={entry}
-            expanded={props.row.expandedRowIds.includes(automationRowId(entry.message.id))}
+            expanded={props.row.expandedRowIds.includes(foldedMessageRowId(entry.message.id))}
             continuesSteer={props.row.continuesSteer === true}
           />
         );

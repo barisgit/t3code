@@ -84,8 +84,10 @@ snapshot that cannot finish within 30 seconds fails explicitly instead of return
 
 Replay must catch up before projecting inputs: converted sessions append `input.presentation`
 notes after the runs. Use `@repo/transcript` text ordinals and presentation for both opening input
-and joined steers. A linked report belongs to the original tool, not a second message. Parent tasks
-and other source-labelled text are notices. T3 marks its two-part sends with `t3:runtime:v1:` in
+and joined steers. A linked report belongs to the original tool, not a second message. An input
+whose `from` is a Session the thread or one of its agents shows is that agent's message: it is
+agent-authored, links the sender's thread, and leaves out the `context` lume wrote for the model.
+Other source-labelled text is a notice. T3 marks its two-part sends with `t3:runtime:v1:` in
 the send key so runtime instructions can be omitted without matching a person's text. Steers use
 `t3:steer:v1:`. When a restarted adapter adopts a running turn, both keys identify inputs T3
 already displayed. Conversation snapshots still include them once. Older unmarked messages keep
