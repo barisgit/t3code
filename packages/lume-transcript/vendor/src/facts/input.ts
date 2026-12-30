@@ -111,7 +111,8 @@ function validPart(value: unknown, text: string): value is InputPresentation {
 	return true;
 }
 
-function validParts(
+/** Whether the recorded presentation belongs to these input texts, including all span boundaries. */
+export function validInputPresentation(
 	parts: readonly unknown[],
 	texts: readonly string[],
 ): parts is readonly InputPresentation[] {
@@ -124,7 +125,7 @@ export function sentPresentation(item: {
 	readonly presentation?: readonly InputPresentation[];
 }): { readonly presentation?: readonly InputPresentation[] } {
 	const { input, presentation } = item;
-	return Array.isArray(presentation) && validParts(presentation, inputTexts(input))
+	return Array.isArray(presentation) && validInputPresentation(presentation, inputTexts(input))
 		? { presentation }
 		: {};
 }
@@ -145,7 +146,7 @@ export function presentInput(state: TranscriptState, data: Json): boolean {
 		return false;
 	}
 	if (target.kind !== "input" || target.key !== key) return false;
-	if (!validParts(parts, inputTexts(target.input))) return false;
+	if (!validInputPresentation(parts, inputTexts(target.input))) return false;
 	if (part?.kind === "input" && run !== undefined && index !== undefined) {
 		replaceRecord(run, index, { ...part, presentation: parts });
 		changed(state, run);

@@ -15,7 +15,13 @@ export {
 	TOOL_OUTPUT_LIMIT_BYTES,
 	TOOL_VALUE_OMISSION_LIMIT_BYTES,
 } from "./bound";
-export { humanInput, inputTexts, sentPresentation, shownInput } from "./facts/input";
+export {
+	humanInput,
+	inputTexts,
+	sentPresentation,
+	shownInput,
+	validInputPresentation,
+} from "./facts/input";
 export { LIVE_THINKING_LIMIT_BYTES } from "./facts/thinking";
 export { type WaitPhase, waitMachine } from "./facts/waits";
 export { isFinished } from "./finished";
