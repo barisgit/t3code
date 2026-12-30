@@ -216,6 +216,9 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
     yield* send(status);
   });
 
+  /** The inputs shown as notices, by a sender no thread shows yet. */
+  const unlinked = new Map<string, Array<readonly [T, TurnView | InputPart]>>();
+
   const input = Effect.fnUntraced(function* (turn: T, source: TurnView | InputPart) {
     const steer = "id" in source;
     for (const [index, row] of lumeInputRows(source, context.threadOf).entries()) {
@@ -228,6 +231,8 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
         completedAt: time,
       };
       if (row.kind === "source") {
+        if (source.kind === "input")
+          unlinked.set(source.from, [...(unlinked.get(source.from) ?? []), [turn, source]]);
         yield* emit({
           type: "turn_item.updated",
           driver,
@@ -300,6 +305,13 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
         },
       });
     }
+  });
+
+  /** Shows the messages of Session `sessionId` as its own, now that a thread shows it. */
+  const link = Effect.fnUntraced(function* (sessionId: string) {
+    const waiting = unlinked.get(sessionId) ?? [];
+    unlinked.delete(sessionId);
+    for (const [turn, source] of waiting) yield* input(turn, source);
   });
 
   const text = (turn: LumeItemTurn, part: TextPart) => {
@@ -577,7 +589,7 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
     yield* settle(turn, status);
   });
 
-  return { nativeRef, baseItem, input, passOver, project, settle, abandon };
+  return { nativeRef, baseItem, input, link, passOver, project, settle, abandon };
 }
 
 export type LumeTurnItems<T extends LumeItemTurn = LumeTurn> = ReturnType<

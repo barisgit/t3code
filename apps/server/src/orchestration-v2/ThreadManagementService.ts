@@ -2010,7 +2010,8 @@ const make = Effect.gen(function* () {
     // Closing now would cancel a restart's rerun of an earlier run's work, which the wait skips.
     if (yield* orchestrator.restartContinuationPending(run))
       yield* orchestrator.awaitRestartContinuation(run);
-    // A message steered into this run and read after the request supersedes it.
+    // A message steered into this run and read after the request supersedes it. One the provider
+    // reports from the run's own agents does not: nobody asked for anything else.
     const { turnItems } = yield* getProjectThreadRecords(input, ["turnItems"], {
       turnItemRunIds: [run.id],
       turnItemTypes: ["user_message"],
@@ -2019,6 +2020,7 @@ const make = Effect.gen(function* () {
       turnItems.some(
         (item) =>
           item.type === "user_message" &&
+          !(item.createdBy === "agent" && item.creationSource === "provider") &&
           (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") &&
           item.completedAt !== null &&
           !DateTime.isLessThan(DateTime.makeUnsafe(item.completedAt), requestedAt),

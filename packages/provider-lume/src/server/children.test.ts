@@ -153,6 +153,34 @@ describe("messages between lume agents", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("links a message shown before its sender's thread was", () =>
+    Effect.gen(function* () {
+      const { host, opened, parent, item } = yield* withChild();
+      const late = host.add("late");
+      parent.write((log) => {
+        log.tool(item, agentCall("b", 2), "agent", { run: [{ role: "worker", task: "Look" }] });
+        const sent = log.send(`${HEADING}Halfway.`, {
+          delivery: "steer",
+          from: late.id,
+          presentation,
+        });
+        log.steer(item, sent, "boundary/0/joined/0");
+        log.consume(sent);
+      });
+      const before = yield* eventsUntilMark(opened, parent, item);
+      const notice = before.find(itemOf("system_notice"))?.turnItem;
+      assert.isDefined(notice);
+
+      parent.bear(item, agentCall("b", 2), late.id);
+      const { turnItem: card } = yield* opened.takeEvent(itemOf("subagent", "running"));
+      const { turnItem: message } = yield* opened.takeEvent(itemOf("user_message"));
+      assert.deepEqual(
+        [message.id, message.ordinal, message.text, message.senderThreadId],
+        [notice?.id, notice?.ordinal, "Halfway.", card.childThreadId ?? undefined],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("names a sender no thread shows in a notice", () =>
     Effect.gen(function* () {
       const { opened, parent, item } = yield* withChild();

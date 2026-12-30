@@ -114,7 +114,7 @@ interface LumeChildContext extends Pick<
   LumeItemContext,
   "driver" | "instanceId" | "idAllocator" | "emit"
 > {
-  readonly items: Pick<LumeTurnItems, "baseItem" | "nativeRef">;
+  readonly items: Pick<LumeTurnItems, "baseItem" | "link" | "nativeRef">;
   readonly link: LumeLink;
   /** Holds the timers that ask lume about a child again. */
   readonly scope: Scope.Scope;
@@ -469,6 +469,12 @@ export function makeLumeChildren(context: LumeChildContext) {
         known.get(sessionId)?.subagent.childThreadId ??
         undefined);
 
+  /** Links the messages already shown of `sessionId`, which a thread shows from now on. */
+  const link = Effect.fnUntraced(function* (sessionId: string) {
+    yield* items.link(sessionId);
+    for (const child of children.values()) yield* child.items.link(sessionId);
+  });
+
   const listen = (child: LumeChild) => {
     child.watch.subscribe(context.onChange);
     child.watch.feed.subscribe(context.onChange);
@@ -587,6 +593,7 @@ export function makeLumeChildren(context: LumeChildContext) {
       ...(context.isCut(turn.place.runId) ? { sessionScoped: true } : {}),
     });
     yield* publish(child);
+    yield* link(childId);
     yield* context.settled();
     listen(child);
     yield* project(child);
