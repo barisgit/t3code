@@ -121,6 +121,8 @@ interface LumeChildContext extends Pick<
   /** Shows the children's questions: T3 takes answers on the thread itself, not on a child's. */
   readonly waits: Pick<LumeWaits, "apply" | "expire">;
   readonly threadId: () => ThreadId;
+  /** The thread's own lume Session. */
+  readonly sessionId: () => string;
   /** Called after a child's transcript changed. */
   readonly onChange: () => void;
   /** Whether `runId` is a run T3 ended before this session took the thread: see `showCut`. */
@@ -412,6 +414,7 @@ export function makeLumeChildren(context: LumeChildContext) {
       idAllocator,
       emit,
       sessionId: () => spec.sessionId,
+      threadOf,
       showChildren: (turn, part) =>
         show({ turn, appThread: spec.appThread, sessionId: spec.sessionId }, part),
       wait: (_, part) => {
@@ -457,6 +460,14 @@ export function makeLumeChildren(context: LumeChildContext) {
     children.set(spec.sessionId, child);
     return child;
   };
+
+  /** The thread that shows Session `sessionId`: the thread's own, or an agent's below it. */
+  const threadOf = (sessionId: string): ThreadId | undefined =>
+    sessionId === context.sessionId()
+      ? context.threadId()
+      : (children.get(sessionId)?.childThreadId ??
+        known.get(sessionId)?.subagent.childThreadId ??
+        undefined);
 
   const listen = (child: LumeChild) => {
     child.watch.subscribe(context.onChange);
@@ -936,6 +947,7 @@ export function makeLumeChildren(context: LumeChildContext) {
   return {
     /** Shows the child Sessions a tool Call of a T3 turn's run started or continued. */
     show: (turn: LumeTurn, part: ToolPart) => show({ turn, appThread: turn.input.appThread }, part),
+    threadOf,
     expect,
     resume,
     lose,

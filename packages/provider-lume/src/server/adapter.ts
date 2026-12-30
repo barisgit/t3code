@@ -363,6 +363,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       const items = makeLumeTurnItems({
         ...context,
         sessionId,
+        threadOf: (id) => children.threadOf(id),
         showChildren: (turn, part) => children.show(turn, part),
         wait: (turn, part) =>
           waits.apply(part, { threadId: records.thread?.appThreadId ?? turn.input.threadId, turn }),
@@ -388,6 +389,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         scope,
         waits,
         threadId: () => records.thread?.appThreadId ?? input.threadId,
+        sessionId,
         isCut,
         onChange,
         settled: () => records.updateThread({}),
@@ -661,7 +663,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         const view = history.value;
         const threadId = current.appThreadId ?? input.threadId;
         const messages: Array<OrchestrationV2ConversationMessage> = [];
-        for (const { id, role, createdBy, text, at } of lumeConversation(view.turns)) {
+        for (const { id, at, ...shown } of lumeConversation(view.turns, children.threadOf)) {
           const createdAt = at === undefined ? now : DateTime.makeUnsafe(at);
           messages.push({
             id: idAllocator.derive.messageFromProviderItem({
@@ -671,11 +673,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
             threadId,
             runId: null,
             nodeId: null,
-            role,
-            text,
+            ...shown,
             attachments: [],
             streaming: false,
-            createdBy,
             creationSource: "provider",
             createdAt,
             updatedAt: createdAt,

@@ -5,10 +5,11 @@ import {
   inputTexts,
   type InputPart,
   type RecordedUsage,
+  shownInput,
   type ToolPart,
   type TurnView,
 } from "@repo/transcript";
-import type { MessageId, RunAttemptId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, RunAttemptId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItemStatus } from "@t3tools/contracts/orchestrationV2";
 import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import { compactDigest } from "@t3tools/provider-core/server/IdAllocator";
@@ -134,9 +135,18 @@ export const lumeOwnInput = (key: string) =>
 /** The keys of the tasks a Session's caller gives it: the one that made it, then each later one. */
 const CALLER_TASK = /^kernel\/(?:start|own\/\d+)$/u;
 
-type InputRow = { kind: "user" | "task" | "source"; text: string };
+type InputRow =
+  | { kind: "user" | "task" | "source"; text: string }
+  | { kind: "agent"; text: string; senderThreadId: ThreadId };
 
-export function lumeInputRows(input: TurnView | InputPart): InputRow[] {
+/** The thread that shows lume Session `sessionId`, if one does. */
+export type LumeThreadOf = (sessionId: string) => ThreadId | undefined;
+
+/**
+ * What an input shows. One a Session sent that `threadOf` knows is that agent's message; one of
+ * any other sender than a person is a notice that names it.
+ */
+export function lumeInputRows(input: TurnView | InputPart, threadOf?: LumeThreadOf): InputRow[] {
   const rows: InputRow[] = [];
   if (input.kind !== "input") return rows;
   const texts = inputTexts(input.input);
@@ -150,7 +160,10 @@ export function lumeInputRows(input: TurnView | InputPart): InputRow[] {
     }
     const source = hint?.source ?? (!hint && input.from !== "caller" ? input.from : undefined);
     if (source !== undefined) {
-      rows.push({ kind: "source", text: `From ${source}\n${raw}` });
+      const text = shownInput(raw, hint);
+      const senderThreadId = threadOf?.(input.from);
+      if (senderThreadId !== undefined) rows.push({ kind: "agent", text, senderThreadId });
+      else rows.push({ kind: "source", text: `From ${source}\n${text}` });
       continue;
     }
     const text = humanInput(raw, hint);
@@ -163,13 +176,14 @@ export function lumeInputRows(input: TurnView | InputPart): InputRow[] {
 }
 
 /** A snapshot has no tool rows. A report stays on its Call, never in the conversation. */
-export function* lumeConversation(turns: Iterable<TurnView>) {
+export function* lumeConversation(turns: Iterable<TurnView>, threadOf: LumeThreadOf) {
   function* inputRows(input: TurnView | InputPart, id: string, at: string | undefined) {
-    for (const [index, row] of lumeInputRows(input).entries()) {
+    for (const [index, row] of lumeInputRows(input, threadOf).entries()) {
       yield {
         id: `input:${id}${index === 0 ? "" : `:${index}`}`,
         role: row.kind === "source" ? ("system" as const) : ("user" as const),
         createdBy: row.kind === "user" ? ("user" as const) : ("agent" as const),
+        ...(row.kind === "agent" ? { senderThreadId: row.senderThreadId } : {}),
         text: row.text,
         at,
       };

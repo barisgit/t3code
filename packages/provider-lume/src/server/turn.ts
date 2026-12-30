@@ -31,7 +31,7 @@ import * as Effect from "effect/Effect";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeSubagentConversationArtifacts } from "@t3tools/provider-core/server/subagentProjection";
-import { lumeInputRows, lumeOwnInput, lumeToolStatus } from "./projection.ts";
+import { lumeInputRows, lumeOwnInput, type LumeThreadOf, lumeToolStatus } from "./projection.ts";
 import { lumeToolItem } from "./tools.ts";
 
 /** One lume run as a T3 turn shows it: a transcript turn's own run or a run linked to it. */
@@ -120,6 +120,8 @@ export interface LumeItemContext<T extends LumeItemTurn = LumeTurn> {
   readonly sessionId: () => string;
   /** Shows the child Sessions a tool Call of the turn's run started or continued. */
   readonly showChildren: (turn: T, part: ToolPart) => Effect.Effect<void>;
+  /** The thread that shows a lume Session, when it is this thread's or one of its agents'. */
+  readonly threadOf: LumeThreadOf;
   /** Shows a wait of the turn's run, in its place among the run's parts. */
   readonly wait: (turn: T, part: WaitPart) => Effect.Effect<void>;
 }
@@ -216,7 +218,7 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
 
   const input = Effect.fnUntraced(function* (turn: T, source: TurnView | InputPart) {
     const steer = "id" in source;
-    for (const [index, row] of lumeInputRows(source).entries()) {
+    for (const [index, row] of lumeInputRows(source, context.threadOf).entries()) {
       const key = inputKey(steer ? source.id : source.item, index);
       const time = yield* DateTime.now;
       const base = {
@@ -237,13 +239,20 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
         driver,
         nativeItemId: itemIdentity(turn, key),
       });
+      const senderThreadId =
+        row.kind === "agent"
+          ? row.senderThreadId
+          : row.kind === "task" && base.runId === null
+            ? turn.place.senderThreadId
+            : undefined;
+      const sender = senderThreadId === undefined ? {} : { senderThreadId };
       if (row.kind === "task" && base.runId === null) {
         const { message, turnItem } = makeSubagentConversationArtifacts({
           messageId,
           turnItemId: base.id,
           threadId: base.threadId,
           rootNodeId: turn.place.rootNodeId,
-          ...(turn.place.senderThreadId ? { senderThreadId: turn.place.senderThreadId } : {}),
+          ...sender,
           providerThreadId: base.providerThreadId,
           providerTurnId: base.providerTurnId,
           nativeItemRef: base.nativeItemRef,
@@ -257,7 +266,8 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
         continue;
       }
       const fields = {
-        createdBy: row.kind === "task" ? ("agent" as const) : ("user" as const),
+        ...sender,
+        createdBy: row.kind === "user" ? ("user" as const) : ("agent" as const),
         creationSource: "provider" as const,
         text: row.text,
         attachments: [],

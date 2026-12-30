@@ -101,6 +101,79 @@ const untilEnd = Effect.fnUntraced(function* (opened: Opened) {
   );
 });
 
+describe("messages between lume agents", () => {
+  const HEADING = "[c1.1 worker · Agent wrote]\n";
+  const presentation = [{ source: "worker · Agent", context: [{ start: 0, end: HEADING.length }] }];
+
+  it.effect("shows each as the sending agent's, linked to its thread, live and in a snapshot", () =>
+    Effect.gen(function* () {
+      const { opened, parent, item, child, card } = yield* withChild();
+      const steer = (session: TestLumeSession, run: string, text: string, options: object) =>
+        session.write((log) => {
+          const sent = log.send(text, { delivery: "steer", ...options });
+          log.steer(run, sent, `boundary/${sent}/joined/0`);
+          log.consume(sent);
+        });
+      steer(parent, item, `${HEADING}Halfway.`, { from: child.id, presentation });
+      let task = "";
+      child.write((log) => {
+        task = log.send("Run the tests", TASK);
+        log.start(task);
+      });
+      steer(child, task, "Skip the slow ones.", { from: parent.id });
+
+      const events = [
+        ...(yield* eventsUntilMark(opened, parent, item)),
+        ...(yield* eventsUntilMark(opened, child, task)),
+      ];
+      const shown = events
+        .filter(itemOf("user_message"))
+        .map(({ turnItem: { text, threadId, createdBy, senderThreadId } }) => [
+          text,
+          threadId,
+          createdBy,
+          senderThreadId,
+        ]);
+      const { childThreadId } = card;
+      if (childThreadId === null) return assert.fail("The card has no thread.");
+      assert.sameDeepMembers(shown, [
+        ["Halfway.", THREAD_ID, "agent", childThreadId],
+        ["Run the tests", childThreadId, "agent", THREAD_ID],
+        ["Skip the slow ones.", childThreadId, "agent", THREAD_ID],
+      ]);
+
+      const snapshot = yield* opened.runtime.readThreadSnapshot({
+        providerThread: opened.providerThread,
+      });
+      const message = snapshot.messages.find(({ text }) => text === "Halfway.");
+      assert.deepEqual(
+        [message?.role, message?.createdBy, message?.senderThreadId],
+        ["user", "agent", card.childThreadId],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("names a sender no thread shows in a notice", () =>
+    Effect.gen(function* () {
+      const { opened, parent, item } = yield* withChild();
+      parent.write((log) => {
+        const sent = log.send(`${HEADING}Halfway.`, {
+          delivery: "steer",
+          from: "gone",
+          presentation,
+        });
+        log.steer(item, sent, "boundary/0/joined/0");
+        log.consume(sent);
+      });
+      const events = yield* eventsUntilMark(opened, parent, item);
+      assert.equal(
+        events.find(itemOf("system_notice"))?.turnItem.message,
+        "From worker · Agent\nHalfway.",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+});
+
 describe("Stop on one lume agent", () => {
   const aborted = { failure: { kind: "aborted", message: "Stopped.", retryable: false } } as const;
 
