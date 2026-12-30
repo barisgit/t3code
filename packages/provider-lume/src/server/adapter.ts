@@ -710,6 +710,8 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         hasPendingBackgroundWork: Effect.sync(
           () => runner.pendingBackgroundWork || children.running,
         ),
+        releasedTasksAfterReplyInterrupt: (thread) =>
+          registration.valid(thread) ? background.tasks : undefined,
         // Whatever T3 selected: the Session runs its own model until a pick reaches it.
         getModelContextWindow: () => lumeContextWindow(catalogue, sessionModel()),
         compactsBeforePrompt: true,

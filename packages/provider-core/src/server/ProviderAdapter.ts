@@ -1001,6 +1001,10 @@ export interface ProviderAdapterSessionRuntime {
     providerThread: OrchestrationV2ProviderThread,
     options?: { readonly includeSubagents?: boolean },
   ) => Effect.Effect<boolean>;
+  /** Work surviving a reply-only interrupt when a failed write cut off the event stream. */
+  readonly releasedTasksAfterReplyInterrupt?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => ReadonlyArray<OrchestrationV2PendingBackgroundTask> | undefined;
   /** Snapshot of which native tasks may still be running after Stop, excluding reports in flight. */
   readonly backgroundTaskProbeAfterStop?: (
     providerThread: OrchestrationV2ProviderThread,

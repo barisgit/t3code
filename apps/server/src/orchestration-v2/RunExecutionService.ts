@@ -2804,7 +2804,7 @@ export const layer: Layer.Layer<
                           : null;
                   const openRootTurnId = routing.rootTurnEnded ? null : routing.rootProviderTurnId;
                   let interruptUnconfirmed = false;
-                  // Stop background work too; the failed consumer cannot persist terminal events.
+                  // A durable provider stops the reply alone; its released work can still report.
                   const abandonedProviderTurn =
                     openRootTurnId !== null
                       ? yield* input.session
@@ -2858,14 +2858,31 @@ export const layer: Layer.Layer<
                     droppedPrompt && input.loadDroppedInlineHandoffs !== undefined
                       ? yield* input.loadDroppedInlineHandoffs()
                       : undefined;
-                  // After a failed write, the interrupt above ends the open turn's tool calls unrecorded.
+                  // The interrupt ends foreground calls without recording their terminal events.
                   // A turn that had already ended keeps its background work for the next run to track.
                   const toolCallsLost =
                     runtimeLost || (streamError === undefined && openRootTurnId !== null);
+                  // A write can fail after a tool is released but before its roster update is stored.
+                  const releasedTasks =
+                    toolCallsLost && !runtimeLost
+                      ? input.session.releasedTasksAfterReplyInterrupt?.(providerThread)
+                      : undefined;
+                  const releasedIds = new Set(releasedTasks?.map((task) => task.taskId));
+                  const failedThread =
+                    releasedTasks === undefined
+                      ? providerThread
+                      : { ...providerThread, pendingBackgroundTasks: releasedTasks };
                   let toolCallsReadFailureLogged = false;
                   // Read again on each write retry: the database that failed the run may fail this too.
                   const loadLostToolCalls = toolCallsLost
                     ? loadLostRootToolCalls.pipe(
+                        Effect.map((calls) =>
+                          releasedIds.size === 0
+                            ? calls
+                            : calls.filter(
+                                (call) => !releasedIds.has(call.nativeItemRef?.nativeId ?? call.id),
+                              ),
+                        ),
                         Effect.catchCauseIf(
                           (loadCause) => !Cause.hasInterruptsOnly(loadCause),
                           (loadCause) => {
@@ -2925,14 +2942,14 @@ export const layer: Layer.Layer<
                       providerThread:
                         interruptUnconfirmed && !runtimeLost && lostToolCalls.length > 0
                           ? {
-                              ...providerThread,
+                              ...failedThread,
                               pendingBackgroundTasks: derivePendingBackgroundWork({
                                 latestRun: { ...input.run, status: "failed" },
-                                providerThreads: [providerThread],
+                                providerThreads: [failedThread],
                                 turnItems: lostToolCalls,
                               }),
                             }
-                          : providerThread,
+                          : failedThread,
                       attempt: input.attempt,
                       writeIfRunCurrent: {
                         activeAttemptId: input.attempt.id,

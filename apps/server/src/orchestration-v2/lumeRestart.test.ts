@@ -974,11 +974,20 @@ describe("restarting T3 Code while lume runs on", () => {
           log.settle(item, "tool/1/a", { status: "done", value: 1, text: "Started." }),
         );
         yield* t.until((thread) => (agentStates(thread).join() === "running" ? true : undefined));
+        release(session, item);
+        yield* t.until(lists("make all", "bun run dev"));
+        session.write((log) => log.tool(item, "late", "bash", { command: "make test" }));
+        yield* t.until((thread) =>
+          calls(thread).filter((status) => status === "running").length === 3 ? true : undefined,
+        );
         yield* server.sql`
         CREATE TRIGGER fail_reply BEFORE INSERT ON orchestration_v2_projection_turn_items
         WHEN NEW.payload_json LIKE '%UNSTORED%'
         BEGIN SELECT RAISE(ABORT, 'The reply was not stored.'); END`.pipe(Effect.orDie);
-        session.write((log) => log.tool(item, "tool/2/a", "bash", { command: "UNSTORED" }));
+        session.write((log) => {
+          log.release(item, "late");
+          log.tool(item, "tool/2/a", "bash", { command: "UNSTORED" });
+        });
         return { session, item, agent };
       });
 
@@ -992,7 +1001,18 @@ describe("restarting T3 Code while lume runs on", () => {
           assert.deepEqual([...session.stops, ...agent.stops], []);
           endStopped(session, item);
           assert.equal((yield* t.settled(1)).status, "failed");
-          assert.deepEqual(agentStates(yield* t.projection), ["running"]);
+          const thread = yield* t.projection;
+          assert.deepEqual(agentStates(thread), ["running"]);
+          assert.deepEqual(
+            thread.turnItems.flatMap((row) =>
+              row.type === "command_execution" ? [row.status] : [],
+            ),
+            ["running", "running", "running"],
+          );
+          assert.deepEqual(listed(thread), ["make all", "bun run dev", "make test"]);
+          yield* t.stop;
+          yield* asked(host, () => session.stops.length === 1);
+          yield* t.until((p) => (lists()(p) && !calls(p).includes("running") ? true : undefined));
         }),
     ]);
   });
