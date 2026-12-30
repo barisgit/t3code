@@ -10,6 +10,7 @@ import {
 	type CallStatus,
 	type Delivery,
 	type Entry,
+	type InputPresentation,
 	NOTICE_KIND,
 	NOTICE_OWNER,
 	type SessionEvent,
@@ -64,11 +65,16 @@ export class EventLog {
 	/** An input admitted to the inbox; returns its item id. */
 	send(
 		input: Json,
-		options: { readonly key?: string; readonly from?: string; readonly delivery?: Delivery } = {},
+		options: {
+			readonly key?: string;
+			readonly from?: string;
+			readonly delivery?: Delivery;
+			readonly presentation?: readonly InputPresentation[];
+		} = {},
 	): string {
 		const seq = this.#seq + 1;
 		const item = String(seq);
-		const { key = `k${item}`, from = "caller", delivery = "queue" } = options;
+		const { key = `k${item}`, from = "caller", delivery = "queue", presentation } = options;
 		this.#entry("inbox.input", { input, delivery }, { key: `input/${key}` }, [
 			{
 				type: "inbox",
@@ -81,6 +87,7 @@ export class EventLog {
 					kind: "input",
 					delivery,
 					input,
+					...(presentation && { presentation }),
 					transport: "in-process",
 				},
 			},

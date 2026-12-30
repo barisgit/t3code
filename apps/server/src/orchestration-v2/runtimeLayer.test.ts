@@ -4047,6 +4047,46 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
+  it.effect("settles an agent's own thread after one of its agents messaged the run", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const threadId = ThreadId.make("runtime-layer-settle-after-agent-message");
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("finish", "user", true);
+      const { projectId } = (yield* orchestrator.getThreadProjection(threadId)).thread;
+      const runId = (yield* thread.runFor("finish")).id;
+      const close = yield* threadManagement
+        .closeAfterRun({ action: "settle", projectId, threadId, runId })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          turnItemUpdatedEvent(
+            "settle-agent-message",
+            makeTurnItem(threadId, TurnItemId.make("settle-agent-message"), now, {
+              type: "user_message",
+              runId,
+              completedAt: now,
+              createdBy: "agent",
+              creationSource: "provider",
+              messageId: MessageId.make("settle-agent-message"),
+              inputIntent: "steer",
+              text: "Halfway.",
+              attachments: [],
+            }),
+          ),
+        ],
+      });
+      yield* thread.end("finish", "completed");
+      yield* Fiber.join(close);
+
+      const settled = (yield* orchestrator.getThreadProjection(threadId)).thread;
+      assert.equal(settled.settledOverride, "settled");
+    }),
+  );
+
   it.effect("archives an agent's own thread when Stop ends its last subagent", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

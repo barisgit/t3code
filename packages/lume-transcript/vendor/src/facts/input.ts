@@ -1,9 +1,9 @@
 import type { Json, JsonObject } from "@repo/data";
+import type { InputPresentation } from "@repo/session-model";
 import { heldRecord, heldRun } from "../held";
 import { addRecord, replaceRecord } from "../parts";
 import type { RunRecord, TranscriptState } from "../state";
 import { changed } from "../turns";
-import type { InputPresentation } from "../view-types";
 
 function object(value: unknown): value is JsonObject {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -22,7 +22,11 @@ export function inputTexts(input: Json): string[] {
 
 /** Display text for a person's part only, never for a report or delegated task. */
 export function humanInput(text: string, hint?: InputPresentation): string | undefined {
-	if (hint?.source !== undefined) return undefined;
+	return hint?.source === undefined ? shownInput(text, hint) : undefined;
+}
+
+/** What a reader is shown of a part, whoever it is from: `text` without its `context`. */
+export function shownInput(text: string, hint?: InputPresentation): string {
 	if (!hint?.context) return text;
 	let from = 0;
 	let body = "";
@@ -107,11 +111,23 @@ function validPart(value: unknown, text: string): value is InputPresentation {
 	return true;
 }
 
-function validParts(
+/** Whether the recorded presentation belongs to these input texts, including all span boundaries. */
+export function validInputPresentation(
 	parts: readonly unknown[],
 	texts: readonly string[],
 ): parts is readonly InputPresentation[] {
 	return parts.length === texts.length && texts.every((text, i) => validPart(parts[i], text));
+}
+
+/** The hints an input was sent with; none when they do not fit its texts, so none hides any. */
+export function sentPresentation(item: {
+	readonly input: Json;
+	readonly presentation?: readonly InputPresentation[];
+}): { readonly presentation?: readonly InputPresentation[] } {
+	const { input, presentation } = item;
+	return Array.isArray(presentation) && validInputPresentation(presentation, inputTexts(input))
+		? { presentation }
+		: {};
 }
 
 /** A window retains the joined part, not the steer's original pending input record. */
@@ -130,7 +146,7 @@ export function presentInput(state: TranscriptState, data: Json): boolean {
 		return false;
 	}
 	if (target.kind !== "input" || target.key !== key) return false;
-	if (!validParts(parts, inputTexts(target.input))) return false;
+	if (!validInputPresentation(parts, inputTexts(target.input))) return false;
 	if (part?.kind === "input" && run !== undefined && index !== undefined) {
 		replaceRecord(run, index, { ...part, presentation: parts });
 		changed(state, run);

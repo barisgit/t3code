@@ -1,5 +1,6 @@
 import type { Json } from "@repo/data";
 import type {
+	EnvironmentClient,
 	ExtensionsReloadClient,
 	RenameClient,
 	SelectionClient,
@@ -60,10 +61,12 @@ type ObservedSession = Pick<
 export type Backend = Omit<Client, "close" | "sessions"> &
 	Partial<HostDataClient & RoleCatalogueClient & SettingsClient> & {
 		readonly accounts?: AccountsBackend;
-		/** A host also chooses for and renames a Session; a bare kernel does neither. */
+		/** A host also chooses for, renames and takes the environment of a Session; a bare kernel does not. */
 		readonly sessions: Client["sessions"] & {
 			observe(id: string): Promise<ObservedSession>;
-		} & Partial<SelectionClient["sessions"] & RenameClient["sessions"]>;
+		} & Partial<
+				SelectionClient["sessions"] & RenameClient["sessions"] & EnvironmentClient["sessions"]
+			>;
 		/** A host also reloads its extensions; a bare kernel has none. */
 		readonly extensions: Client["extensions"] & Partial<ExtensionsReloadClient["extensions"]>;
 		/** An authoritative secret address check, before validation reads a settings write value. */

@@ -121,6 +121,7 @@ const settingsOps = new Set([
 export function safeIntake(op: string, issue: SchemaIssue): SchemaIssue | undefined {
 	if (op === "accounts.answer") return { message: "Invalid account answer request." };
 	if (op === "extension.signInAnswer") return { message: "Invalid sign-in answer request." };
+	if (op === "sessions.environment") return { message: "Invalid environment request." };
 	if (!settingsOps.has(op)) return undefined;
 	const reason = issue.detail?.reason ?? "invalid";
 	const fields = (issue.detail?.path ?? "#").split("/");

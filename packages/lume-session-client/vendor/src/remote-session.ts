@@ -271,7 +271,9 @@ export class RemoteSession<I = Json, O = Json> implements Session<I, O> {
 				? []
 				: [{ ...(atSeq === undefined ? {} : { atSeq }), ...(id === undefined ? {} : { id }) }],
 		);
-		return new RemoteSession<I, O>(this.#link, info.info.id, info.attachment);
+		const fork = new RemoteSession<I, O>(this.#link, info.info.id, info.attachment);
+		await this.#link.declare(info.info.id, info.attachment);
+		return fork;
 	}
 
 	async abort(): Promise<void> {

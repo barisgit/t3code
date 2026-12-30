@@ -1,6 +1,6 @@
 import type { Json, JsonSchema } from "@repo/data";
 import type { AgentOpen, AgentSession, HarnessOpen } from "./agent";
-import type { CompleteOutcome, SessionWaits, WaitInfo } from "./calls";
+import type { CompleteOutcome, SessionWaits, WaitInfo } from "./calls/calls";
 import type {
 	ExtensionSignInAnswer,
 	ExtensionSignInAnswerResult,
@@ -53,6 +53,48 @@ export interface RenameClient {
 		 */
 		rename(input: SessionRename): Promise<SessionRenamed>;
 	};
+}
+
+/** Variables by name, as a process starts with them. */
+export type EnvironmentVariables = Readonly<Record<string, string>>;
+
+/** The environment a client declares for a Session it holds open; `null` for a client without one. */
+export interface SessionEnvironment {
+	readonly session: string;
+	readonly variables: EnvironmentVariables | null;
+}
+
+/** Declaring a Session's environment, a host's call beside the Session `Client`'s. */
+export interface EnvironmentClient {
+	readonly sessions: {
+		/**
+		 * Declares the variables the Session's processes on the host's own machine start with, and
+		 * those of every Session below its root. In force at once when no client declared any since
+		 * the host opened that family, and again from each input this client sends; opening or
+		 * reading a Session changes nothing. Kept in the host's memory only. For a client on the
+		 * host's own machine: another machine's variables name programs and folders this one lacks.
+		 * A malformed name or value is refused without repeating it.
+		 */
+		environment(input: SessionEnvironment): Promise<void>;
+	};
+}
+
+/**
+ * `variables` when a process can start with them, or `null` as given: throws a `TypeError` that
+ * repeats no name and no value otherwise, since the runtime's own refusal would print the value.
+ */
+export function checkedEnvironment(variables: unknown): EnvironmentVariables | null {
+	if (variables === null) return null;
+	const refuse = (why: string) => new TypeError(`An environment ${why}.`);
+	if (typeof variables !== "object" || Array.isArray(variables))
+		throw refuse("is a set of variables or null");
+	for (const [name, value] of Object.entries(variables as Record<string, unknown>)) {
+		if (name === "" || name.includes("=") || name.includes("\0"))
+			throw refuse("holds a name no process can have");
+		if (typeof value !== "string" || value.includes("\0"))
+			throw refuse("holds a value no process can have");
+	}
+	return variables as EnvironmentVariables;
 }
 
 /** What one `extensions.reload()` changed, by extension id. */

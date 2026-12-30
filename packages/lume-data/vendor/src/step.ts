@@ -98,10 +98,13 @@ type StepBase = {
  * What the model layer proved about a failure beside its kind, for a caller that can go on from it.
  * `media`: the provider refused an image or file the request carried, and refuses every request
  * that carries it. `endpoint`: no response started because the provider's endpoint, `origin` (its
- * scheme, host and port), could not be reached; an HTTP error status is not one.
+ * scheme, host and port), could not be reached; an HTTP error status is not one. `refusal`: a
+ * content filter refused the request or ended the reply, so the same request to the same model is
+ * refused again.
  */
 export type FailureCause =
 	| { readonly kind: "media" }
+	| { readonly kind: "refusal" }
 	| { readonly kind: "endpoint"; readonly origin: string };
 
 /**

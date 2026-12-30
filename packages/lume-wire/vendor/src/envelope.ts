@@ -74,7 +74,12 @@ const submission: Check = (frame) => {
 	return { request: frame as Request & SubmissionFrame };
 };
 
-const secretAnswers = new Set(["accounts.answer", "extension.signInAnswer"]);
+/** The operations whose arguments are always secret, served on a protected connection only. */
+export const secretOperations: ReadonlySet<string> = new Set([
+	"accounts.answer",
+	"extension.signInAnswer",
+	"sessions.environment",
+]);
 
 const client: Check = (frame) => {
 	if (typeof frame.op !== "string" || !Object.hasOwn(clientAnswers, frame.op))
@@ -82,8 +87,8 @@ const client: Check = (frame) => {
 			id: frame.id,
 			invalid: `No operation ${typeof frame.op === "string" ? frame.op.slice(0, 128) : "of that type"}.`,
 		};
-	// The dispatch checks protection before validating any part of a secret answer.
-	if (!secretAnswers.has(frame.op) && !Array.isArray(frame.args)) {
+	// The dispatch checks protection before validating any part of a secret request.
+	if (!secretOperations.has(frame.op) && !Array.isArray(frame.args)) {
 		const issue = safeIntake(frame.op, {
 			message: "",
 			detail: { reason: "type", path: "#/args" },

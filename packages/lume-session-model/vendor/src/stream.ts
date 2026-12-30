@@ -6,7 +6,7 @@
 // puts on each event and a Call by its record's `local` key, the key a live batch and a partial
 // name as `call` beside their `stream`, never by how a harness names its Calls.
 import type { Json } from "@repo/data";
-import { type CallRecord, type CallStatus, isExtensionModelCall } from "./calls";
+import { type CallRecord, type CallStatus, isExtensionModelCall } from "./calls/calls";
 import type { Entry, SessionEvent } from "./session";
 
 /** One model stream's text as a reader shows it. */

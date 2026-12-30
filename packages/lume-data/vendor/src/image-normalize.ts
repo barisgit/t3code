@@ -33,7 +33,7 @@ export type ShrinkResult =
 	| { readonly kind: "unavailable" }
 	| { readonly kind: "error"; readonly message: string };
 
-/** Re-encodes and optionally downscales one image; `createImageShrinker` in `./node` is one. */
+/** Re-encodes and optionally downscales one image; `createImageShrinker` of `@repo/sandbox` is one. */
 export type ShrinkImage = (request: ShrinkRequest) => Promise<ShrinkResult>;
 
 /** An image ready to attach, or why it cannot be; `message` is short and user-facing. */

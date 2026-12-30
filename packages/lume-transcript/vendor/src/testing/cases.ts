@@ -4,6 +4,7 @@ import {
 	deliveryThenSwitch,
 	handedOffDelivery,
 	joinedDelivery,
+	measuredCompaction,
 	spentAndSwitched,
 	switchThenDelivery,
 } from "./agent-cases";
@@ -503,6 +504,7 @@ export const transcriptCases: readonly TranscriptCase[] = [
 	waitedOn(),
 	spentAndSwitched(),
 	compacted(),
+	measuredCompaction(),
 	joinedDelivery(),
 	handedOffDelivery(),
 	handedOffDelivery(true),

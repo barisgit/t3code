@@ -11,6 +11,14 @@ export function isExtensionModelCall(key: string): boolean {
 	return key.startsWith(EXTENSION_MODEL_CALL_PREFIX);
 }
 
+/** The run-relative namespace of a turn's compactions: their plans' Calls and recorded edits. */
+export const COMPACTION_PREFIX = "compaction/";
+
+/** Whether a run-relative Call key is a model invocation a compaction made, such as its summary. */
+export function isCompactionModelCall(key: string): boolean {
+	return key.startsWith(`${EXTENSION_MODEL_CALL_PREFIX}${COMPACTION_PREFIX}`);
+}
+
 /** The Calls, named by who completes them. */
 export const CALL_KINDS = ["session", "tool", "callback", "wait", "report"] as const;
 export type CallKind = (typeof CALL_KINDS)[number];
@@ -45,7 +53,7 @@ export interface CallRecord {
 	readonly handedOff?: true;
 	/**
 	 * Set once the Call is recorded detached, so nobody waits on it: by its intent, or a later
-	 * `call.detached`, which a body's own release (a service) records with the release.
+	 * `call.detached`, which a body's detaching release (a service) records with the release.
 	 */
 	readonly detached?: true;
 	/** Set once the Call yielded: its caller went on, and its end reaches its maker later. */
@@ -163,7 +171,7 @@ export function asksNothing(wait: Pick<WaitInfo, "schema" | "meta">): boolean {
 }
 
 /** The `meta.kind` of a wait for an endpoint. */
-const ENDPOINT_WAIT = "endpoint";
+export const ENDPOINT_WAIT = "endpoint";
 
 /** What a turn's wait for an endpoint says of it. */
 export interface EndpointWait {
