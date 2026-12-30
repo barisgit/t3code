@@ -6,6 +6,7 @@ import type {
 	AgentSession,
 	Client,
 	CompleteOutcome,
+	EnvironmentVariables,
 	ExtensionsReloadClient,
 	HarnessOpen,
 	HostDataClient,
@@ -87,8 +88,10 @@ class RemoteSessions {
 		return Promise.resolve(new RemoteSession(this.#link, id));
 	}
 
-	#handle<I = Json, O = Json>(opened: ClientValue<"sessions.get">) {
-		return new RemoteSession<I, O>(this.#link, opened.info.id, opened.attachment);
+	async #handle<I = Json, O = Json>(opened: ClientValue<"sessions.get">) {
+		const session = new RemoteSession<I, O>(this.#link, opened.info.id, opened.attachment);
+		await this.#link.declare(opened.info.id, opened.attachment);
+		return session;
 	}
 
 	/** The server checks the query (`invalid`) and filters it by the principal's reach. */
@@ -296,6 +299,15 @@ export async function connect(
 		readonly token: string;
 		readonly signal?: AbortSignal;
 		readonly limits?: Partial<ClientLimits>;
+		/**
+		 * Declared for each Session this client opens, gets or forks, before its handle is given:
+		 * the variables the Session's processes on the host's machine start with, or `null` for a
+		 * client that has none. Only for a client on the host's own machine, whose `PATH` and
+		 * folders are the host's too. Without it nothing is declared.
+		 */
+		readonly environment?: EnvironmentVariables | null;
+		/** Told once when the server refuses a declaration, as one that does not know it does. */
+		readonly environmentRefused?: (error: RemoteError) => void;
 	},
 ): Promise<ConnectedClient> {
 	let link: Link | undefined;
@@ -304,7 +316,14 @@ export async function connect(
 	};
 	try {
 		const limits = clientLimits(options.limits);
-		const connected = new Link(connection, limits.feedBufferBytes);
+		const { environment, environmentRefused: refused } = options;
+		const connected = new Link(
+			connection,
+			limits.feedBufferBytes,
+			environment === undefined
+				? undefined
+				: { variables: environment, ...(refused && { refused }) },
+		);
 		link = connected;
 		options.signal?.addEventListener("abort", abort, { once: true });
 		options.signal?.throwIfAborted();

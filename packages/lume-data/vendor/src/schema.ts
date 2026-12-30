@@ -1,4 +1,4 @@
-import { Validator } from "@cfworker/json-schema";
+import { dereference, type Schema as SchemaNode, Validator } from "@cfworker/json-schema";
 import { isJsonValue, type Json, type JsonObject, thrownReason } from "./json";
 import { schemaInput } from "./schema-input";
 
@@ -66,10 +66,35 @@ export function toJsonSchema<T>(schema: Schema<T>): JsonSchema {
  * A schema built from data: what the kernel validates with after a restart or across a native
  * seam. Its value is `Json`: data cannot prove a TypeScript type, so none is promised. Refuses a
  * value that is not plain JSON before accepting it (before schema checking in aggregate mode); a schema it cannot use (an unresolved
- * `$ref`) refuses every value with the reason as its issue.
+ * `$ref`, two parts with one `$id`) refuses every value with the reason as its issue; `schemaProblem`
+ * tells it beforehand.
  */
 export function fromJsonSchema(schema: JsonSchema, options?: SchemaOptions): Schema<Json, Json> {
 	return dataSchema<Json>(schema, options);
+}
+
+/**
+ * Why `schema` cannot validate anything, or `undefined`: a pattern that does not compile, a `$ref`
+ * to nothing, two parts with one `$id`. For whoever keeps a schema whose values come later. Whether
+ * a pattern is slow is not asked.
+ */
+export function schemaProblem(schema: JsonSchema): string | undefined {
+	try {
+		const parts = dereference(structuredClone(schema) as SchemaNode);
+		for (const part of Object.values(parts)) {
+			if (typeof part !== "object") continue;
+			for (const pattern of [part.pattern, ...Object.keys(part.patternProperties ?? {})])
+				if (pattern !== undefined) new RegExp(pattern, "u");
+			for (const ref of [part.__absolute_ref__, part.__absolute_recursive_ref__])
+				if (ref !== undefined && parts[ref] === undefined)
+					return `Its $ref ${JSON.stringify(part.$ref ?? part.$recursiveRef)} names no part of it.`;
+		}
+		return undefined;
+	} catch (error) {
+		return error instanceof SyntaxError
+			? `It has a pattern that does not compile: ${error.message}`
+			: thrownReason(error);
+	}
 }
 
 /** An object's JSON Schema with exactly these fields, the `required` ones always present. */
@@ -90,11 +115,15 @@ export function dataSchema<T>(
 	// object later. The validator annotates the schema it is given in place, so it gets a copy of
 	// its own: the snapshot stays plain JSON, and a frozen schema is accepted.
 	const snapshot = structuredClone(schema);
-	const validator = new Validator(
-		structuredClone(snapshot) as Record<string, unknown>,
-		"2020-12",
-		firstError,
-	);
+	let made: Validator | undefined;
+	const validator = () => {
+		made ??= new Validator(
+			structuredClone(snapshot) as Record<string, unknown>,
+			"2020-12",
+			firstError,
+		);
+		return made;
+	};
 
 	// Data schemas transform nothing: tool inputs and validated outputs share the same form.
 	const jsonSchema = {
@@ -119,7 +148,7 @@ export function dataSchema<T>(
 					// A rejecting schema need only inspect its first failing path. Success still
 					// requires the original value's full JSON check; the lazy view proves no type.
 					const input = firstError ? schemaInput(value) : ownProperties(value as Json);
-					const result = validator.validate(input);
+					const result = validator().validate(input);
 					if (result.valid) {
 						if (firstError && !isJsonValue(value)) return notJson();
 						return { value: value as T };
@@ -148,7 +177,7 @@ export function dataSchema<T>(
 						})),
 					};
 				} catch (error) {
-					// An unresolved ref is a schema issue, never a validation throw.
+					// A schema it cannot use is a schema issue, never a validation throw.
 					return {
 						issues: [
 							{

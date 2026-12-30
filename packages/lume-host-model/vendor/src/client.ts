@@ -77,13 +77,20 @@ export const hostOperationScopes = {
 export type HostOp = keyof typeof hostOperationScopes;
 
 /**
- * `Client` as a host serves it, in process and over the wire. A role is started like any agent,
+ * `Client` as a host gives it in its own process, to a program and to an extension; a client over
+ * the wire has its own type. A role is started like any agent,
  * `sessions.open({ agent: "reviewer" })`, and a preset by `{ preset }`.
  */
 export interface HostClient extends Client {
 	readonly sessions: Client["sessions"] & {
 		open(options: HostOpen): Promise<HostSession>;
 		open(options: HarnessOpen): Promise<Session<Json, Json>>;
+		/**
+		 * An existing Session as `get` gives it, under the same scopes, for a read no person makes:
+		 * the handle neither puts off the Session's release nor keeps another client's
+		 * `close({ stop: true })` from stopping its work, nor stops that work at its own close.
+		 */
+		observe(id: string): Promise<Session<Json, Json>>;
 	};
 	/** The roles a person may start, the default first; hidden and child-only ones are left out. */
 	readonly roles: { list(): Promise<readonly ListedRole[]> };

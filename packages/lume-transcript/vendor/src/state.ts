@@ -3,6 +3,7 @@ import type { Degraded } from "@repo/fold";
 import type {
 	CompactResult,
 	Delivery,
+	InputPresentation,
 	Selection,
 	SessionStatus,
 	StreamedTextReader,
@@ -14,9 +15,9 @@ import type {
 	ContextUse,
 	DeliveryPart,
 	InputPart,
-	InputPresentation,
 	LinkedRunView,
 	LiveThinking,
+	MeasuredCompactions,
 	ModelUse,
 	NoticePart,
 	ReasoningPart,
@@ -63,7 +64,13 @@ export interface TranscriptState {
 	/** Every run's counted steps' usage and cost, kept as running sums. */
 	usage?: RecordedUsage;
 	cost?: Cost;
+	/** Set once a counted step recorded no price for what it used, before or after a first price. */
+	unpriced?: true;
 	context?: ContextUse;
+	/** The input and reply the last answered step's provider counted, since the last compaction. */
+	measured?: number;
+	/** The last compaction while no later step measured it: its run, its part and `measured` then. */
+	unmeasured?: { readonly run: string; readonly id: string; readonly before?: number };
 	model?: ModelUse;
 	selection?: JsonObject;
 	/** The latest `resolved` selection a switch recorded: what the next turn runs. */
@@ -157,9 +164,13 @@ export interface RunRecord {
 	endedAt?: string;
 	/** A compact request’s recorded result. */
 	compaction?: CompactResult;
+	/** What its compactions measured, by part id. */
+	measuredCompactions?: MeasuredCompactions;
 	/** Its counted steps' usage and cost, summed. */
 	usage?: RecordedUsage;
 	cost?: Cost;
+	/** Set once a counted step recorded no price for what it used, before or after a first price. */
+	unpriced?: true;
 	/** Tool and wait Calls, joined steers, switches and compactions, in log order. */
 	readonly records: PartRecord[];
 	/**

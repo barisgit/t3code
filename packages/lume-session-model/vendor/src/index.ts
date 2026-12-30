@@ -43,13 +43,16 @@ export {
 	type CallsQuery,
 	type CancelCallOutcome,
 	type ClosedWait,
+	COMPACTION_PREFIX,
 	type CompleteOutcome,
+	ENDPOINT_WAIT,
 	type EndpointWait,
 	EXTENSION_MODEL_CALL_PREFIX,
 	endpointWait,
 	endpointWaitMeta,
 	type IndexedRead,
 	isCallKind,
+	isCompactionModelCall,
 	isExtensionModelCall,
 	MODEL_CALL_PREFIX,
 	OutageNews,
@@ -64,18 +67,51 @@ export {
 	type WaitInfo,
 	waitClosedReasons,
 	waitId,
-} from "./calls";
+} from "./calls/calls";
+export {
+	type AttentionItem,
+	attentionOf,
+	FINISHED_RUN,
+	type PersonWait,
+	personWait,
+	personWaitMeta,
+	type ReplyMode,
+	replyModes,
+} from "./calls/person-waits";
+export {
+	type Call,
+	type CallableTool,
+	calls,
+	type JsonCallbackOptions,
+	type NestedToolResult,
+	type SchemaCallbackOptions,
+	type SettledCall,
+	secretsToken,
+	type ToolCalls,
+	type ToolSecrets,
+	type WaitOptions,
+} from "./calls/tool-calls";
 export type {
 	ActionRun,
 	Client,
 	ClientRelay,
+	EnvironmentClient,
+	EnvironmentVariables,
 	ExtensionsReloadClient,
 	ExtensionsReloaded,
 	RenameClient,
+	SessionEnvironment,
 	SessionRename,
 	SessionRenamed,
 } from "./client";
-export { AttendanceLifetimes } from "./client";
+export { AttendanceLifetimes, checkedEnvironment } from "./client";
+export {
+	type CompactionFacts,
+	type CompactionTrigger,
+	compactionDue,
+	DEFAULT_COMPACTION_TRIGGER,
+	type PreviousCompaction,
+} from "./compaction-due";
 export { DEFAULT_RELEASE_MS, type Repeatability, releaseAfter, repeatability } from "./effect";
 export {
 	checkedEvents,
@@ -136,7 +172,14 @@ export {
 	SESSION_WIRE_MAX_FRAME_BYTES,
 	type SettingsDataUpdate,
 } from "./host-data";
-export type { Delivery, InboxItem, Receipt, SendOptions } from "./inbox";
+export type {
+	Delivery,
+	InboxItem,
+	InputPresentation,
+	Receipt,
+	RequestedCompaction,
+	SendOptions,
+} from "./inbox";
 export {
 	type CatalogueModel,
 	type CatalogueProvider,
@@ -264,11 +307,3 @@ export {
 } from "./session";
 export * from "./settings";
 export { type SavedReading, type StreamedText, StreamedTextReader, streamedText } from "./stream";
-export {
-	type Call,
-	calls,
-	type JsonCallbackOptions,
-	type SchemaCallbackOptions,
-	type ToolCalls,
-	type WaitOptions,
-} from "./tool-calls";

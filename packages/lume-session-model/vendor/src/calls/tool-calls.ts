@@ -1,10 +1,21 @@
-import { declaration, type Json, type Schema } from "@repo/data";
+import {
+	declaration,
+	type Json,
+	type Schema,
+	type ToolOffer,
+	type ToolResultMedia,
+} from "@repo/data";
+import type { Repeatability, repeatability } from "../effect";
 import type { CallStatus } from "./calls";
-import type { Repeatability, repeatability } from "./effect";
 
-// The recorded surface of one tool Call, lent by whoever records the Call (the kernel) to a tool
-// that declares `calls`, and the option shapes it shares with recorded code. Data and interfaces
-// only, so a tool imports them without a kernel.
+// What a tool Call's body is lent by declaring it: the recorded surface of the Call, from whoever
+// records it (the kernel), with the option shapes it shares with recorded code, and the masking of
+// secrets, from a host. Data and interfaces only, so a tool imports them without either.
+
+/** A tool a tool's body may call: its offer, and the shape of its value when it states one. */
+export interface CallableTool extends ToolOffer {
+	readonly outputSchema?: Schema<unknown>;
+}
 
 /**
  * A recorded Call, awaited for its value. An `unknown` outcome (the effect may have happened) is
@@ -45,6 +56,22 @@ export interface WaitOptions<T> {
 	readonly meta?: Json;
 }
 
+/** What a tool Call made with {@link ToolCalls.tool} gives the body that made it. */
+export interface NestedToolResult {
+	readonly value: Json;
+	/** What the tool shows a model, whole: neither cut nor masked. */
+	readonly text: string;
+	readonly media?: readonly ToolResultMedia[];
+	/** Media the tool made that could not be kept. */
+	readonly omittedMedia?: number;
+}
+
+/** A nested tool Call with an outcome: its key, and when the log took the outcome. */
+export interface SettledCall {
+	readonly key: string;
+	readonly at: string;
+}
+
 /**
  * What a tool that declares {@link calls} receives as `ctx.calls`: its own tool Call's recorded
  * surface. Every key is explicit and scoped under the tool Call, in a segment of the body's own
@@ -72,6 +99,8 @@ export interface ToolCalls {
 	readonly id: string;
 	/** The tool Call's own id, as `calls({ id })` takes it and a report's `on` names it. */
 	readonly call: string;
+	/** The tool Call whose body made this one; absent for a call a model or a run made. */
+	readonly in?: string;
 	/** The inbox item whose run made the tool Call. */
 	readonly item: { readonly id: string; readonly key: string };
 	/** Aborts when the tool Call is cancelled or its run stops; a release does not abort it. */
@@ -84,6 +113,41 @@ export interface ToolCalls {
 	callback<T>(key: string, run: () => T | Promise<T>, options: SchemaCallbackOptions<T>): Call<T>;
 	/** Something outside completes it, validated against its schema, stored as JSON Schema. */
 	wait<T extends Json>(key: string, options: WaitOptions<T>): Call<T>;
+	/**
+	 * The tools {@link tool} calls: those of the run that made this tool Call, the ones its model is
+	 * not shown included. Declarations only.
+	 */
+	tools(): readonly CallableTool[];
+	/**
+	 * Calls the tool named `name` with `input`, as a tool Call made in this one: through the
+	 * Session's wraps, with a record, an output and an approval of its own. It has no release
+	 * deadline; the tool Call that waits for it has. A failed one throws `CallError` with the tool's
+	 * failure and value, and one whose process stopped before it answered, and that may not run
+	 * again, throws it with the kind `unknown_outcome`, again on every rerun. A name that `tools`
+	 * does not list throws before anything is recorded.
+	 */
+	tool(key: string, name: string, input: Json): Call<NestedToolResult>;
+	/**
+	 * The nested tool Calls that have an outcome, in the order the log took them. A body whose path
+	 * depends on which of its Calls ended first takes them in this order, so a rerun, which finds
+	 * them all ended, takes the same path.
+	 */
+	settled(): Promise<readonly SettledCall[]>;
+	/**
+	 * The keys of the Calls the body made that have no outcome and are still its own, waits aside.
+	 * They are handed to the Session when the tool Call ends normally; one that fails hands off none,
+	 * and they run on with nobody to take their ends.
+	 */
+	pending(): readonly string[];
+	/**
+	 * Hands the Calls made under `keys` to the Session, in the order given: each goes on whatever
+	 * becomes of this tool Call, a cancel of it aside, and the Session's model gets its end as a late
+	 * result. One that has ended is given at once. Awaiting a Call handed off fails with the kind
+	 * `handed-off`. Rejects, handing off none, for a key no Call was made under and for a wait, whose
+	 * answer only the code that asked takes. Until this resolves, a crash or a failure of the body
+	 * may leave a Call nobody awaits with nobody to take its end.
+	 */
+	handOff(keys: readonly string[]): Promise<void>;
 	/**
 	 * One application entry, keyed `app/<tool Call key>/lent/<key>`: a key already recorded is
 	 * skipped, so a rerun appends nothing twice. The kernel's owner or kinds reject with `TypeError`.
@@ -141,6 +205,32 @@ export interface ToolCalls {
  */
 export const calls = declaration<"session.calls", { readonly calls: ToolCalls }>(
 	"session.calls",
+	null,
+	{ requirement: true },
+);
+
+/**
+ * Registered secret values as a tool's body sees them: by the masks that hide them, never as a
+ * list. A text without `maskPrefix` holds no mask. Masking is not a security boundary.
+ */
+export interface ToolSecrets {
+	readonly maskPrefix: string;
+	/** Puts a mask's value back where `content` holds that value; any other mask stays as it is. */
+	restore(text: string, content: string): string;
+	mask(text: string): string;
+	/** Every mask in `text`, in order, also one that names no value now; no other text counts. */
+	masks(text: string): readonly string[];
+	/** Whether `text` holds a line of a value of several lines, which `mask` alone does not find. */
+	hasMultilineSecretFragment(text: string): boolean;
+}
+
+/**
+ * Declares that a tool's body receives {@link ToolSecrets} as `ctx.secrets`. A requirement: a tool
+ * listing it is unready until something supplies it. A host supplies it from the registry its
+ * program gave; without a host, a program supplies it itself with `supply(secretsToken, …)`.
+ */
+export const secretsToken = declaration<"tools.secrets", { readonly secrets: ToolSecrets }>(
+	"tools.secrets",
 	null,
 	{ requirement: true },
 );

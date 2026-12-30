@@ -72,6 +72,7 @@ export {
 	type SchemaIssue,
 	type SchemaOptions,
 	type SchemaResult,
+	schemaProblem,
 	toJsonSchema,
 } from "./schema";
 export {

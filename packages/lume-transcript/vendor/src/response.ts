@@ -5,17 +5,14 @@ import { heldRun } from "./held";
 import { addRecord, settleText } from "./parts";
 import type { AssistantPart, TranscriptState } from "./state";
 import { changed } from "./turns";
+import type { TextPart } from "./view-types";
 
 /** Settle the producing stream from its recorded messages. Only text is provisional. */
 export function stepResponse(state: TranscriptState, record: CallRecord, seq: number): boolean {
 	const value = objectOf(record.value);
 	const step = objectOf(value?.step);
 	if (typeof step?.text !== "string") return false;
-	const stream = value?.stream;
-	const slot =
-		typeof stream === "number" && Number.isSafeInteger(stream) && stream >= 0
-			? `${record.local}/${stream}`
-			: record.local;
+	const slot = slotOf(record);
 	const spans = recordedSpans(value?.reasoningSpans);
 	const parts = responseParts(step.responseMessages, record, slot, spans);
 	const reasoning =
@@ -49,6 +46,30 @@ export function stepResponse(state: TranscriptState, record: CallRecord, seq: nu
 	}
 	if (updated) changed(state, run);
 	return updated;
+}
+
+/**
+ * The texts of a recorded step as `stepResponse` shows them. While the step streamed they were one
+ * text, joined in this order, under the first one's id.
+ */
+export function stepTexts(record: CallRecord): readonly TextPart[] {
+	const step = objectOf(objectOf(record.value)?.step);
+	return responseParts(step?.responseMessages, record, slotOf(record), []).filter(
+		(part) => part.kind === "text",
+	);
+}
+
+/** The Call whose step recorded the text `id`, for one that had no id of its own as it streamed. */
+export function laterTextCall(id: string): string | undefined {
+	return /^(.+):text:\d+:\d+$/su.exec(id)?.[1];
+}
+
+/** The slot the producing stream's live text had. */
+function slotOf(record: CallRecord): string {
+	const stream = objectOf(record.value)?.stream;
+	return typeof stream === "number" && Number.isSafeInteger(stream) && stream >= 0
+		? `${record.local}/${stream}`
+		: record.local;
 }
 
 /**

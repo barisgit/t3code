@@ -63,6 +63,7 @@ export function linkedIntoEarlierTurn(): WrittenCase {
 							endedAt: lateEnd,
 							usage: spent.usage,
 							cost: spent.cost,
+							measuredCompactions: { [`${late}/compaction`]: { after: 500 } },
 							parts: [
 								{
 									kind: "input",

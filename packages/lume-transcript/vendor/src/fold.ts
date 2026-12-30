@@ -12,7 +12,7 @@ import {
 	steerOf,
 } from "@repo/session-model";
 import { withOutput } from "./bound";
-import { presentInput, presentOutcome, steerPart } from "./facts/input";
+import { presentInput, presentOutcome, sentPresentation, steerPart } from "./facts/input";
 import { agentEntry, compactResult, noticeEntry, recordedModelStep } from "./facts/recorded";
 import { endThinking, readReasoning } from "./facts/thinking";
 import { closedWaits, openedWait, waitCall } from "./facts/waits";
@@ -35,7 +35,7 @@ import type { ToolPart } from "./view-types";
 import { pageTranscript, windowTranscript } from "./window/window";
 
 /** Raise when saved state changes meaning: older snapshots fold again from the start. */
-export const TRANSCRIPT_VERSION = 28;
+export const TRANSCRIPT_VERSION = 31;
 
 /**
  * Folds one Session's `events()` into its turns. It requires the events in the order they arrived,
@@ -88,7 +88,7 @@ function apply(state: TranscriptState, event: SessionEvent): boolean {
 				from,
 				kind: item.kind,
 				input: item.kind === "input" ? item.input : null,
-				...(item.kind === "input" ? { delivery: item.delivery } : {}),
+				...(item.kind === "input" ? { delivery: item.delivery, ...sentPresentation(item) } : {}),
 				position: event.seq,
 				phase: { state: "pending" },
 				linked: [],

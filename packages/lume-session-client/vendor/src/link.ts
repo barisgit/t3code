@@ -1,5 +1,6 @@
 import type { Json } from "@repo/data";
 import {
+	type EnvironmentVariables,
 	type HostDataChange,
 	LaggedError,
 	type OperationOutcome,
@@ -38,6 +39,12 @@ function watchItemOf(response: Response): WatchItem | undefined {
 	return "event" in response ? { event: response.event } : undefined;
 }
 
+/** What a client declares for each Session it opens, and who is told of the first refusal. */
+export interface Declaration {
+	readonly variables: EnvironmentVariables | null;
+	refused?(error: RemoteError): void;
+}
+
 /**
  * Requests and their answers over one connection. Each request has an id; its answers arrive by it.
  * Unread frames are held until the reader takes them. Session streams end with lag if a paused
@@ -46,6 +53,8 @@ function watchItemOf(response: Response): WatchItem | undefined {
 export class Link {
 	readonly #connection: Connection;
 	readonly #feedBufferBytes: number;
+	readonly #declaration: Declaration | undefined;
+	#refused = false;
 	readonly #attachments = new Map<string, Set<string>>();
 	/** What the action and operation streams use of this link. */
 	readonly #requests: Requests = {
@@ -84,8 +93,13 @@ export class Link {
 	readonly #gone: Promise<{ readonly gone: ConnectError | undefined }>;
 	#leave: (error: ConnectError | undefined) => void = () => undefined;
 
-	constructor(connection: Connection, feedBufferBytes = DEFAULT_CLIENT_LIMITS.feedBufferBytes) {
+	constructor(
+		connection: Connection,
+		feedBufferBytes = DEFAULT_CLIENT_LIMITS.feedBufferBytes,
+		declaration?: Declaration,
+	) {
 		this.#feedBufferBytes = feedBufferBytes;
+		this.#declaration = declaration;
 		this.#gone = new Promise((settle) => {
 			this.#leave = (error) => settle({ gone: error });
 		});
@@ -155,6 +169,26 @@ export class Link {
 
 	async call(frame: Outgoing): Promise<unknown> {
 		return unwrap(await this.outcome(frame));
+	}
+
+	/**
+	 * Declares this client's environment, if it has a declaration, for a Session it just attached,
+	 * so an input sent after runs in it. A server that refuses it, one that does not know the
+	 * operation included, still serves the Session: the first refusal is reported, once.
+	 */
+	async declare(session: string, attachment: string): Promise<void> {
+		if (this.#declaration === undefined) return;
+		const { variables } = this.#declaration;
+		const outcome = await this.outcome({
+			op: "sessions.environment",
+			attachment,
+			args: [{ session, variables }],
+		});
+		if (!("error" in outcome)) return;
+		if (!(outcome.error instanceof RemoteError)) throw outcome.error;
+		if (this.#refused) return;
+		this.#refused = true;
+		this.#declaration.refused?.(outcome.error);
 	}
 
 	/** Asks the server to stop a stream; its own answer says nothing new and is dropped. */

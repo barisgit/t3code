@@ -166,6 +166,75 @@ export function compacted(): WrittenCase {
 	};
 }
 
+/** A request that compacts after an earlier turn, measured by a later turn's step. */
+export function measuredCompaction(): WrittenCase {
+	const log = new EventLog();
+	const cost: Cost = { usd: 0.01, complete: true };
+	const first = log.send("Read it all.");
+	const firstAt = log.start(first);
+	const full = spending("big", 44_000, 1_000, cost);
+	log.step(first, "model/0/0", ["Read."], full.step);
+	const firstEnd = log.end(first);
+	const request = log.compact();
+	const requestAt = log.start(request);
+	const summary = spending("small", 43_000, 700, cost);
+	log.step(request, "model/extension/compaction/0", [], summary.step);
+	const estimates = { tokensBefore: 20_000, tokensAfter: 4_000 };
+	log.compaction(request, "summary", estimates);
+	const result = { status: "compacted" as const, ...estimates };
+	const requestEnd = log.end(request, { value: result });
+	const next = log.send("Go on.");
+	const nextAt = log.start(next);
+	const answered = spending("big", 29_000, 10, cost);
+	log.step(next, "model/0/0", ["Going on."], answered.step);
+	const nextEnd = log.end(next);
+	const said = (item: string, text: string) => [
+		{ kind: "text" as const, id: `${item}:model/0/0/0`, text, streaming: false, final: true },
+	];
+	const id = `${request}/compaction`;
+	const edit = { ...estimates, name: "summary", replace: [], with: [] };
+	return {
+		name: "a compaction's run carries the context its next answered step measured",
+		events: log.events,
+		expected: {
+			turns: [
+				turn(first, "Read it all.", {
+					startedAt: firstAt,
+					endedAt: firstEnd,
+					usage: full.usage,
+					cost,
+					parts: said(first, "Read."),
+				}),
+				{
+					...turn(request, "", {
+						kind: "compact",
+						startedAt: requestAt,
+						endedAt: requestEnd,
+						compaction: result,
+						usage: summary.usage,
+						cost,
+						measuredCompactions: { [id]: { before: 45_000, after: 29_000 } },
+						parts: [{ kind: "compaction", id, name: "summary", edit }],
+					}),
+					kind: "compact",
+					input: null,
+				},
+				turn(next, "Go on.", {
+					startedAt: nextAt,
+					endedAt: nextEnd,
+					usage: answered.usage,
+					cost,
+					parts: said(next, "Going on."),
+				}),
+			],
+			usage: { ...full.usage, inputTokens: 116_000, outputTokens: 1_710 },
+			cost: { usd: 0.01 + 0.01 + 0.01, complete: true },
+			context: { model: "big", inputTokens: 29_000 },
+			model: { model: "big" },
+		},
+	};
+}
+
 export function joinedDelivery(): WrittenCase {
 	const log = new EventLog();
 	const item = log.send("Count, then report.");
