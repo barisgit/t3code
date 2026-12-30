@@ -43,7 +43,7 @@ export type LumeRun = TurnView | LinkedRunView;
  * result back to the turn `turn`.
  */
 export type LumeSource =
-  | { readonly kind: "sent"; readonly key: string }
+  | { readonly kind: "sent"; readonly key: string; readonly compact?: boolean }
   | { readonly kind: "turn"; readonly item: string }
   | { readonly kind: "linked"; readonly turn: string; readonly item: string };
 

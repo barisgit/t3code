@@ -192,7 +192,9 @@ import {
   followUpOwnerRun,
   goalCommandStopsActiveRun,
   isActiveRun,
+  isMaintenanceTurn,
   isNativeMaintenanceCommand,
+  isProviderSignOutPrompt,
   providerSwitchWaitsForTurn,
   providerTurnCapabilities,
   resolveMessageDispatch,
@@ -489,6 +491,7 @@ export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<
 }
 
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
+const isCommandRejection = Schema.is(OrchestratorCommandRejectedError);
 
 /** The ceiling refusal under however many dispatch errors wrapped it on the way out. */
 function runtimePolicyCeilingCause(error: unknown) {
@@ -8447,14 +8450,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const targetMessage = input.projection.messages.find(
       (message) => message.id === targetRun.userMessageId,
     );
-    if (targetMessage !== undefined && isNativeMaintenanceCommand(targetMessage)) {
+    if (targetMessage && isMaintenanceTurn(input.projection, targetRun, targetMessage)) {
       return yield* new OrchestratorDispatchError({
         commandId: input.command.commandId,
         commandType: input.command.type,
-        cause:
-          targetMessage.text.trim().toLowerCase() === "/compact"
-            ? "Wait for context compaction to finish before steering the thread."
-            : "Wait for sign-out to finish before steering the thread.",
+        cause: !isProviderSignOutPrompt(targetMessage)
+          ? "Wait for context compaction to finish before steering the thread."
+          : "Wait for sign-out to finish before steering the thread.",
       });
     }
     const rootNodeId = targetRun.rootNodeId;
@@ -10014,7 +10016,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           !unattended &&
           isLiveRun(target) &&
           goalCommandStopsActiveRun(goalCommand, goal?.status ?? null) &&
-          (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
+          (targetMessage === undefined || !isMaintenanceTurn(projection, target, targetMessage)) &&
           !(yield* stopReachedRun(command, command.threadId, target.id))
         ) {
           queuedRunStop = { runId: target.id, reason: "Stopped to apply /goal" };
@@ -10122,7 +10124,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         turns.supportsInterrupt &&
         turns.supportsQueuedMessages &&
         !turns.supportsSteeringByInterruptRestart &&
-        (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
+        (targetMessage === undefined || !isMaintenanceTurn(projection, target, targetMessage)) &&
         !(yield* stopReachedRun(command, command.threadId, target.id))
       ) {
         // The restart replaces the stopped turn, so an older held queue does not hold it.
@@ -10177,7 +10179,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             active.modelSelection,
             command.attachments.length > 0,
           )) &&
-        (activeMessage === undefined || !isNativeMaintenanceCommand(activeMessage))
+        (activeMessage === undefined || !isMaintenanceTurn(projection, active, activeMessage))
       ) {
         const session = yield* providerSessions
           .get(providerThread.providerSessionId)
@@ -15213,7 +15215,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A compacting turn cannot take steering input, so steering skips the compaction instead.
     if (
       target !== undefined &&
-      (startsReleased || (targetMessage !== undefined && isCompactionCommandMessage(targetMessage)))
+      (startsReleased ||
+        (targetMessage !== undefined &&
+          targetMessage.role === "user" &&
+          !isProviderSignOutPrompt(targetMessage) &&
+          isMaintenanceTurn(projection, target, targetMessage)))
     ) {
       if (startsReleased) yield* Ref.set(startsQueuedRun, true);
       if (goalCommand !== null) {
@@ -15290,7 +15296,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         target !== undefined &&
         isLiveRun(target) &&
         goalCommandStopsActiveRun(goalCommand, goal?.status ?? null) &&
-        (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
+        (targetMessage === undefined || !isMaintenanceTurn(projection, target, targetMessage)) &&
         !(yield* stopReachedRun(command, command.threadId, target.id));
       const alreadyFirst =
         queuedRunsInDeliveryOrder(projection).find(
@@ -17854,6 +17860,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const providerSessionId = providerThread.providerSessionId;
+    if (replyOnly && Option.isSome(sessionOption)) {
+      const refusal = sessionOption.value.replyStopRefusal?.(providerTurn.id);
+      if (refusal !== undefined) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: refusal,
+        });
+      }
+    }
     if (Option.isSome(sessionOption))
       yield* mapDispatchError(command)(
         commandPolicy.ensureInterrupt({
@@ -18184,6 +18200,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* stopDelegatedTasks;
         return interrupted.value;
       }
+      // A refused reply-only interrupt must not escalate to stopping the rest of the thread.
+      const failure = Cause.squash(interrupted.cause);
+      if (isCommandRejection(failure)) return yield* failure;
       yield* Effect.logWarning("thread.stop could not interrupt the running turn", {
         threadId: command.threadId,
         runId: target.id,

@@ -831,6 +831,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
                   }),
             ),
           ),
+        replyStopRefusal: runner.replyStopRefusal,
         interruptTurn: (args) =>
           runner.interrupt(args).pipe(
             commands.withPermits(1),

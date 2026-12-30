@@ -12,7 +12,7 @@ import type {
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
@@ -229,6 +229,22 @@ it.each([
       expected,
     );
   }
+});
+
+it("queues a follow-up while lume compacts with a focus", () => {
+  const projection = dispatchProjection(baseCapabilities);
+  const compacting = {
+    ...projection,
+    providerThreads: projection.providerThreads.map((thread) => ({
+      ...thread,
+      driver: ProviderDriverKind.make("lume"),
+    })),
+    messages: projection.messages.map((message) => ({ ...message, text: "/compact keep the API" })),
+  };
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(compacting, { type: "start_immediately" }, "auto"),
+    { type: "queue_after_active" },
+  );
 });
 
 it.each(["/compact"])("queues a steer sent while %s runs", (text) => {

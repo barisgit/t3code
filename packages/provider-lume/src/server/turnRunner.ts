@@ -437,7 +437,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       turn.hold = {};
       yield* records.updateSession("waiting");
       // An abort does not reach a run once lume holds it, so a Stop is asked again.
-      if (turn.stop !== undefined) yield* stop(turn);
+      if (turn.stop !== undefined) yield* stop(turn, isCompaction(turn));
       else yield* awaitRecovery(turn, run.item).pipe(Effect.forkIn(context.scope));
       return;
     }
@@ -782,7 +782,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         providerThreadId: turnInput.providerThread.id,
         providerTurnId,
       },
-      source: adopted?.source ?? { kind: "sent", key: sendKey },
+      source: adopted?.source ?? { kind: "sent", key: sendKey, compact: focus !== undefined },
       done,
       ordinals: new Map(),
       started: new Map(),
@@ -866,7 +866,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     const ready = yield* lumeCall("session.send", async () => {
       const session = await registration.session();
       // ACP does the same: an input sent behind a held run never runs, and T3 offers no choice.
-      await cancelHeld(session);
+      if (message !== undefined) await cancelHeld(session);
       return session;
     }).pipe(
       // Nothing was sent yet.
@@ -1012,6 +1012,15 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     return recovered.status === "cancelled";
   };
 
+  const isCompaction = (turn: LumeTurn) =>
+    (turn.source.kind === "sent" && turn.source.compact === true) ||
+    (turn.view !== undefined && "kind" in turn.view && turn.view.kind === "compact");
+
+  const replyStopRefusal = (id: LumeTurn["providerTurn"]["id"]) =>
+    active?.providerTurn.id === id && isCompaction(active)
+      ? "Lume cannot stop a compaction separately. Wait for it to finish or stop all work in the Session."
+      : undefined;
+
   /** Stops the run `turn` shows: withdraws its input while lume has not taken it, else ends it. */
   const stopRun = async (turn: LumeTurn, everything: boolean) => {
     const { source } = turn;
@@ -1019,28 +1028,22 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     const stillWanted = () => {
       if (everything ? latest !== turn : active !== turn) throw new Error("the turn already ended");
     };
-    // lume knows a submission by an input's key only, so a compaction is stopped by its run.
-    const compaction =
-      source.kind === "sent"
-        ? (await session.inbox()).find(({ key, kind }) => kind === "compact" && key === source.key)
-        : undefined;
-    if (compaction !== undefined) {
-      stillWanted();
-      if (compaction.status === "pending") {
-        // It cannot be withdrawn, and `stop` would leave it for the Session's next input to start.
-        // So the queue goes on to it, and the Stop, asked again, ends it there. Another client's
-        // run ahead of it is ended only by a Stop for everything.
-        if (!(await cancelHeld(session)) && everything) await session.abort();
-        throw new Error("the compaction has not started");
+    if (isCompaction(turn)) {
+      // A compact key isn't an input key. An unscoped abort can hit a later run instead.
+      if (!everything) throw new Error("Lume cannot stop a compaction separately");
+      if (source.kind === "sent") {
+        const inbox = await session.inbox();
+        stillWanted();
+        const request = inbox.find((entry) => entry.kind === "compact" && entry.key === source.key);
+        if (!request) throw new Error("Waiting for the compaction to enter the inbox");
+        if (request.status === "pending") {
+          // Stop All must also reach the compaction once the run ahead releases the queue.
+          if (!(await cancelHeld(session))) await session.abort();
+          throw new Error("Waiting for the queued compaction to start");
+        }
       }
-      if (everything) {
-        await session.stop(STOPPED);
-        return "ended";
-      }
-      if (await cancelHeld(session)) return "ended";
       stillWanted();
-      await session.abort();
-      if (turn.hold !== undefined) throw new Error("lume held the compaction before its abort");
+      await session.stop(STOPPED);
       return "ended";
     }
     // A wake has no input of T3's: it stops the run the Session is running.
@@ -1135,7 +1138,10 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       return yield* lumeProtocolError("This lume turn is no longer active");
     // Without `replyOnly` a runtime restart is a Stop for everything. T3 asks for neither when it
     // starts the turn anew.
-    yield* stop(turn, args.requestRuntimeRestart === true && args.replyOnly !== true);
+    const everything = args.requestRuntimeRestart === true && args.replyOnly !== true;
+    const refusal = everything ? undefined : replyStopRefusal(args.providerTurnId);
+    if (refusal !== undefined) return yield* lumeProtocolError(refusal);
+    yield* stop(turn, everything);
     return Deferred.await(turn.done);
   });
 
@@ -1193,6 +1199,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     }, context.eventPermit.withPermits(1)),
     start,
     steer,
+    replyStopRefusal,
     interrupt,
     finish,
     project,

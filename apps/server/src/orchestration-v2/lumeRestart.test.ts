@@ -6,6 +6,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   MessageId,
+  NodeId,
   ProjectId,
   ScheduledTaskId,
   ThreadId,
@@ -16,9 +17,11 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -39,6 +42,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
+import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 
 const LUME = ProviderInstanceId.make("lume");
 /** Any other provider, whose work ends with T3: a second instance with its own host. */
@@ -1035,6 +1039,71 @@ describe("restarting T3 Code while lume runs on", () => {
         }),
     ]);
   });
+
+  it.live("queues a delegated question while lume compacts with a focus", () =>
+    processes("compact-question", { continues: true }, (host) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* t.send("ONE");
+          const first = yield* prompted(host, "ONE");
+          const session = host.session();
+          end(session, session.start(first.key));
+          yield* t.settled(1);
+          session.compactReply = { status: "compacted", tokensBefore: 9_000, tokensAfter: 1_000 };
+          session.compactHold = "running";
+          yield* t.send("/compact keep the API");
+          yield* asked(host, () => session.compactions.length === 1);
+          yield* t.followed(2);
+          const messageId = MessageId.make("message:delegated-task-question:child");
+          yield* t.orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("server:delegated-task-question:child"),
+            threadId,
+            messageId,
+            text: "Which test should I run?",
+            notification: {
+              source: { kind: "delegated_task", taskIds: [NodeId.make("child")] },
+              outcome: "updated",
+              summary: "Delegated task has a question",
+            },
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          const queued = (yield* t.projection).runs.find((run) => run.userMessageId === messageId);
+          assert.equal(queued?.status, "queued");
+        }),
+    ]),
+  );
+
+  it.live.each(DEVICES)(
+    "rejects a reply-only Stop $name without touching work beside a compaction",
+    ({ phone }) =>
+      processes("compact-reply-stop", { continues: true }, (host) => [
+        (t) =>
+          Effect.gen(function* () {
+            yield* t.send("ONE");
+            const first = yield* prompted(host, "ONE");
+            const session = host.session();
+            end(session, session.start(first.key));
+            yield* t.settled(1);
+            session.compactReply = { status: "compacted", tokensBefore: 9_000, tokensAfter: 1_000 };
+            session.compactHold = "running";
+            yield* t.send("/compact");
+            yield* asked(host, () => session.compactions.length === 1);
+            yield* t.followed(2);
+            const stopped = yield* Effect.exit(phone ? t.stopOnPhone : t.stop);
+            assert(Exit.isFailure(stopped));
+            const rejection = Cause.squash(stopped.cause);
+            assert.match(userFacingDispatchErrorMessage(rejection) ?? "", /compaction.*separately/);
+            const thread = yield* t.projection;
+            assert.isFalse(thread.turnItems.some((item) => item.type === "run_interrupt_request"));
+            assert.deepEqual(session.aborted, []);
+            assert.deepEqual(session.stops, []);
+          }),
+      ]),
+  );
 
   it.live.each(DEVICES)(
     "a delegated agent that Stop $name left at work reports back once it is done",

@@ -1210,6 +1210,8 @@ export interface ProviderAdapterSessionRuntime {
    * thread cannot leave Working. Marks with `needsUserAction` are then refused.
    */
   readonly holdsTurnForBackgroundWait?: true;
+  /** Check before persisting a Stop that the provider can only perform session-wide. */
+  readonly replyStopRefusal?: (turnId: ProviderTurnId) => string | undefined;
   /** Time allowed to register a wait. Clearing a wait always uses the default timeout. */
   readonly backgroundWaitTimeoutMs?: number;
   readonly interruptTurn: (

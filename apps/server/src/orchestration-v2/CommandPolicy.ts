@@ -90,6 +90,22 @@ export function isNativeMaintenanceCommand(message: {
   );
 }
 
+/** A focused /compact is also a maintenance turn on a driver that accepts the argument. */
+export function isMaintenanceTurn(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads">,
+  run: OrchestrationV2Run,
+  message: OrchestrationV2ThreadProjection["messages"][number],
+): boolean {
+  return (
+    isNativeMaintenanceCommand(message) ||
+    (message.attachments.length === 0 &&
+      /^\/compact\s/iu.test(message.text.trim()) &&
+      projection.providerThreads.some(
+        (thread) => thread.id === run.providerThreadId && thread.driver === "lume",
+      ))
+  );
+}
+
 /**
  * A goal command sent into active work stops that work when it starts or
  * replaces goal work, or ends a goal that is driving the run.
@@ -139,7 +155,7 @@ export function resolveMessageDispatchIntent(
   // Compaction and sign-out cannot accept steers; queue follow-ups.
   const target = projection.runs.find((run) => run.id === mode.targetRunId);
   const targetMessage = projection.messages.find((message) => message.id === target?.userMessageId);
-  if (targetMessage !== undefined && isNativeMaintenanceCommand(targetMessage)) {
+  if (target && targetMessage && isMaintenanceTurn(projection, target, targetMessage)) {
     return { type: "queue_after_active" };
   }
   // A provider that can neither steer nor restart its turn takes the message after the turn.
@@ -237,7 +253,7 @@ export function unattendedSteerAllowed(
   const turns = providerTurnCapabilities(projection, target);
   return (
     targetMessage !== undefined &&
-    !isNativeMaintenanceCommand(targetMessage) &&
+    !isMaintenanceTurn(projection, target, targetMessage) &&
     projection.providerTurns.some(
       (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
     ) &&

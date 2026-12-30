@@ -18,6 +18,7 @@ import {
   sendTurn,
   startTurn,
 } from "./adapterHarness.testkit.ts";
+import { errorText } from "./errors.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
 import { lumeSlashCommands } from "./slashCommands.ts";
 
@@ -157,7 +158,8 @@ describe("lume slash commands", () => {
           opened.runtime.interruptTurn({
             providerThread: opened.providerThread,
             providerTurnId: providerTurn.id,
-            ...(everything ? { requestRuntimeRestart: true } : {}),
+            requestRuntimeRestart: true,
+            ...(everything ? {} : { replyOnly: true }),
           }),
         ),
         Effect.forkScoped,
@@ -175,41 +177,21 @@ describe("lume slash commands", () => {
     return { host, session, stop, ends };
   });
 
-  it.effect("stops a running compaction by its run", () =>
-    Effect.gen(function* () {
-      const { host, session, stop, ends } = yield* stopping("running");
-      const fiber = yield* stop(false);
-      yield* Effect.promise(() => host.until(() => session.aborted.length > 0));
-      yield* ends(fiber);
-      assert.deepEqual(session.aborted, ["*"]);
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect("leaves the run a queued compaction waits behind, and stops it once it starts", () =>
-    Effect.gen(function* () {
-      const { host, session, stop, ends } = yield* stopping("queued");
-      yield* runClock;
-      const fiber = yield* stop(false);
-      yield* Effect.promise(() => host.until(() => session.inboxReads > 1));
-      assert.deepEqual(session.aborted, []);
-      session.startCompaction();
-      yield* Effect.promise(() => host.until(() => session.aborted.length > 0));
-      yield* ends(fiber);
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
-  );
-
-  it.effect("keeps a Stop for a compaction queued behind a held run", () =>
-    Effect.gen(function* () {
-      const { host, session, stop, ends } = yield* stopping("queued");
-      session.status = "held";
-      yield* runClock;
-      const fiber = yield* stop(false);
-      yield* Effect.promise(() => host.until(() => session.recovers.length > 0));
-      session.startCompaction();
-      yield* Effect.promise(() => host.until(() => session.aborted.length > 0));
-      yield* ends(fiber);
-      assert.deepEqual(session.recovers, ["cancel"]);
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  it.effect.each(["running", "queued", "held"] as const)(
+    "does not abort or recover unrelated work on reply-only Stop during a %s compaction",
+    (state) =>
+      Effect.gen(function* () {
+        const { session, stop } = yield* stopping(state === "running" ? "running" : "queued");
+        if (state === "held") session.status = "held";
+        const result = yield* Fiber.join(yield* stop(false)).pipe(Effect.flip);
+        assert.match(
+          errorText("cause" in result ? result.cause : result, ""),
+          /compaction.*separately/,
+        );
+        assert.deepEqual(session.aborted, []);
+        assert.deepEqual(session.recovers, []);
+        assert.deepEqual(session.stops, []);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("stops everything once a queued compaction's turn comes", () =>
