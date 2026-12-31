@@ -1,7 +1,6 @@
 import type { ConnectedClient, SessionWatch } from "@repo/session-client";
 import type { AgentOpen, AgentSession } from "@repo/session-model";
 import { transcript, type TranscriptView, transcriptView } from "@repo/transcript";
-import { mcpServerVariableRecord } from "@t3tools/contracts/agentTools";
 import type { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
@@ -9,7 +8,6 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 
@@ -19,6 +17,7 @@ import {
   type McpProviderSessionConfig,
   withCommandsOnFirstUse,
 } from "@t3tools/provider-core/server/mcpSession";
+import { leftOutNotice, lumeClientServers, notTakenNotice, offerKey } from "./clientServers.ts";
 import type { LumeLink } from "./connection.ts";
 import { lumeCall, lumeProtocolError } from "./errors.ts";
 import type { LumeRecords } from "./records.ts";
@@ -52,42 +51,6 @@ export interface LumeAttachment {
   readonly watch: SessionWatch<TranscriptView>;
 }
 
-/**
- * The user's MCP servers and T3's own as the Session's client servers. lume holds them in memory
- * for the Session's worker, so every new Client supplies them again; they carry credentials, so
- * keep them out of logs.
- */
-const lumeClientServers = (config: McpProviderSessionConfig) => ({
-  servers: {
-    ...Object.fromEntries(
-      (config.tools?.servers ?? []).map(({ name, transport }) => [
-        name,
-        transport.type === "stdio"
-          ? {
-              transport: "stdio",
-              command: transport.command,
-              args: [...transport.args],
-              env: mcpServerVariableRecord(transport.env),
-            }
-          : {
-              transport: "http",
-              url: transport.url,
-              headers: mcpServerVariableRecord(transport.headers),
-            },
-      ]),
-    ),
-    "t3-code": {
-      transport: "http",
-      url: config.endpoint,
-      headers: { Authorization: config.authorizationHeader },
-    },
-  },
-});
-
-/** What tells one offer from another; it holds credentials and is only compared. */
-const offerKey = (sessionId: string, offer: ReturnType<typeof lumeClientServers>) =>
-  JSON.stringify([sessionId, offer]);
-
 const DETACH_TIMEOUT = "3 seconds";
 /** How long a reattach waits on lume to open the handle and take the MCP servers. */
 const REATTACH_TIMEOUT = "10 seconds";
@@ -96,17 +59,6 @@ const REATTACH_TIMEOUT = "10 seconds";
  * starting is soon there, and T3's last retry comes only a minute later.
  */
 const STARTING = { schedule: Schedule.spaced("250 millis"), times: 20 } as const;
-
-/** The servers lume left out of a `clientServers` answer, each with why. */
-const lumeServersLeftOut = (value: unknown): ReadonlyArray<string> => {
-  const servers = Predicate.isObject(value) ? (value as { servers?: unknown }).servers : undefined;
-  if (!Array.isArray(servers)) return [];
-  return servers.flatMap((server: unknown) =>
-    Predicate.isObject(server) && typeof (server as { reason?: unknown }).reason === "string"
-      ? [`${String((server as { id?: unknown }).id)}: ${(server as { reason: string }).reason}`]
-      : [],
-  );
-};
 
 interface LumeHandle {
   readonly client: ConnectedClient;
@@ -186,7 +138,7 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
 
   /**
    * Gives the Session the thread's MCP servers unless the handle's Client already took them; the
-   * thread still runs without them.
+   * thread still runs without them. Gives what to show for those lume left out.
    */
   const offerMcp = Effect.fnUntraced(function* <E>(
     sessionId: string,
@@ -198,43 +150,37 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
       cwd: context.cwd,
       environment: context.environment,
     });
-    if (mcp === undefined) return;
+    if (mcp === undefined) return undefined;
     const input = lumeClientServers(mcp);
     const key = offerKey(sessionId, input);
-    if (offered?.key === key && offered.client === handle?.client) return;
+    if (offered?.key === key && offered.client === handle?.client) return undefined;
     const { client } = yield* target;
     offered = undefined;
-    yield* lumeCall("mcp.clientServers", async () => {
+    const notice = yield* lumeCall("mcp.clientServers", async () => {
       const outcome = await client.extension.call("mcp", "clientServers", input, {
         session: sessionId,
       });
       if ("failed" in outcome) throw new Error(outcome.failed.message);
-      const left = lumeServersLeftOut(outcome.value);
-      if (left.length > 0) throw new Error(`MCP servers left out: ${left.join("; ")}`);
-    }).pipe(
-      Effect.tap(() =>
-        Effect.sync(() => {
-          offered = { client, key };
-        }),
-      ),
-      // lume's own servers and those it took stay available.
-      Effect.catch((error) =>
-        Effect.logWarning("lume did not take all of T3 Code's MCP servers", error.detail),
-      ),
-    );
+      return leftOutNotice(outcome.value);
+    }).pipe(Effect.orElseSucceed(() => notTakenNotice(input)));
+    if (notice === undefined) offered = { client, key };
+    return notice;
   }, offers.withPermits(1));
 
-  /** Before a turn, gives the Session what changed of the thread's MCP servers. */
+  /**
+   * Before a turn, gives the Session what changed of the thread's MCP servers. lume lets calls
+   * finish on a server that changed. Gives what to show for servers lume left out.
+   */
   const refreshMcp = Effect.fn("LumeRegistration.refreshMcp")(function* (
     appThread: OrchestrationV2AppThread,
   ) {
     const current = attachment;
-    if (current === undefined) return;
+    if (current === undefined) return undefined;
     const mcp = yield* context.mcp(appThread.id);
     if (mcp?.refreshGatewayTools) yield* mcp.refreshGatewayTools(appThread);
     // Moves the handle to the link's Client, which the last offer is compared with.
     const reopened = yield* lumeCall("sessions.open", opened);
-    yield* offerMcp(current.sessionId, appThread.id, Effect.succeed(reopened));
+    return yield* offerMcp(current.sessionId, appThread.id, Effect.succeed(reopened));
   });
 
   /**

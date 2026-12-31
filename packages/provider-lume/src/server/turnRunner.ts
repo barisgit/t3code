@@ -219,6 +219,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   let caughtUp = Deferred.makeUnsafe<void>();
   /** Ended T3 turns whose released Calls still run, by the transcript turn they show. */
   const lingering = new Map<string, Set<LumeTurn>>();
+  /** The warning of skipped MCP servers the thread last showed; said again when it changes. */
+  let shownMcpNotice: string | undefined;
 
   /** Keeps showing the released Calls of an ended `turn` of transcript turn `item`. */
   const linger = (item: string, turn: LumeTurn) => {
@@ -751,10 +753,10 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     wakes.delete(turnInput.message.messageId);
     let input: Message | undefined;
     let model: string | undefined;
+    let mcpNotice: string | undefined;
     const focus = lumeCompactFocus(turnInput.message);
     if (!continuation && adopted === undefined) {
-      // New gateway routes end the MCP calls background work still waits on.
-      if (lingering.size === 0) yield* registration.refreshMcp(turnInput.appThread);
+      mcpNotice = yield* registration.refreshMcp(turnInput.appThread);
       // A role picked with this message decides which skills it can name.
       model = yield* context.select(turnInput);
       if (model !== undefined) records.setModel(model);
@@ -837,6 +839,10 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         firstRunOrdinal: turnInput.providerThread.firstRunOrdinal ?? turnInput.runOrdinal,
         lastRunOrdinal: turnInput.runOrdinal,
       });
+      if (input !== undefined && mcpNotice !== shownMcpNotice) {
+        shownMcpNotice = mcpNotice;
+        if (mcpNotice !== undefined) yield* items.warn(turn, "mcp-servers", mcpNotice);
+      }
       // A continuation shows its run as it stands, and so does a message lume had before T3
       // crashed; a continuation whose wake is gone has nothing to show.
       const found = currentRun(source);

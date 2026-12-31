@@ -752,6 +752,50 @@ it.live("ends open streams when the credential is revoked or settings change", (
   }).pipe(Effect.scoped),
 );
 
+it.live("keeps a server's relays and sessions while other servers of the thread change", () =>
+  Effect.gen(function* () {
+    const { services, gateway, logs, servers, upstream } = yield* setup;
+    const tracker: ResolvedMcpServer = {
+      name: "tracker",
+      transport: { type: "http", url: `${upstream.base}/mcp`, headers: [] },
+    };
+    yield* signIn(tracker).pipe(Effect.provide(services));
+    const route = (...next: ReadonlyArray<ResolvedMcpServer>) =>
+      gateway.route({
+        enabled: true,
+        providerInstanceId: claude,
+        threadId: threadA,
+        credentialId: "credential-a",
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer session-a",
+        tools: agentTools(next, []),
+      });
+    const relay = (name: string) => gateway.upstream(scopeOf(threadA, "credential-a"), name);
+    yield* route(logs, tracker);
+    const { handler } = yield* handlerFor(services, { servers });
+    yield* call(handler, "/mcp/up/logs", { bearer: "session-a" });
+    const held = yield* openHeldStream(handler);
+    const kept = yield* relay("logs");
+    const dropped = yield* relay("tracker");
+
+    // Switching off a routed server, or adding a direct one, ends no other server's calls.
+    yield* route(...servers);
+    assert.isTrue(yield* kept!.active);
+    assert.isTrue((yield* relay("logs"))!.ownsSession("upstream-session"));
+    assert.isFalse(yield* dropped!.active);
+    assert.isUndefined(yield* relay("tracker"));
+    upstream.releaseHeld();
+    assert.isTrue((yield* Effect.promise(() => held.reader.read())).done);
+
+    // Its own changed credentials end them.
+    yield* route({
+      name: logs.name,
+      transport: { type: "http", url: `${upstream.base}/mcp`, headers: [] },
+    });
+    assert.isFalse(yield* kept!.active);
+  }).pipe(Effect.scoped),
+);
+
 it.live("cancels the upstream call when the agent hangs up", () =>
   Effect.gen(function* () {
     const { route, services, upstream, servers } = yield* setup;
@@ -1283,7 +1327,7 @@ it.live(
       const relay = yield* gateway.upstream(scopeOf(threadA, "credential-a"), "logs");
       assert.isDefined(relay);
       servers.splice(
-        servers.findIndex((server) => server.name === "docs"),
+        servers.findIndex((server) => server.name === "logs"),
         1,
       );
       yield* route();

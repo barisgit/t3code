@@ -5,8 +5,6 @@ import { EnvironmentId, MessageId, RunId } from "@t3tools/contracts/baseSchemas"
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
-import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -771,7 +769,7 @@ describe("lume writes after a reconnect", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("offers changed servers with the next message, once background work ended", () =>
+  it.effect("offers changed servers with the next message, also while background work runs", () =>
     Effect.gen(function* () {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
       let configured = userTools(DOCS);
@@ -797,38 +795,26 @@ describe("lume writes after a reconnect", () => {
           log.end(item);
         });
         yield* opened.takeEvent(isTerminal);
-        return item;
       });
-      const busy = yield* turn(1, true);
+      yield* turn(1, true);
       configured = userTools(FILES);
       yield* turn(2);
-      assert.equal(host.extensionCalls.length, 1);
-
-      host
-        .session()
-        .write((log) => log.settle(busy, "t1", { status: "done", value: 0, text: "built" }));
-      yield* opened.takeEvent(
-        (event): event is Extract<Event, { type: "provider_thread.updated" }> =>
-          event.type === "provider_thread.updated" &&
-          event.providerThread.pendingBackgroundTasks?.length === 0,
-      );
       yield* turn(3);
-      yield* turn(4);
       assert.deepEqual(offeredServers(host).slice(1), [
         { servers: { files: FILES_OFFERED, "t3-code": T3_OFFERED } },
       ]);
 
       configured = userTools();
-      yield* turn(5);
+      yield* turn(4);
       assert.deepEqual(offeredServers(host).slice(2), [{ servers: { "t3-code": T3_OFFERED } }]);
 
       // A set lume took only in part has replaced the one before, which is offered again.
       host.extensionReply = { servers: [{ id: "docs", reason: "Not reachable." }] };
       configured = userTools(DOCS);
-      yield* turn(6);
+      yield* turn(5);
       host.extensionReply = { servers: [] };
       configured = userTools();
-      yield* turn(7);
+      yield* turn(6);
       assert.deepEqual(offeredServers(host).slice(3), [
         { servers: { docs: DOCS_OFFERED, "t3-code": T3_OFFERED } },
         { servers: { "t3-code": T3_OFFERED } },
@@ -869,36 +855,62 @@ describe("lume writes after a reconnect", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("warns of a server lume leaves out, without its credentials, and runs the turn", () => {
-    const warnings: Array<string> = [];
-    const logger = Logger.make(({ message }) => {
-      warnings.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
-    });
-    return Effect.gen(function* () {
-      yield* offerMcp("lume", "Bearer test-secret", { tools: userTools(DOCS, FILES) });
+  it.effect("tells the thread once which servers lume left out, never in lume's own words", () =>
+    Effect.gen(function* () {
+      yield* offerMcp("lume", "Bearer test", { tools: userTools(DOCS, FILES) });
       const host = new TestLumeHost();
-      host.extensionReply = {
+      const refusal = {
         servers: [
           { id: "docs", reason: "The host configures a server with this id." },
-          { id: "files", served: true },
+          { id: "files", reason: "spawn failed with TOKEN=files-secret" },
           { id: "t3-code", served: true },
         ],
       };
+      host.extensionReply = refusal;
       const opened = yield* open(host);
-      const { key } = yield* sendTurn(host, opened);
-      const item = host.session().start(key);
-      host.session().write((log) => log.end(item));
-      assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
-      assert.isTrue(
-        warnings.some((warning) => /docs: The host configures/.test(warning)),
-        warnings.join("\n"),
-      );
-      assert.notMatch(warnings.join("\n"), /secret/);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(Layer.merge(layerTest, Logger.layer([logger], { mergeWithExisting: false }))),
-    );
-  });
+      const notices = Effect.fnUntraced(function* (ordinal: number) {
+        yield* startTurn(opened, ordinal);
+        const { key } = yield* Effect.promise(() =>
+          host.until(() => host.session().sends[ordinal - 1]),
+        );
+        const item = host.session().start(key!);
+        host.session().write((log) => log.end(item));
+        const events = yield* opened.takeUntil(isTerminal);
+        assert.equal(events.find(isTerminal)?.status, "completed");
+        return events
+          .filter(itemOf("system_notice"))
+          .map(({ turnItem: { level, message } }) => ({ level, message }));
+      });
+
+      assert.deepEqual(yield* notices(1), [
+        {
+          level: "warning",
+          message:
+            "MCP servers skipped: docs, files\n\n" +
+            "docs: lume's own settings already use this name.\n" +
+            "files: lume could not use its configuration.",
+        },
+      ]);
+      assert.deepEqual(yield* notices(2), []);
+
+      // Said again when lume leaves it out anew.
+      host.extensionReply = { servers: [] };
+      assert.deepEqual(yield* notices(3), []);
+      yield* offerMcp("lume", "Bearer next", { tools: userTools(DOCS, FILES) });
+      host.extensionReply = refusal;
+      assert.equal((yield* notices(4)).length, 1);
+
+      host.extensionHold = Promise.reject(new Error("docs-secret is wrong"));
+      assert.deepEqual(yield* notices(5), [
+        {
+          level: "warning",
+          message:
+            "MCP servers skipped: docs, files, t3-code\n\n" +
+            "lume did not take T3 Code's MCP servers. T3 Code offers them again with your next message.",
+        },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
 
   it.effect("hands out a working Client after the connection ended with no Session watched", () =>
     Effect.gen(function* () {
