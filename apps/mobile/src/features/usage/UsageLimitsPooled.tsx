@@ -9,6 +9,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  limitAccountDisplayName,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
@@ -47,7 +48,8 @@ const PACE_LABEL = {
 } as const;
 
 function accountName(account: LimitAccount, resolve: MessageResolver) {
-  if (account.displayName) return account.displayName;
+  const name = limitAccountDisplayName(account);
+  if (name) return name;
   if (!account.email) return providerClients.get(account.driver)?.label ?? account.driver;
   return (
     emailInitials(account.email) || resolve(msg({ context: "fallback account name" })`Account`)
@@ -233,7 +235,10 @@ function PoolWindowRow({
   const [barWidth, setBarWidth] = useState(0);
   // Each segment needs room for its account, percent and reset to label itself.
   const segmentWidth = barWidth / Math.max(pool.columns.length, 1);
-  const inlineLabels = wide && segmentWidth >= 96;
+  const inlineLabels =
+    wide &&
+    segmentWidth >=
+      (pool.columns.some(({ account }) => account.driver === "lume" && account.email) ? 220 : 96);
   const inlineReset = wide && segmentWidth >= 150;
   const inlineName = wide && segmentWidth >= 220;
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);

@@ -8,6 +8,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  limitAccountDisplayName,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
@@ -113,7 +114,8 @@ export function useRefreshLimits(
 }
 
 export function accountName(account: LimitAccount, resolve: MessageResolver): string {
-  if (account.displayName) return account.displayName;
+  const name = limitAccountDisplayName(account);
+  if (name) return name;
   if (!account.email) return providerClients.get(account.driver)?.label ?? account.driver;
   return (
     emailInitials(account.email) || resolve(msg({ context: "fallback account name" })`Account`)
@@ -425,6 +427,7 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
   const m = useMessages();
   const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
   const label = providerClients.get(pool.driver)?.label ?? pool.driver;
+  const singleName = single && limitAccountDisplayName(single);
   const heading = (
     <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
       <ProviderIcon driver={pool.driver} size={20} />
@@ -432,9 +435,9 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
         <Text fontSize={16} fontWeight="medium" color={theme.foreground} numberOfLines={2}>
           {label}
         </Text>
-        {single?.displayName && single.displayName !== label ? (
+        {singleName && singleName !== label ? (
           <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
-            {single.displayName}
+            {singleName}
           </Text>
         ) : null}
       </View>

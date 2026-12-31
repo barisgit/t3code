@@ -85,6 +85,216 @@ const turn = Effect.fnUntraced(function* (
   return sent.providerTurn;
 });
 
+describe("draft discovery", () => {
+  it.effect("lists the selected folder without opening a session and tolerates older hosts", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+      });
+      const user = ["teach"];
+      host.skills.user = user;
+      assert.deepEqual(yield* adapter.skillsForCwd("/app"), user);
+      host.projectSkills = (folder) => (folder === "/app" ? ["teach", "build"] : user);
+      assert.deepEqual(yield* adapter.skillsForCwd("/app"), ["teach", "build"]);
+      assert.deepEqual(yield* adapter.skillsForCwd("/other"), user);
+      host.projectSkills = () => {
+        throw new Error("Cannot read the folder");
+      };
+      const failure = yield* adapter.skillsForCwd("/app").pipe(Effect.flip);
+      assert.include(failure.detail, "Cannot read the folder");
+      assert.isEmpty(host.opens);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("uses the host provider labels, never a fallback account id", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.providers = [
+        ["openai-codex", "Codex"],
+        ["anthropic", "Claude"],
+      ].map(([id, label]) => ({
+        topic: "models",
+        key: `provider:${id}`,
+        value: { kind: "provider", id: id!, label: label!, signIn: [] },
+      }));
+      host.accounts = (
+        [
+          ["openai-codex", "acc_codex1", "me@example.com"],
+          ["anthropic", "acc_claude1", "me@example.com"],
+          ["openai-codex", "acc_codex2", "other@example.com"],
+          ["custom", "acc_other", "Custom acc_other"],
+        ] as const
+      ).map(([provider, accountId, label]) => ({
+        topic: "accounts",
+        key: `account:${accountId}`,
+        value: { provider, accountId, label },
+      }));
+      const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+        catalog,
+      });
+      yield* SubscriptionRef.changes(catalog).pipe(
+        Stream.filter((read) => read !== undefined),
+        Stream.runHead,
+      );
+      const accounts = Option.getOrThrow(yield* adapter.usageAccounts.pipe(Stream.runHead));
+      assert.deepEqual(
+        accounts.map(({ label, email }) => [label, email]),
+        [
+          ["Codex 1", "me@example.com"],
+          ["Claude", "me@example.com"],
+          ["Codex 2", "other@example.com"],
+          ["Custom", undefined],
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("keeps known logins during a failed restart and refreshes the same feed", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.accounts = [
+        {
+          topic: "accounts",
+          key: "account:a",
+          value: {
+            accountId: "a",
+            label: "Work",
+            provider: "openai",
+            quota: { status: "ok", windows: [{ id: "short", usedFraction: 0.31 }] },
+          },
+        },
+      ];
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+      });
+      const read = adapter.usageAccounts.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+      const first = yield* read;
+      assert.equal(first[0]?.usageLimits.windows[0]?.usedPercent, 31);
+      host.accountsUnavailable = true;
+      const [failed] = yield* read;
+      assert.equal(failed?.id, "a");
+      assert.equal(failed?.usageLimits.unavailable?.reason, "probeFailed");
+      assert.isEmpty(failed!.usageLimits.windows);
+      host.accountsUnavailable = false;
+      assert.deepEqual(yield* read, first);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("separates email from labels and keeps blocked meters beside readable windows", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.accounts = [
+        {
+          topic: "accounts",
+          key: "account:a",
+          value: {
+            accountId: "a",
+            label: "a@example.com",
+            provider: "openai",
+            quota: {
+              status: "ok",
+              windows: [
+                { id: "short", meter: "Pro", durationMinutes: 300, usedFraction: 0.31 },
+                { id: "long", meter: "Pro", durationMinutes: 10080, usedFraction: 0.42 },
+                { id: "capped", meter: "Other", durationMinutes: 10080, blocked: true },
+              ],
+            },
+          },
+        },
+      ];
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+      });
+      const [account] = Option.getOrThrow(yield* adapter.usageAccounts.pipe(Stream.runHead));
+      assert.equal(account?.email, "a@example.com");
+      assert.equal(account?.label, "openai");
+      assert.deepEqual(
+        account?.usageLimits.windows.map((w) => [w.label, w.usedPercent]),
+        [
+          ["Session · Pro", 31],
+          ["Weekly · Pro", 42],
+        ],
+      );
+      assert.equal(account?.usageLimits.notice, "Weekly · Other: blocked");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("keeps accounts separate and never turns unknown quota into zero", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.accounts = [
+        { topic: "accounts", key: "status", value: { available: true } },
+        ...["work", "home", "blocked"].map((accountId, index) => ({
+          topic: "accounts",
+          key: `account:${accountId}`,
+          value: {
+            accountId,
+            provider: "openai",
+            label: accountId,
+            identity: "private",
+            quota: {
+              status: index === 1 ? "unreadable" : "ok",
+              at: 1000,
+              windows: [
+                {
+                  id: "weekly",
+                  durationMinutes: 10080,
+                  resetsAt: 2000,
+                  ...(index === 2 ? { blocked: true } : { usedFraction: 0.31 }),
+                },
+              ],
+            },
+          },
+        })),
+      ];
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+      });
+      host.accountWatch = async function* () {
+        if (host.accounts.length === 0) return;
+        host.accounts = [];
+        yield { cursor: "next", reset: true };
+      };
+      const updates = yield* adapter.usageAccounts.pipe(Stream.take(2), Stream.runCollect);
+      assert.deepEqual(updates[1], []);
+      const rows = updates[0]!;
+      assert.deepEqual(
+        rows.map((row) => row.id),
+        ["work", "home", "blocked"],
+      );
+      assert.deepEqual(rows[0]?.usageLimits.windows, [
+        {
+          id: "weekly",
+          label: "Weekly",
+          kind: "weekly",
+          usedPercent: 31,
+          windowDurationMins: 10080,
+          resetsAt: "1970-01-01T00:00:02.000Z",
+        },
+      ]);
+      for (const row of rows.slice(1)) {
+        assert.isEmpty(row.usageLimits.windows);
+        assert.equal(row.usageLimits.unavailable?.reason, "probeFailed");
+      }
+      assert.notInclude(JSON.stringify(rows), "private");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+});
+
 describe("lume model selection", () => {
   it("preserves preset-specific role defaults in the Auto snapshot only", () => {
     const { models } = withCatalogue();

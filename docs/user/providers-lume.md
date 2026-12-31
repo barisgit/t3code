@@ -83,7 +83,13 @@ runs on the session's current choice.
 - A turn that fails in lume fails in the thread with lume's reason, and the thread stays usable.
 - If the connection to lume drops, T3 Code reconnects and the running turn continues where lume
   is; the turn fails only when lume cannot be reached again.
-- Token usage shows what lume recorded for each turn.
+- Token usage shows what lume recorded for each turn. The usage limits panel and `/usage-limits`
+  show subscription windows and reset times separately for each lume account. Email addresses
+  are masked. When accounts share a provider name, numbers such as **Codex 1** and **Codex 2**
+  match each login to its notices. Missing readings are unavailable, not zero usage. A blocked
+  window without a percentage appears as a notice.
+  Use **Refresh limits** to reconnect after a failed read. T3 Code does not choose an account
+  based on the selected model.
 - T3 Code offers its MCP tools and the servers from [**Settings → Tools**](./tools.md) to the
   session, beside the servers lume loads from its own settings; lume owns tool execution. A changed
   server reaches the session with your next message.
@@ -118,9 +124,9 @@ runs on the session's current choice.
   parent gives it another task. A question it asks appears on the parent thread under its name, and
   its card shows Waiting until you answer.
 - Typing `/` lists `/compact [what to keep in view]`, which runs lume's own compaction, and
-  `/skill:<name> [arguments]` for each of your user skills. The skills appear once T3 Code reaches
-  the lume host. A skill of the thread's project works when typed but is not listed. A skill the
-  thread's role does not select is refused before anything is sent.
+  `/skill:<name> [arguments]` for your user and project skills, even before the first message.
+  Older lume hosts list only user skills, but you can still type a project skill. The thread’s role
+  decides which skills you can use.
 - Lume cannot stop just a compaction. Wait for it to finish or stop all work in the Session.
 - Work lume starts without a T3 Code message (a background result arriving, an answered question,
   another client's message or compaction) continues the thread as a new turn.

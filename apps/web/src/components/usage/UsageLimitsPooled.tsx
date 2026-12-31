@@ -4,6 +4,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
+  limitAccountDisplayName,
   type LimitAccount,
   type LimitPool,
   type LimitPoolMember,
@@ -132,7 +133,8 @@ function AccountName({
   readonly account: LimitAccount;
   readonly className?: string;
 }) {
-  if (account.displayName) return <span className={className}>{account.displayName}</span>;
+  const name = limitAccountDisplayName(account);
+  if (name) return <span className={className}>{name}</span>;
   if (account.email) {
     return (
       <span className={cn("inline-flex min-w-0 items-center", className)}>
@@ -422,7 +424,8 @@ function SegmentTriggers({
   const credits = account.limits.resetCredits?.availableCount ?? 0;
   const gt = useGT();
   const name =
-    account.displayName ?? (account.email ? accountInitials(account.email) : account.driver);
+    limitAccountDisplayName(account) ??
+    (account.email ? accountInitials(account.email) : account.driver);
   const segmentLabel = [
     showUsed
       ? gt`${{ name }}: ${{ used: displayed }}% used`
@@ -826,6 +829,12 @@ function PoolSection({
           />
           {label}
         </h2>
+        {pool.driver === "lume" && pool.accounts.length === 1 ? (
+          <AccountName
+            account={pool.accounts[0]!}
+            className="min-w-0 truncate text-xs text-muted-foreground"
+          />
+        ) : null}
         {links.map((link) => (
           <ExternalUsageInfo key={`${link.driver}:${link.url}`} link={link} />
         ))}

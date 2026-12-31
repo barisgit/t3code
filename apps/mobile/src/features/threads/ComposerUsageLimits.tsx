@@ -39,6 +39,7 @@ export function ComposerUsageLimits({
           const resetCreditInput =
             account.resetCreditInput ??
             (account.instanceId ? { instanceId: account.instanceId } : undefined);
+          const email = account.driver === "lume" ? account.email : undefined;
           const driverLabel = providerClients.get(account.driver)?.label ?? account.driver;
           return (
             <AccountLimits
@@ -47,14 +48,14 @@ export function ComposerUsageLimits({
               first={index === 0}
               driver={account.driver}
               accentColor={account.accentColor}
-              label={driverLabel}
+              label={email ? account.label : driverLabel}
               instanceLabel={
                 account.instanceId
                   ? account.displayName?.trim() ||
                     (String(account.instanceId) !== String(account.driver)
                       ? account.instanceId
                       : driverLabel)
-                  : account.label
+                  : (email ?? account.label)
               }
               detail={account.plan}
               limits={account.limits}

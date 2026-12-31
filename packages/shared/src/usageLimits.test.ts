@@ -52,6 +52,52 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
   };
 }
 
+it("shows each provider account separately and scopes the command to the selected instance", () => {
+  const driver = ProviderDriverKind.make("lume");
+  const selected = provider({
+    driver,
+    instanceId: ProviderInstanceId.make("one"),
+    usageLimitAccounts: ["Codex 1", "Claude", "Codex 2"].map((label, index) => ({
+      id: `acc_${index}`,
+      label,
+      driver,
+      email: index === 2 ? "other@example.com" : "work@example.com",
+      usageLimits: {
+        ...(index === 0 ? { notice: "Weekly: blocked" } : {}),
+        checkedAt: "2026-09-03T12:00:00.000Z",
+        windows: index === 2 ? [] : [window],
+      },
+    })),
+  });
+  const providers = [selected, { ...selected, instanceId: ProviderInstanceId.make("two") }];
+  const views = new Map([
+    [
+      EnvironmentId.make("env"),
+      { entry: { target: { label: "Laptop" } }, serverConfig: { providers } },
+    ],
+  ]);
+  expect(collectLimitAccounts(views)).toHaveLength(4);
+  expect(collectLimitAccounts(views).map((a) => a.displayName)).toEqual([
+    "Codex 1",
+    "Claude",
+    "Codex 1",
+    "Claude",
+  ]);
+  expect(collectLimitNotices(views).join()).toContain("Weekly: blocked");
+  expect(collectLimitNotices(views).join()).not.toContain("@");
+  const report = collectProviderUsageLimits(selected.instanceId, providers, [], now);
+  expect(report?.accounts[0]?.email).toBe("work@example.com");
+  expect(report?.notices.join()).toContain("Weekly: blocked");
+  expect(collectLimitNotices(views).join()).toContain("Codex 2");
+  expect(report?.notices.join()).toContain("Codex 1: Weekly: blocked");
+  expect(collectLimitNotices(views).join()).not.toContain("acc_");
+  expect(
+    collectProviderUsageLimits(selected.instanceId, providers, [], now)?.accounts.map(
+      (row) => row.label,
+    ),
+  ).toEqual(["Codex 1", "Claude", "Codex 2"]);
+});
+
 describe("new thread model fallback", () => {
   const selection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" };
   const fallback = { instanceId: ProviderInstanceId.make("claude"), model: "claude-fable-5-1" };

@@ -25,6 +25,7 @@ export type LumeRoleChoice = RoleChoice & { readonly preset?: string };
  */
 export interface LumeCatalog {
   readonly models: ReadonlyArray<CatalogueModel>;
+  readonly providerLabels?: ReadonlyMap<string, string>;
   readonly presets: ReadonlyArray<PresetChoice>;
   readonly roles: ReadonlyArray<LumeRoleChoice>;
   /** The user's skills by name, for the slash menu. */
@@ -47,6 +48,7 @@ export async function readLumeCatalog(
   last?: LumeCatalog,
 ): Promise<LumeCatalog> {
   let models: Array<CatalogueModel> = [];
+  let providerLabels = new Map<string, string>();
   let page: string | undefined;
   try {
     for (let read = 0; read < MODELS_PAGES; read += 1) {
@@ -57,18 +59,23 @@ export async function readLumeCatalog(
       for (const item of listed.items) {
         const value = item.value as ModelsItem;
         if (value?.kind === "model") models.push(value);
+        if (value?.kind === "provider") providerLabels.set(value.id, value.label);
       }
       page = listed.next;
       if (page === undefined) break;
     }
   } catch {
-    if (last) models = [...last.models];
+    if (last) {
+      models = [...last.models];
+      providerLabels = new Map(last.providerLabels);
+    }
   }
   const [listed, skills] = await Promise.all([
     client.roles.catalogue({}).catch(() => undefined),
     readLumeSkills(client).catch(() => last?.skills ?? []),
   ]);
-  if (!listed) return { models, presets: last?.presets ?? [], roles: last?.roles ?? [], skills };
+  const catalog = { models, ...(providerLabels.size ? { providerLabels } : {}), skills };
+  if (!listed) return { ...catalog, presets: last?.presets ?? [], roles: last?.roles ?? [] };
   const { presets, roles } = listed;
   const underPresets = await Promise.all(
     presets.map(({ id: preset }) =>
@@ -79,10 +86,9 @@ export async function readLumeCatalog(
     ),
   );
   return {
-    models,
+    ...catalog,
     presets,
     roles: [...roles, ...underPresets.flat()],
-    skills,
   };
 }
 

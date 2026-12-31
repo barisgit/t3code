@@ -146,11 +146,14 @@ function AccountLimits(props: {
   const kind = usageProviderKind(account.driver);
   const color =
     normalizeProviderAccentColor(account.accentColor) ?? (kind ? colors[kind] : theme.foreground);
-  const driverLabel = providerClients.get(account.driver)?.label ?? account.driver;
+  const email = account.driver === "lume" ? account.email : undefined;
+  const driverLabel = email
+    ? account.label
+    : (providerClients.get(account.driver)?.label ?? account.driver);
   const instanceLabel = account.instanceId
     ? account.displayName?.trim() ||
       (String(account.instanceId) !== String(account.driver) ? account.instanceId : driverLabel)
-    : account.label;
+    : (email ?? account.label);
   const notice = limitsNotice(account.limits, m);
   const resetCreditInput =
     account.resetCreditInput ??
@@ -162,7 +165,9 @@ function AccountLimits(props: {
         <Text fontSize={16} fontWeight="medium" color={theme.foreground}>
           {driverLabel}
         </Text>
-        {instanceLabel !== driverLabel ? <InstanceLabel value={instanceLabel} /> : null}
+        {instanceLabel !== driverLabel ? (
+          <InstanceLabel key={instanceLabel} value={instanceLabel} />
+        ) : null}
         {account.plan ? (
           <Text
             fontSize={14}

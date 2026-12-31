@@ -37,6 +37,7 @@ import {
 } from "./connection.ts";
 import { errorText, LUME_PROVIDER, lumeCall, lumeProtocolError } from "./errors.ts";
 import { lumeMessage } from "./message.ts";
+import { lumeUsageAccounts } from "./usageLimits.ts";
 import { enforceLumePolicy } from "./policy.ts";
 import { lumeConversation } from "./projection.ts";
 import { makeLumeBackground, stopLumeTask } from "./background.ts";
@@ -64,6 +65,7 @@ import {
   lumeSkillCommand,
   lumeSkillPrompt,
   readLumeSkills,
+  readProjectSkills,
 } from "./slashCommands.ts";
 import { makeLumeStdio } from "./stdio.ts";
 import { makeLumeTurnItems } from "./turn.ts";
@@ -928,7 +930,17 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       return runtime;
     }),
   });
-  return enforceLumePolicy(adapter);
+  return {
+    ...enforceLumePolicy(adapter),
+    usageAccounts: lumeUsageAccounts(
+      () => lumeLink().client(),
+      () => catalogue?.providerLabels,
+    ),
+    skillsForCwd: (cwd: string) =>
+      lumeCall("skill.list", async () =>
+        readProjectSkills(await lumeLink().client(), cwd, catalogue?.skills),
+      ),
+  };
 });
 
 export type LumeAdapterV2DriverEnv =

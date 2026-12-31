@@ -102,43 +102,6 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
     const effectiveConfig = { ...config, enabled } satisfies LumeSettings;
     const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
-    const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<LumeSettings>>({
-      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
-      getSettings: snapshotSettings.getSettings,
-      streamSettings: snapshotSettings.streamSettings,
-      haveSettingsChanged: haveProviderSnapshotSettingsChanged,
-      initialSnapshot: (settings) =>
-        buildInitialLumeProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
-      checkProvider: checkLumeProviderStatus(effectiveConfig, processEnv).pipe(
-        Effect.map(stampIdentity),
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.provideService(SecureRandom.SecureRandom, crypto),
-      ),
-      // Replay the latest catalogue even if the adapter finished warming up before the probe.
-      enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
-        SubscriptionRef.changes(catalog).pipe(
-          Stream.runForEach((read) =>
-            read === undefined
-              ? Effect.void
-              : publishSnapshot({
-                  ...snapshot,
-                  models: lumeSnapshotModels(settings.provider, read),
-                  slashCommands: lumeSlashCommands(read.skills),
-                }),
-          ),
-        ),
-    }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProviderDriverError({
-            driver: DRIVER_KIND,
-            instanceId,
-            detail: "Failed to build Lume snapshot.",
-            cause,
-          }),
-      ),
-    );
-
     const orchestrationAdapter = yield* makeLumeAdapterV2({
       instanceId,
       settings: effectiveConfig,
@@ -157,6 +120,46 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       ),
     );
 
+    const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<LumeSettings>>({
+      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
+      getSettings: snapshotSettings.getSettings,
+      streamSettings: snapshotSettings.streamSettings,
+      haveSettingsChanged: haveProviderSnapshotSettingsChanged,
+      initialSnapshot: (settings) =>
+        buildInitialLumeProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
+      checkProvider: checkLumeProviderStatus(effectiveConfig, processEnv).pipe(
+        Effect.map(stampIdentity),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(SecureRandom.SecureRandom, crypto),
+      ),
+      // Replay the latest catalogue even if the adapter finished warming up before the probe.
+      awaitEnrichmentOnRefresh: true,
+      enrichSnapshot: ({ settings, snapshot, publishSnapshot, signalEnriched }) =>
+        SubscriptionRef.changes(catalog).pipe(
+          Stream.switchMap((read) =>
+            orchestrationAdapter.usageAccounts.pipe(
+              Stream.map((usageLimitAccounts) => ({
+                ...snapshot,
+                models: lumeSnapshotModels(settings.provider, read),
+                slashCommands: lumeSlashCommands(read?.skills ?? []),
+                usageLimitAccounts,
+              })),
+            ),
+          ),
+          Stream.runForEach((next) => publishSnapshot(next).pipe(Effect.andThen(signalEnriched))),
+        ),
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderDriverError({
+            driver: DRIVER_KIND,
+            instanceId,
+            detail: "Failed to build Lume snapshot.",
+            cause,
+          }),
+      ),
+    );
+
     return {
       instanceId,
       driverKind: DRIVER_KIND,
@@ -165,6 +168,29 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       accentColor,
       enabled,
       snapshot,
+      snapshotForCwd: (cwd) =>
+        enabled
+          ? orchestrationAdapter.skillsForCwd(cwd).pipe(
+              Effect.timeout("20 seconds"),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderDriverError({
+                    driver: DRIVER_KIND,
+                    instanceId,
+                    detail: "Failed to read Lume project skills.",
+                    cause,
+                  }),
+              ),
+              Effect.flatMap((skills) =>
+                snapshot.getSnapshot.pipe(
+                  Effect.map((provider) => ({
+                    ...provider,
+                    slashCommands: lumeSlashCommands(skills),
+                  })),
+                ),
+              ),
+            )
+          : snapshot.getSnapshot,
       orchestrationAdapter,
       textGeneration: unsupportedTextGeneration,
     } satisfies ProviderInstance;

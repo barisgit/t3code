@@ -12,6 +12,7 @@ import {
   resolveProviderInstanceInitials,
 } from "~/providerInstances";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { usageLimitsBannerItem } from "../chat/ComposerUsageLimits";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
 
 const now = Date.parse("2026-01-01T00:00:00.000Z");
@@ -87,4 +88,71 @@ it.each([
     default: await popoverBadge(/12% left/, "12%"),
     second: await popoverBadge(/100% left/, "100%"),
   }).toEqual({ default: defaultBadge, second: secondBadge });
+});
+
+it("names the Lume provider alongside a masked login even when only one account reports", async () => {
+  const { usageLimits, ...base } = claude("lume", 31, "2026-01-03T00:00:00.000Z");
+  const driver = ProviderDriverKind.make("lume");
+  const providers = [
+    {
+      ...base,
+      driver,
+      displayName: "lume",
+      usageLimitAccounts: [
+        {
+          id: "acc_codex1",
+          label: "Codex",
+          driver,
+          email: "work@example.com",
+          usageLimits: usageLimits!,
+        },
+      ],
+    },
+  ];
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <UsageLimitsPooled
+        now={now}
+        presentations={
+          new Map([
+            [
+              EnvironmentId.make("local"),
+              { entry: { target: { label: "Local" } }, serverConfig: { providers } },
+            ],
+          ])
+        }
+      />
+    </RegistryContext.Provider>,
+  );
+  expect(screen.container.textContent).toContain("Codex");
+  expect(screen.container.textContent).toContain("••••••@••••••");
+  expect(screen.container.textContent).not.toContain("work@example.com");
+  expect(screen.container.textContent).not.toContain("acc_codex1");
+});
+
+it("keeps the provider visible while the Lume composer masks the login until revealed", async () => {
+  const { usageLimits } = claude("lume", 31, "2026-01-03T00:00:00.000Z");
+  const banner = usageLimitsBannerItem(
+    "usage",
+    {
+      createdAt: usageLimits!.checkedAt,
+      notices: [],
+      accounts: [
+        {
+          id: "acc_codex1",
+          label: "Codex",
+          driver: ProviderDriverKind.make("lume"),
+          email: "work@example.com",
+          limits: usageLimits!,
+        },
+      ],
+    },
+    EnvironmentId.make("local"),
+    () => {},
+  );
+  await using screen = await render(<>{banner.description}</>);
+  expect(screen.container.textContent).toContain("Codex");
+  expect(screen.container.textContent).not.toContain("work@example.com");
+  await screen.getByRole("button", { name: "Toggle account label visibility" }).click();
+  expect(screen.container.textContent).toContain("work@example.com");
 });
