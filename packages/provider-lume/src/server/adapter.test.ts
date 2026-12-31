@@ -21,6 +21,7 @@ import {
   layerTest,
   open,
   runIdOf,
+  savedImage,
   runtimePolicy,
   sendTurn,
   startTurn,
@@ -31,20 +32,6 @@ import { inputTexts } from "@repo/transcript";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
 
 const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
-
-const savedImage = Effect.fnUntraced(function* (id: string, sizeBytes: number) {
-  const provider = yield* ProviderHost;
-  const fs = yield* FileSystem.FileSystem;
-  const attachment = {
-    type: "image",
-    id,
-    name: `${id}.png`,
-    mimeType: "image/png",
-    sizeBytes,
-  } as const;
-  yield* fs.writeFile(provider.resolveAttachmentPath(attachment)!, Buffer.alloc(sizeBytes));
-  return attachment;
-});
 
 describe("LumeAdapterV2", () => {
   it.effect("counts instructions and escaped user text against the image frame budget", () =>

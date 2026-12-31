@@ -1,4 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
+import type { UserPart } from "@repo/data";
+import { ConnectError } from "@repo/session-client";
+import { MEDIA_READ_MAX_BYTES } from "@repo/session-model";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
@@ -6,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
-import { INSTANCE_ID } from "./adapterHarness.testkit.ts";
+import { INSTANCE_ID, layerTest, savedImage } from "./adapterHarness.testkit.ts";
 import { makeLumeLink } from "./connection.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
 import { makeLumeTextGeneration } from "./textGeneration.ts";
@@ -19,7 +23,7 @@ const connected = Effect.fnUntraced(function* (host: TestLumeHost) {
     Effect.sync(() => makeLumeLink(host.connector, () => "")),
     (made) => Effect.promise(() => made.close()),
   );
-  return makeLumeTextGeneration(() => link.client());
+  return yield* makeLumeTextGeneration(() => link.client());
 });
 
 const title = (generation: ProviderTextGeneration, selection = modelSelection) =>
@@ -101,16 +105,27 @@ describe("lume text generation", () => {
       assert.deepEqual([call?.contract, call?.operation], ["ai", "generate"]);
       const input = call?.input as {
         readonly model: string;
-        readonly prompt: string;
+        readonly messages: ReadonlyArray<{
+          readonly id: string;
+          readonly role: string;
+          readonly content: ReadonlyArray<{ readonly type: string; readonly text: string }>;
+        }>;
         readonly output: { readonly type: string; readonly properties: object };
       };
-      assert.deepEqual(Object.keys(input).toSorted(), ["model", "output", "prompt"]);
+      assert.deepEqual(Object.keys(input).toSorted(), ["messages", "model", "output"]);
       assert.equal(input.model, "openai/plain");
-      assert.include(input.prompt.toLowerCase(), "invoice");
+      const [message, ...others] = input.messages;
+      assert.deepEqual(others, []);
+      assert.equal(message?.role, "user");
+      assert.deepEqual(
+        message?.content.map((part) => part.type),
+        ["text"],
+      );
+      assert.include(message?.content[0]?.text.toLowerCase(), "invoice");
       assert.equal(input.output.type, "object");
       assert.includeMembers(Object.keys(input.output.properties), Object.keys(output));
       assert.deepEqual(host.opens, []);
-    }).pipe(Effect.scoped),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("runs the picked level, and for Auto the model lume would open with", () =>
@@ -144,7 +159,7 @@ describe("lume text generation", () => {
         ["openai/plain#high", "openai/plain#low", "openai/plain#high", "anthropic/fast#low"],
       );
       assert.deepEqual(host.opens, []);
-    }).pipe(Effect.scoped),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("fails with the reason lume gives", () =>
@@ -186,16 +201,94 @@ describe("lume text generation", () => {
         ),
         "lume did not say which model Auto uses. Choose a lume model for text generation.",
       );
-    }).pipe(Effect.scoped),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("says that lume is unreachable", () =>
+  it.effect("keeps lume's connection diagnostics out of its errors", () =>
+    Effect.gen(function* () {
+      const link = makeLumeLink(
+        async () => {
+          throw new ConnectError("unreachable", "its command did not start: /private/bin/lu");
+        },
+        () => "stderr: /private/project",
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(() => link.close()));
+      const unreachable = yield* title(yield* makeLumeTextGeneration(() => link.client())).pipe(
+        Effect.flip,
+      );
+      assert.equal(
+        unreachable.detail,
+        "lume is unreachable. Open a lume thread to see the reason.",
+      );
+      assert.isUndefined(unreachable.cause);
+
+      const host = new TestLumeHost();
+      host.extensionHold = new Promise(() => undefined);
+      const waiting = yield* title(yield* connected(host)).pipe(Effect.flip, Effect.forkScoped);
+      yield* Effect.promise(() => host.extensionCallsReach(1));
+      yield* Effect.promise(() => host.dropConnection());
+      const lost = yield* Fiber.join(waiting);
+      assert.equal(lost.detail, "The connection to lume failed during text generation.");
+      assert.isUndefined(lost.cause);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("tells T3 whether lume calls a failure worth another try", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();
-      host.refuseConnection = true;
-      const error = yield* title(yield* connected(host)).pipe(Effect.flip);
-      assert.include(error.detail, "lume is unreachable");
-    }).pipe(Effect.scoped),
+      const generation = yield* connected(host);
+      for (const [kind, retryable] of [
+        ["aborted", false],
+        ["overloaded", true],
+      ] as const) {
+        host.extensionReply = { ok: false, error: { kind, message: "Stopped.", retryable } };
+        assert.equal((yield* title(generation).pipe(Effect.flip)).retryable, retryable);
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("sends attached images in order, and only describes one it cannot send", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.extensionReply = { ok: true, output: { branch: "fix-it" } };
+      const generation = yield* connected(host);
+      const file = {
+        type: "file",
+        id: "notes",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 4,
+      } as const;
+      const sent = Effect.fnUntraced(function* (attachments: ReadonlyArray<ChatAttachment>) {
+        yield* generation.generateBranchName({
+          cwd,
+          message: "Fix it",
+          modelSelection,
+          attachments,
+        });
+        const { messages } = host.extensionCalls.at(-1)!.input as {
+          readonly messages: ReadonlyArray<{ readonly content: ReadonlyArray<UserPart> }>;
+        };
+        const [text, ...images] = messages[0]!.content;
+        assert.equal(text?.type, "text");
+        for (const { name } of attachments) assert.include(JSON.stringify(text), name);
+        return images;
+      });
+      const first = yield* savedImage("first", 3);
+      const second = yield* savedImage("second", 6);
+      const part = (url: string): UserPart => ({ type: "image", mediaType: "image/png", url });
+      assert.deepEqual(yield* sent([first, file, second]), [
+        part("data:image/png;base64,AAAA"),
+        part("data:image/png;base64,AAAAAAAA"),
+      ]);
+      // Fits a frame by itself, but not beside the prompt and schema.
+      const edge = yield* savedImage("edge", MEDIA_READ_MAX_BYTES);
+      assert.deepEqual(yield* sent([edge]), []);
+      assert.deepEqual(yield* sent([first, edge]), [part("data:image/png;base64,AAAA")]);
+      assert.deepEqual(yield* sent([{ ...first, id: "gone", name: "gone.png" }, first]), [
+        part("data:image/png;base64,AAAA"),
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect.each([
@@ -213,7 +306,7 @@ describe("lume text generation", () => {
       yield* TestClock.adjust(responseTimeout ?? "3 minutes");
       assert.equal((yield* Fiber.join(failed)).detail, detail);
       yield* cancelled(host);
-    }).pipe(Effect.scoped),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("cancels lume's call when T3 stops waiting for it", () =>
@@ -224,7 +317,7 @@ describe("lume text generation", () => {
       yield* Effect.promise(() => host.extensionCallsReach(1));
       yield* Fiber.interrupt(waiting);
       yield* cancelled(host);
-    }).pipe(Effect.scoped),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("does not claim to investigate a checkout for a review guide", () =>
@@ -245,7 +338,7 @@ describe("lume text generation", () => {
         .pipe(Effect.flip);
       assert.include(error.detail, "lume cannot investigate a checkout read-only");
       assert.deepEqual(host.extensionCalls, []);
-    }).pipe(Effect.scoped),
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });
 

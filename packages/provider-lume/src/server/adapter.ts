@@ -193,9 +193,9 @@ export interface LumeAdapterV2Options {
   readonly environment: NodeJS.ProcessEnv;
   /** Opens a connected Client for each link attempt; by default over a started `lu` stdio entry. */
   readonly connector?: LumeConnector;
-  /** The instance's link, when something besides the adapter uses it too. */
-  readonly link?: () => LumeLink;
-  /** Where the adapter publishes the host's picker catalogue at startup and on thread open. */
+  /** The instance's connection, when something besides the adapter uses it too. */
+  readonly connection?: LumeConnection;
+  /** Where the adapter publishes the host's picker catalogue, on each new Client and thread open. */
   readonly catalog?: SubscriptionRef.SubscriptionRef<LumeCatalog | undefined>;
   /** Where runs T3 did not send are offered as continuations of their thread. */
   readonly continuationRequests?: LumeContinuations;
@@ -208,6 +208,12 @@ type Inbox =
   | { readonly type: "change" }
   | { readonly type: "open" }
   | { readonly type: "lost"; readonly detail: string };
+
+export interface LumeConnection {
+  readonly link: () => LumeLink;
+  /** The newest Client the link opened, until the adapter takes it. */
+  readonly opened: Queue.Dequeue<ConnectedClient>;
+}
 
 /** The one link that serves the picker, text generation and every thread of an instance. */
 export const makeLumeConnection = Effect.fn("makeLumeConnection")(function* (
@@ -222,7 +228,13 @@ export const makeLumeConnection = Effect.fn("makeLumeConnection")(function* (
         cwd: providerHost.paths.cwd,
         env: options.environment,
       });
-  const connector = options.connector ?? lumeStdioConnector(stdio!.open);
+  const connectClient = options.connector ?? lumeStdioConnector(stdio!.open);
+  const opened = yield* Queue.sliding<ConnectedClient>(1);
+  const connector: LumeConnector = async (signal) => {
+    const client = await connectClient(signal);
+    Queue.offerUnsafe(opened, client);
+    return client;
+  };
   let link: LumeLink | undefined;
   // A refused link never connects again and holds no connection; the next use asks lume anew,
   // which says whether the refusal still stands.
@@ -233,7 +245,7 @@ export const makeLumeConnection = Effect.fn("makeLumeConnection")(function* (
   yield* Effect.addFinalizer(() =>
     link === undefined ? Effect.void : Effect.promise(() => link!.close()),
   );
-  return lumeLink;
+  return { link: lumeLink, opened } satisfies LumeConnection;
 });
 
 export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
@@ -243,7 +255,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
   const providerHost = yield* ProviderHost.ProviderHost;
   const fileSystem = yield* FileSystem.FileSystem;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-  const lumeLink = options.link ?? (yield* makeLumeConnection(options));
+  const { link: lumeLink, opened } = options.connection ?? (yield* makeLumeConnection(options));
   let catalogRead: { client: ConnectedClient; read: Promise<LumeCatalog> } | undefined;
   let catalogue: LumeCatalog | undefined;
   // Publish only the latest read when a thread opens during startup.
@@ -260,15 +272,18 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
     return catalog;
   });
 
-  // Drafts need choices before a Session exists. A failed warmup must not block startup;
-  // opening a thread refreshes the available choices.
+  // Drafts and text generation need the catalogue without a Session, and a new Client may reach
+  // an updated lume. A failed read must not block startup or the next Client's read.
   if (options.settings.enabled && options.catalog) {
-    // Unlike an interactive command, discovery can wait through a transient retry.
-    yield* lumeCall("catalog.client", () => lumeLink().link.client()).pipe(
-      Effect.flatMap((client) => catalogFor(client)),
-      Effect.catch((error) => Effect.logDebug("Lume catalogue warmup failed", error)),
+    yield* Stream.fromQueue(opened).pipe(
+      Stream.runForEach((client) =>
+        catalogFor(client).pipe(
+          Effect.catch((error) => Effect.logDebug("Lume catalogue read failed", error)),
+        ),
+      ),
       Effect.forkScoped,
     );
+    lumeLink();
   }
 
   const adapter = ProviderAdapter.ProviderAdapter.of({

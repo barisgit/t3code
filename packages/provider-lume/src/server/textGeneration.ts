@@ -3,25 +3,31 @@ import type { ConnectedClient } from "@repo/session-client";
 import { modelSelection, selectedModel } from "@repo/session-model";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 
-import { errorText } from "./errors.ts";
+import { fitImages, userMessage } from "./message.ts";
 import { lumeSelect } from "./selection.ts";
 
 const LUME_TIMEOUT = "3 minutes";
+const CONNECTION_FAILED = "The connection to lume failed during text generation.";
 
 const LumeReply = Schema.Union([
   Schema.Struct({ ok: Schema.Literal(true), output: Schema.Unknown }),
-  Schema.Struct({ ok: Schema.Literal(false), error: Schema.Struct({ message: Schema.String }) }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    error: Schema.Struct({ message: Schema.String, retryable: Schema.Boolean }),
+  }),
 ]);
-
 const decodeReply = Schema.decodeUnknownEffect(LumeReply);
 
 /** The model reference `raw` runs; lume resolves Auto as it would for a new Session. */
-async function modelReference(client: ConnectedClient, raw: ModelSelection): Promise<string> {
+async function modelReference(client: ConnectedClient, raw: ModelSelection) {
   const picked = lumeSelect(raw);
   if (picked.model !== undefined) {
     const { thinking } = picked;
@@ -31,35 +37,55 @@ async function modelReference(client: ConnectedClient, raw: ModelSelection): Pro
     });
   }
   const { preview } = await client.roles.catalogue({ preview: picked });
-  if (preview?.model === undefined)
-    throw new Error(
-      "lume did not say which model Auto uses. Choose a lume model for text generation.",
-    );
-  return selectedModel({ ...preview, model: preview.model });
+  return preview?.model === undefined
+    ? undefined
+    : selectedModel({ ...preview, model: preview.model });
 }
 
 /** T3's text generation as single model calls on lume's `ai` extension, without a Session. */
-export const makeLumeTextGeneration = (client: () => Promise<ConnectedClient>) => {
+export const makeLumeTextGeneration = Effect.fn("makeLumeTextGeneration")(function* (
+  client: () => Promise<ConnectedClient>,
+) {
+  const providerHost = yield* ProviderHost.ProviderHost;
+  const fileSystem = yield* FileSystem.FileSystem;
+
   const generate: TextGenerationOperations.Runner = Effect.fn("LumeTextGeneration.generate")(
     function* (request) {
       const { operation, prompt, outputSchema } = request;
       const failure = (detail: string, cause?: unknown) =>
         new TextGenerationError({ operation, detail, ...(cause === undefined ? {} : { cause }) });
-      const attempt = <A>(run: (signal: AbortSignal) => Promise<A>) =>
-        Effect.tryPromise({
-          try: run,
-          catch: (cause) => failure(errorText(cause, "lume text generation failed."), cause),
-        });
+      // T3 logs these errors, and a connection's failure can quote lume's stderr and paths.
+      const attempt = <A>(detail: string, run: (signal: AbortSignal) => Promise<A>) =>
+        Effect.tryPromise({ try: run, catch: () => failure(detail) });
 
-      const connected = yield* attempt(client);
-      const model = yield* attempt(() => modelReference(connected, request.modelSelection));
-      const outcome = yield* attempt((signal) =>
-        connected.extension.call(
-          "ai",
-          "generate",
-          { model, prompt, output: toJsonSchemaObject(outputSchema) as Json },
-          { signal },
-        ),
+      const connected = yield* attempt(
+        "lume is unreachable. Open a lume thread to see the reason.",
+        client,
+      );
+      const model = yield* attempt(CONNECTION_FAILED, () =>
+        modelReference(connected, request.modelSelection),
+      );
+      if (model === undefined)
+        return yield* failure(
+          "lume did not say which model Auto uses. Choose a lume model for text generation.",
+        );
+      const id = yield* randomUuidV4;
+      const output = toJsonSchemaObject(outputSchema) as Json;
+      const input = yield* fitImages({
+        attachments: request.attachments ?? [],
+        providerHost,
+        fileSystem,
+        // The prompt describes every attachment, so an unreadable image is only described.
+        unreadable: () => Effect.void,
+        build: (images) => {
+          const message = userMessage(id, [{ type: "text", text: prompt }, ...images.values()]);
+          const value = { model, messages: [message], output } as unknown as Json;
+          const frame = { op: "extension.call", args: ["ai", "generate", value, {}] };
+          return Effect.succeed({ value, frame });
+        },
+      });
+      const outcome = yield* attempt(CONNECTION_FAILED, (signal) =>
+        connected.extension.call("ai", "generate", input, { signal }),
       ).pipe(TextGenerationOperations.timeoutResponse(request));
       if ("failed" in outcome) {
         const { reason, message } = outcome.failed;
@@ -72,7 +98,12 @@ export const makeLumeTextGeneration = (client: () => Promise<ConnectedClient>) =
       const invalid = (cause: unknown) =>
         failure("lume returned invalid structured output.", cause);
       const reply = yield* decodeReply(outcome.value).pipe(Effect.mapError(invalid));
-      if (!reply.ok) return yield* failure(`lume text generation failed: ${reply.error.message}`);
+      if (!reply.ok)
+        return yield* new TextGenerationError({
+          operation,
+          detail: `lume text generation failed: ${reply.error.message}`,
+          retryable: reply.error.retryable,
+        });
       return yield* Schema.decodeUnknownEffect(outputSchema)(reply.output).pipe(
         Effect.mapError(invalid),
       );
@@ -92,4 +123,4 @@ export const makeLumeTextGeneration = (client: () => Promise<ConnectedClient>) =
     TextGenerationOperations.withoutInvestigation("lume", generate),
     { timesResponse: true, enforcesOutputSchema: true },
   );
-};
+});

@@ -290,6 +290,33 @@ describe("lume model selection", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("reads the catalogue again on a new Client while no thread is open", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
+      yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+        catalog,
+      });
+      const reads = (generatesText: boolean) =>
+        SubscriptionRef.changes(catalog).pipe(
+          Stream.filter((read) => read?.generatesText === generatesText),
+          Stream.runHead,
+        );
+      yield* reads(false);
+      host.extensionOperations = ["ai.generate"];
+      yield* Effect.promise(() => host.dropConnection());
+      yield* reads(true);
+      host.extensionOperations = [];
+      yield* Effect.promise(() => host.dropConnection());
+      yield* reads(false);
+      assert.deepEqual(host.opens, []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("offers lume for text generation unless its host lacks ai.generate", () =>
     Effect.gen(function* () {
       const host = withCatalogue();

@@ -115,7 +115,7 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       ),
     );
 
-    const lumeLink = yield* makeLumeConnection({
+    const connection = yield* makeLumeConnection({
       settings: effectiveConfig,
       environment: processEnv,
     });
@@ -123,7 +123,7 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       instanceId,
       settings: effectiveConfig,
       environment: processEnv,
-      link: lumeLink,
+      connection,
       catalog,
       continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
     }).pipe(
@@ -147,7 +147,7 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       enabled,
       snapshot,
       orchestrationAdapter,
-      textGeneration: makeLumeTextGeneration(() => lumeLink().client()),
+      textGeneration: yield* makeLumeTextGeneration(() => connection.link().client()),
     } satisfies ProviderInstance;
   }),
 };

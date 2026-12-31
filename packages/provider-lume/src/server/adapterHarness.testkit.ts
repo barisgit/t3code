@@ -16,6 +16,7 @@ import type {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -27,6 +28,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { ProviderHost } from "@t3tools/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { LumeSettings } from "../settings.ts";
 import { makeLumeAdapterV2 } from "./adapter.ts";
@@ -67,6 +69,21 @@ export const itemOf =
     event.type === "turn_item.updated" &&
     event.turnItem.type === type &&
     (status === undefined || event.turnItem.status === status);
+
+/** An image attachment of `sizeBytes`, saved where T3 keeps attachments. */
+export const savedImage = Effect.fnUntraced(function* (id: string, sizeBytes: number) {
+  const provider = yield* ProviderHost;
+  const fs = yield* FileSystem.FileSystem;
+  const attachment = {
+    type: "image",
+    id,
+    name: `${id}.png`,
+    mimeType: "image/png",
+    sizeBytes,
+  } as const;
+  yield* fs.writeFile(provider.resolveAttachmentPath(attachment)!, Buffer.alloc(sizeBytes));
+  return attachment;
+});
 
 /** Lets a test's clock run on by itself, for what the provider asks lume again after a wait. */
 export const runClock = TestClock.adjust("1 second").pipe(Effect.forever, Effect.forkScoped);
