@@ -4,7 +4,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -31,7 +30,7 @@ import { lumeSlashCommands } from "./slashCommands.ts";
 import {
   buildInitialLumeProviderSnapshot,
   checkLumeProviderStatus,
-  withLumeCatalog,
+  enrichLumeSnapshot,
 } from "./status.ts";
 import { makeLumeTextGeneration } from "./textGeneration.ts";
 import { lumeUsageReader, type LumeUsageReaderEnv } from "./usage.ts";
@@ -120,18 +119,13 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       ),
       // Replay the latest catalogue even if the adapter finished warming up before the probe.
       awaitEnrichmentOnRefresh: true,
-      enrichSnapshot: ({ settings, snapshot, publishSnapshot, signalEnriched }) =>
-        SubscriptionRef.changes(catalog).pipe(
-          Stream.switchMap((read) =>
-            orchestrationAdapter.usageAccounts.pipe(
-              Stream.map((usageLimitAccounts) => ({
-                ...withLumeCatalog(snapshot, settings.provider, read),
-                usageLimitAccounts,
-              })),
-            ),
-          ),
-          Stream.runForEach((next) => publishSnapshot(next).pipe(Effect.andThen(signalEnriched))),
-        ),
+      enrichSnapshot: ({ settings, ...pass }) =>
+        enrichLumeSnapshot({
+          ...pass,
+          settings: settings.provider,
+          catalog,
+          usageAccounts: orchestrationAdapter.usageAccounts,
+        }),
     }).pipe(
       Effect.mapError(
         (cause) =>

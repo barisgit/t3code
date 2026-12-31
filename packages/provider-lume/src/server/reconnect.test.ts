@@ -6,6 +6,7 @@ import { EnvironmentId, MessageId, RunId } from "@t3tools/contracts/baseSchemas"
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -856,7 +857,12 @@ describe("lume writes after a reconnect", () => {
           Effect.forkScoped,
         );
         yield* Effect.promise(() => host.extensionCallsReach(2));
-        assert.equal(session.sends.length, 1);
+        // A send that did not wait for lume's answer would arrive in this time.
+        const early = yield* Effect.promise(() => host.until(() => session.sends.length > 1)).pipe(
+          Effect.timeoutOption("100 millis"),
+          TestClock.withLive,
+        );
+        assert.isTrue(Option.isNone(early));
         answered.resolve();
         const { key } = yield* Fiber.join(sending);
         assert.deepEqual(offeredServers(host).at(-1), {

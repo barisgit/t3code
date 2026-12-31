@@ -1,7 +1,11 @@
 import { ConnectError, type ConnectedClient } from "@repo/session-client";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import { isProviderTextGenerationCapable, ServerProviderModel } from "@t3tools/contracts/server";
+import {
+  isProviderTextGenerationCapable,
+  type ServerProvider,
+  ServerProviderModel,
+} from "@t3tools/contracts/server";
 import { assert, describe, it } from "@effect/vitest";
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
@@ -9,6 +13,7 @@ import {
 } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -33,7 +38,12 @@ import { makeLumeAdapterV2 } from "./adapter.ts";
 import type { LumeCatalog } from "./selection.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
 import { lumeProviderModels, lumeSelect, readLumeCatalog } from "./selection.ts";
-import { buildInitialLumeProviderSnapshot, lumeSnapshotModels, withLumeCatalog } from "./status.ts";
+import {
+  buildInitialLumeProviderSnapshot,
+  enrichLumeSnapshot,
+  lumeSnapshotModels,
+  withLumeCatalog,
+} from "./status.ts";
 
 const decodeModel = Schema.decodeSync(ServerProviderModel);
 const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
@@ -550,6 +560,49 @@ describe("lume model selection", () => {
       assert.isFalse(yield* supported);
       host.extensionOperations = ["ai.generate"];
       assert.isTrue(yield* supported);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows the catalogue and known accounts while an account read is pending", () =>
+    Effect.gen(function* () {
+      const base = {
+        ...(yield* buildInitialLumeProviderSnapshot(settings)),
+        instanceId: INSTANCE_ID,
+        driver: ProviderDriverKind.make("lume"),
+      };
+      const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>({
+        models: [{ ref: "openai/plain", provider: "openai", name: "Plain", thinking: [] }],
+        presets: [],
+        roles: [],
+        skills: ["teach"],
+        generatesText: false,
+      });
+      const usageLimitAccounts = [
+        {
+          id: "work",
+          driver: base.driver,
+          usageLimits: { checkedAt: base.checkedAt, windows: [] },
+        },
+      ];
+      const published = yield* Queue.unbounded<ServerProvider>();
+      let signalled = false;
+      yield* enrichLumeSnapshot({
+        settings,
+        snapshot: base,
+        getSnapshot: Effect.succeed({ ...base, usageLimitAccounts }),
+        publishSnapshot: (next) => Queue.offer(published, next).pipe(Effect.asVoid),
+        signalEnriched: Effect.sync(() => (signalled = true)),
+        catalog,
+        usageAccounts: Stream.never,
+      }).pipe(Effect.forkScoped);
+      const shown = yield* Queue.take(published);
+      assert.include(
+        shown.models.map(({ slug }) => slug),
+        "openai/plain",
+      );
+      assert.isFalse(isProviderTextGenerationCapable(shown));
+      assert.deepEqual(shown.usageLimitAccounts, usageLimitAccounts);
+      assert.isFalse(signalled);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
