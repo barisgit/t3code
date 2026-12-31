@@ -444,6 +444,24 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
     });
   });
 
+  /** What T3 itself warns the reader of. */
+  const warn = Effect.fnUntraced(function* (turn: LumeItemTurn, id: string, message: string) {
+    const time = yield* DateTime.now;
+    yield* emit({
+      type: "turn_item.updated",
+      driver,
+      turnItem: {
+        ...baseItem(turn, `warning:${id}`, time),
+        status: "completed",
+        title: null,
+        completedAt: time,
+        type: "system_notice",
+        level: "warning",
+        message,
+      },
+    });
+  });
+
   /** A context edit the run's compaction recorded. */
   const compaction = (turn: LumeItemTurn, part: CompactionPart) =>
     compactionItem(turn, `compaction:${part.id}`, part.name ?? null, {});
@@ -589,7 +607,7 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
     yield* settle(turn, status);
   });
 
-  return { nativeRef, baseItem, input, link, passOver, project, settle, abandon };
+  return { nativeRef, baseItem, input, warn, link, passOver, project, settle, abandon };
 }
 
 export type LumeTurnItems<T extends LumeItemTurn = LumeTurn> = ReturnType<

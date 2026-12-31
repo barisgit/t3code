@@ -1107,7 +1107,7 @@ export const layerWithOptions = (
         },
       );
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
-      const gatewayHooks = (threadId: ThreadId, fingerprint: string | undefined) => {
+      const gatewayHooks = (threadId: ThreadId, fingerprint: string) => {
         if (Option.isNone(mcpGateway)) return {};
         const refreshGatewayTools = Effect.fn("ProviderSessionManagerV2.refreshGatewayTools")(
           function* (
@@ -1118,7 +1118,7 @@ export const layerWithOptions = (
             const settings = yield* serverSettings.value.getSettings.pipe(
               Effect.orElseSucceed(() => undefined),
             );
-            if (!mcpGatewayEnabled || settings === undefined) return session;
+            if (settings === undefined) return session;
             const configured = resolveAgentTools(settings, thread.projectId, thread.toolOverrides);
             // Compare before shell expansion and OAuth routing so unchanged turns do neither.
             if (configured.fingerprint === fingerprint) return session;
@@ -1158,7 +1158,6 @@ export const layerWithOptions = (
               device: deviceToolsAvailable,
               tools: configured,
             } = yield* agentAccessSettings(threadId);
-            const routedFingerprint = mcpGatewayEnabled ? configured.fingerprint : undefined;
             const tools = yield* withEnvironmentReferences(threadId, configured);
             const capabilities = new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
               "orchestration",
@@ -1215,7 +1214,7 @@ export const layerWithOptions = (
                   yield* mcpSessions.set({
                     ...existing,
                     mcpProject,
-                    ...gatewayHooks(threadId, routedFingerprint),
+                    ...gatewayHooks(threadId, configured.fingerprint),
                     tools: yield* routeThroughGateway(existing, tools),
                   });
                 }).pipe(
@@ -1250,7 +1249,7 @@ export const layerWithOptions = (
               ...credential.config,
               subagent,
               mcpProject,
-              ...gatewayHooks(threadId, routedFingerprint),
+              ...gatewayHooks(threadId, configured.fingerprint),
               tools: yield* routeThroughGateway(credential.config, tools),
               hasPendingWake: Effect.gen(function* () {
                 // Before the watches: a command gone from here has already ended its watch.

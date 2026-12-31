@@ -34,6 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
@@ -56,6 +57,10 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
+import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -747,6 +752,7 @@ function layerTest(input: {
     readonly resume: Deferred.Deferred<void>;
   };
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
+  readonly mcpGatewayLayer?: Layer.Layer<McpGateway.McpGateway>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
@@ -888,6 +894,7 @@ function layerTest(input: {
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
+          ...(input.mcpGatewayLayer === undefined ? [] : [input.mcpGatewayLayer]),
           layerTestProjectService,
           ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
           ...(input.toolCallSweepGate === undefined
@@ -2821,6 +2828,71 @@ it.effect("ProviderSessionManagerV2 honors a project browser-access opt-out", ()
     });
     assert.isDefined(captured);
     assert.equal(captured?.browserToolsAvailable, false);
+  }),
+);
+
+it.effect("a live session sees changed MCP servers while a policy turns the gateway off", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const serverSettingsLayer = ServerSettings.layerTest(
+      {},
+      { organization: "Test", lockedSettings: [], limits: { mcpGateway: false } },
+    );
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const threadId = ThreadId.make("thread-provider-session-manager-mcp-refresh");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const refreshed = Effect.gen(function* () {
+        const session = yield* mcpSessions.read(threadId);
+        const next = yield* session!.refreshGatewayTools!(
+          yield* projectionStore.getThread(threadId),
+        );
+        return next?.tools?.servers.map(({ name }) => name);
+      });
+      assert.deepEqual(yield* refreshed, []);
+
+      const docs = {
+        enabled: true,
+        transport: { type: "http" as const, url: "https://docs.test/mcp", headers: [] },
+      };
+      yield* settings.updateSettings({ mcpServers: { docs } });
+      assert.deepEqual(yield* refreshed, ["docs"]);
+      yield* settings.updateSettings({ mcpServers: { docs: { ...docs, enabled: false } } });
+      assert.deepEqual(yield* refreshed, []);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          layerTest({
+            state,
+            idleTimeoutMs: 1_000,
+            serverSettingsLayer,
+            mcpGatewayLayer: McpGateway.layer.pipe(
+              Layer.provide(McpClientOAuth.layer),
+              Layer.provide(ServerSecretStore.layer),
+              Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-refresh-" })),
+              Layer.provide(
+                Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
+              ),
+              Layer.orDie,
+            ),
+          }),
+          serverSettingsLayer,
+        ),
+      ),
+    );
   }),
 );
 

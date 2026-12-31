@@ -495,7 +495,12 @@ export class TestLumeSession {
 export class TestLumeHost {
   readonly sessions = new Map<string, TestLumeSession>();
   readonly opens: Array<AgentOpen> = [];
-  readonly extensionCalls: Array<{ contract: string; operation: string; input: Json }> = [];
+  readonly extensionCalls: Array<{
+    contract: string;
+    operation: string;
+    input: Json;
+    session: string | undefined;
+  }> = [];
   /** What an extension call answers: by default every MCP client server is served. */
   extensionReply: Json = { servers: [] };
   /** Set by a test: extension calls answer once it resolves. */
@@ -600,8 +605,8 @@ export class TestLumeHost {
 
   readonly #extension: Backend["extension"] = {
     ...this.#fake.extension,
-    call: async (contract, operation, input) => {
-      this.extensionCalls.push({ contract, operation, input });
+    call: async (contract, operation, input, options) => {
+      this.extensionCalls.push({ contract, operation, input, session: options?.session });
       this.#asks.notify();
       await this.extensionHold;
       return { value: this.extensionReply };
