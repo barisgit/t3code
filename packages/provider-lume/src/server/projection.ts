@@ -150,7 +150,7 @@ export function lumeInputRows(input: TurnView | InputPart, threadOf?: LumeThread
   const rows: InputRow[] = [];
   if (input.kind !== "input") return rows;
   const texts = inputTexts(input.input);
-  if (input.key.startsWith(LUME_T3_INPUT) && texts.length === 2) texts.pop();
+  if (input.key.startsWith(LUME_T3_INPUT)) texts.pop();
   for (const [index, raw] of texts.entries()) {
     const hint = input.presentation?.[index];
     if (hint?.report || !raw) continue;

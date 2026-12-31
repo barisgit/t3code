@@ -174,6 +174,8 @@ export const providerMessageTextWithAttachmentPaths = Effect.fn(
 )(function* (input: {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
+  /** Keep captured-window context even when the provider takes the image instead of its path. */
+  readonly inlineImages?: ReadonlySet<ChatAttachment>;
   readonly resolveAttachmentPath: (attachment: ChatAttachment) => string | null;
   readonly resolveExtractedTextPath?:
     | ((path: string) => Effect.Effect<string | undefined>)
@@ -182,6 +184,7 @@ export const providerMessageTextWithAttachmentPaths = Effect.fn(
   let text = input.text;
   // The text-input budget must never hide the existence of an attachment.
   for (const attachment of input.attachments) {
+    if (input.inlineImages?.has(attachment)) continue;
     const path = input.resolveAttachmentPath(attachment);
     const extracted =
       path === null || !input.resolveExtractedTextPath

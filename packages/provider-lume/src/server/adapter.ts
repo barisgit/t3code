@@ -14,6 +14,7 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
@@ -21,7 +22,6 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import { ProviderSelectionRefusedError } from "@t3tools/provider-core/server/failure";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -36,6 +36,7 @@ import {
   makeLumeLink,
 } from "./connection.ts";
 import { errorText, LUME_PROVIDER, lumeCall, lumeProtocolError } from "./errors.ts";
+import { lumeMessage } from "./message.ts";
 import { enforceLumePolicy } from "./policy.ts";
 import { lumeConversation } from "./projection.ts";
 import { makeLumeBackground } from "./background.ts";
@@ -240,6 +241,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
 ) {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const providerHost = yield* ProviderHost.ProviderHost;
+  const fileSystem = yield* FileSystem.FileSystem;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const lumeLink = options.link ?? (yield* makeLumeConnection(options));
   let catalogRead: { client: ConnectedClient; read: Promise<LumeCatalog> } | undefined;
@@ -521,7 +523,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         refusedAfterSelect: ({ modelSelection }) => {
           if (offered !== undefined) offered = { ...offered, before: modelSelection };
         },
-        messageText: Effect.fnUntraced(function* (message, inlineContextLength = 0) {
+        message: Effect.fnUntraced(function* (message, send, inlineContextLength = 0) {
           const context = message.text.slice(0, inlineContextLength);
           const skill = lumeSkillCommand(message.text.slice(inlineContextLength));
           if (skill !== undefined) {
@@ -535,11 +537,13 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
                 reason: `lume has no skill ${skill.name} for this thread's project and role.`,
               });
           }
-          return yield* providerMessageTextWithAttachmentPaths({
+          return yield* lumeMessage({
+            session: sessionId(),
+            send,
             text: skill === undefined ? message.text : `${context}${lumeSkillPrompt(skill)}`,
             attachments: message.attachments,
-            resolveAttachmentPath: providerHost.resolveAttachmentPath,
-            resolveExtractedTextPath: providerHost.resolveExtractedTextPath,
+            providerHost,
+            fileSystem,
           });
         }),
       });
@@ -915,6 +919,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
 
 export type LumeAdapterV2DriverEnv =
   | ChildProcessSpawner.ChildProcessSpawner
+  | FileSystem.FileSystem
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | ProviderHost.ProviderHost;
