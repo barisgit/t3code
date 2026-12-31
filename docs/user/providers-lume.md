@@ -55,6 +55,8 @@ runs on the session's current choice.
 
 - In a multi-folder project, T3 Code tells lume which folders belong to the project. The thread
   stays in its primary checkout. Listing other folders does not grant extra file permissions.
+  lume loads project skills only from the primary checkout, so `/` does not list those of the
+  other folders.
 - Images go directly to lume, including when you steer a running turn. A model without image input
   receives a notice instead of the image. Images that do not fit in the message and other
   attachments are listed by their saved paths.
@@ -147,8 +149,9 @@ Choose a lume model under **Settings → Threads → Text generation model** to 
 titles, branch names, commit messages, pull request text and voice transcript cleanup. Each request
 is one model call through the running lume host, on its login. It opens no lume session and runs no
 agent. **Auto** uses the model and level lume would open a new session with; pick a small model to
-make this faster and cheaper. Attached images are sent with the request; one that does not fit is
-only described.
+make this faster and cheaper. T3 Code also uses lume's **Auto** when the chosen provider cannot
+write text and no other provider is ready. Attached images are sent with the request; one that does
+not fit is only described.
 
 This needs a lume version with the `ai` extension, turned on. Without it, T3 Code leaves lume out of
 the text generation pickers and uses another provider that is ready. T3 Code checks again each time

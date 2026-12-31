@@ -247,6 +247,97 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
   }),
 );
 
+it.effect.each([
+  { codex: "disabled", expected: { instanceId: "lume", model: "default" } },
+  // Codex still answers on its own default model, so its users keep it.
+  { codex: "one model exhausted", expected: { instanceId: "codex", model: "gpt-6-luna" } },
+  { codex: "exhausted", expected: { instanceId: "lume", model: "default" } },
+] as const)("text generation reaches Lume last: Codex $codex", ({ codex, expected }) =>
+  Effect.gen(function* () {
+    const calls: ModelSelection[] = [];
+    const instances = ["codex", "lume"].map((id) => {
+      const instanceId = ProviderInstanceId.make(id);
+      const driver = ProviderDriverKind.make(id);
+      const enabled = id === "lume" || codex !== "disabled";
+      return {
+        instanceId,
+        driverKind: driver,
+        continuationIdentity: { driverKind: driver, continuationKey: id },
+        displayName: undefined,
+        enabled,
+        snapshot: makeStaticSnapshot({
+          instanceId,
+          driver,
+          enabled,
+          installed: true,
+          status: enabled ? "ready" : "disabled",
+          auth: { status: "unknown" },
+          version: null,
+          checkedAt: "1970-01-01T00:00:00Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+          ...(id === "codex" && enabled
+            ? {
+                usageLimits: {
+                  checkedAt: "1970-01-01T00:00:00Z",
+                  windows: [
+                    {
+                      id: "session",
+                      kind: "session",
+                      label: "Session",
+                      usedPercent: 100,
+                      ...(codex === "exhausted" ? {} : { modelIds: ["chat-model"] }),
+                    },
+                  ],
+                },
+              }
+            : {}),
+        }),
+        orchestrationAdapter: makeTestOrchestrationAdapter(instanceId, driver),
+        textGeneration: makeRecordingTextGeneration(calls, JSON.stringify({ title: "Generated" })),
+      } satisfies ProviderInstance;
+    });
+    const service = yield* TextGeneration.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderInstanceRegistry(instances),
+          TextGenerators.layer.pipe(
+            Layer.provide(
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make(() => Effect.die("unexpected http request")),
+              ),
+            ),
+            Layer.provide(NodeServices.layer),
+            Layer.provide(NodeCrypto.layer),
+          ),
+          layerEmptySourceControlRegistry,
+          ProviderInstallationGate.layer,
+        ).pipe(
+          Layer.provideMerge(
+            ServerSettings.layerTest({
+              providerInstances: {
+                [ProviderInstanceId.make("lume")]: {
+                  driver: ProviderDriverKind.make("lume"),
+                  enabled: true,
+                  config: {},
+                },
+              },
+            }),
+          ),
+        ),
+      ),
+    );
+    yield* service.generateThreadTitle({
+      cwd: "/tmp",
+      message: "hello",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "chat-model" },
+    });
+    expect(calls).toEqual([expected]);
+  }),
+);
+
 it.effect.each(["openrouter", "opencode"] as const)(
   "a review guide aimed at %s falls back to an agent that can read the checkout",
   (writer) =>

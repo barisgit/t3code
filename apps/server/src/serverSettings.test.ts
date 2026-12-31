@@ -17,6 +17,7 @@ import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import { createModelSelection } from "@t3tools/shared/model";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -538,6 +539,39 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.deepEqual(restored.textGenerationModelSelection, selection);
       }),
     ).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect.each([
+    { project: "nothing", expected: { instanceId: "lume", model: "default" } },
+    { project: "codex", expected: { instanceId: "codex", model: "gpt-6-luna" } },
+    { project: "claudeAgent", expected: { instanceId: "claudeAgent", model: "claude-haiku-5-5" } },
+  ])("falls back to Lume unless a project turns on its own provider: $project", (row) =>
+    Effect.gen(function* () {
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const projectId = ProjectId.make("project-a");
+      const drivers = ["codex", "claudeAgent", "cursor", "muse", "pi", "opencode"];
+      const settings = yield* serverSettings.updateSettings({
+        providerInstances: Object.fromEntries(
+          [...drivers, "githubCopilot", "antigravity", "lume"].map((id) => [
+            ProviderInstanceId.make(id),
+            { driver: ProviderDriverKind.make(id), enabled: id === "lume", config: {} },
+          ]),
+        ),
+        ...(row.project === "nothing"
+          ? {}
+          : {
+              projectSettingsOverrides: {
+                [projectId]: {
+                  providerInstances: { [ProviderInstanceId.make(row.project)]: { enabled: true } },
+                },
+              },
+            }),
+      });
+      const { instanceId, model } = resolveProjectSettings(settings, projectId).settings
+        .textGenerationModelSelection;
+      assert.equal(instanceId, row.expected.instanceId);
+      assert.equal(model, row.expected.model);
+    }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect("skips explicitly disabled default instances when choosing a fallback", () =>

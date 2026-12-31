@@ -5,7 +5,8 @@ import * as Layer from "effect/Layer";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { LUME_DRIVER_KIND } from "@t3tools/contracts/model";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isProviderAvailable, isProviderTextGenerationCapable } from "@t3tools/contracts/server";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
@@ -127,13 +128,16 @@ export const make = Effect.gen(function* () {
         ),
       );
       const rejected = selection;
-      const fallbackWhere = (sameInstance: boolean) =>
+      const fallbackWhere = (
+        accepts: (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => boolean,
+      ) =>
         fallbackTextGenerationModelSelection(
           settings.providerInstances,
-          (instanceId, _driver, model) => {
+          (instanceId, driver, model) => {
             const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
             return (
-              (sameInstance ? model !== rejected.model : instanceId !== rejected.instanceId) &&
+              (instanceId !== rejected.instanceId || model !== rejected.model) &&
+              accepts(instanceId, driver) &&
               provider?.enabled === true &&
               resolveProjectProviderInstanceEnabled(settings, projectId ?? null, instanceId) &&
               provider.installed &&
@@ -149,8 +153,13 @@ export const make = Effect.gen(function* () {
           },
           { defaultModelSelection: settings.defaultModelSelection },
         );
-      // Another instance first; the rejected instance's other models only when none qualifies.
-      selection = fallbackWhere(false) ?? fallbackWhere(true) ?? selection;
+      const isOther = (instanceId: ProviderInstanceId) => instanceId !== rejected.instanceId;
+      // Another instance first, then the rejected instance's other models, and Lume last.
+      selection =
+        fallbackWhere((id, driver) => isOther(id) && driver !== LUME_DRIVER_KIND) ??
+        fallbackWhere((id) => !isOther(id)) ??
+        fallbackWhere(isOther) ??
+        selection;
     }
     if (cannotInvestigate && selection.instanceId === rejectedId) {
       return yield* new TextGenerationError({

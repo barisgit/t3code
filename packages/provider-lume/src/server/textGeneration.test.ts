@@ -175,14 +175,14 @@ describe("lume text generation", () => {
     Effect.gen(function* () {
       const host = new TestLumeHost();
       const generation = yield* connected(host);
-      const detail = title(generation).pipe(
-        Effect.flip,
-        Effect.map((error) => {
-          assert.equal(error.operation, "generateThreadTitle");
-          return error.detail;
-        }),
-      );
+      const failed = title(generation).pipe(Effect.flip);
+      const detail = Effect.map(failed, (error) => {
+        assert.equal(error.operation, "generateThreadTitle");
+        return error.detail;
+      });
       host.extensionFailure = { reason: "unavailable", message: "Nothing serves ai now." };
+      // An automatic title would otherwise ask again twice.
+      assert.isFalse((yield* failed).retryable);
       assert.equal(
         yield* detail,
         "This lume cannot generate text: its ai extension is missing or off. Update lume, turn the extension on, or choose another text generation model.",

@@ -1,7 +1,7 @@
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
-import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import { LUME_DRIVER_KIND, PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProjectScript } from "@t3tools/contracts/project";
 import {
@@ -17,6 +17,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   keepUnknownOverrideKeys,
   ProjectSettingsOverrides,
+  resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
   ResponseStreamingMode,
   ServerSettings,
@@ -1036,16 +1037,35 @@ function fallbackTextGenerationProvider(
   settings: ServerSettings,
   isDriverAllowed: DriverAllowed,
 ): ServerSettings {
-  const fallback = fallbackTextGenerationModelSelection(
-    settings.providerInstances,
-    (instanceId, driver) =>
-      // A default instance id can be configured with another driver.
-      isDriverAllowed(settings.providerInstances[instanceId]?.driver ?? driver) &&
-      resolveProviderInstanceEnabled(
-        settings.providerInstances[instanceId] ?? { driver, config: {} },
-      ),
-    { defaultModelSelection: settings.defaultModelSelection },
-  );
+  const fallbackAmong = (
+    accepts: (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => boolean,
+  ) =>
+    fallbackTextGenerationModelSelection(
+      settings.providerInstances,
+      (instanceId, driver) =>
+        // A default instance id can be configured with another driver.
+        isDriverAllowed(settings.providerInstances[instanceId]?.driver ?? driver) &&
+        accepts(instanceId, driver),
+      { defaultModelSelection: settings.defaultModelSelection },
+    );
+  const isEnabled = (instanceId: ProviderInstanceId, driver: ProviderDriverKind) =>
+    resolveProviderInstanceEnabled(
+      settings.providerInstances[instanceId] ?? { driver, config: {} },
+    );
+  // Choosing Lume here would hide a provider that only a project turns on from that project.
+  const aProjectHasAnother = () =>
+    Object.keys(settings.projectSettingsOverrides).some(
+      (projectId) =>
+        fallbackAmong(
+          (instanceId, driver) =>
+            driver !== LUME_DRIVER_KIND &&
+            resolveProjectProviderInstanceEnabled(settings, ProjectId.make(projectId), instanceId),
+        ) !== null,
+    );
+  const fallback =
+    fallbackAmong(
+      (instanceId, driver) => driver !== LUME_DRIVER_KIND && isEnabled(instanceId, driver),
+    ) ?? (aProjectHasAnother() ? null : fallbackAmong(isEnabled));
   return fallback === null ? settings : { ...settings, textGenerationModelSelection: fallback };
 }
 

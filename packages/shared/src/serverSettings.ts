@@ -4,6 +4,7 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
+  LUME_DRIVER_KIND,
 } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -70,7 +71,10 @@ const TEXT_GENERATION_FALLBACK_DRIVERS = [
   "antigravity",
 ].map((driver) => ProviderDriverKind.make(driver));
 
-/** Configured instances come after every default instance, so they only win when no default qualifies. */
+/**
+ * Configured instances come after every default instance, so they only win when no default
+ * qualifies. Lume comes after both, so it serves only those with no other usable provider.
+ */
 export function fallbackTextGenerationModelSelection(
   providerInstances: ServerSettings["providerInstances"],
   isEnabled: (instanceId: ProviderInstanceId, driver: ProviderDriverKind, model: string) => boolean,
@@ -90,15 +94,17 @@ export function fallbackTextGenerationModelSelection(
       ? [threadDefault, driverDefault]
       : [driverDefault];
   };
-  const candidates = [
-    ...TEXT_GENERATION_FALLBACK_DRIVERS.map(
-      (driver) => [defaultInstanceIdForDriver(driver), driver] as const,
-    ),
+  const candidatesFor = (drivers: ReadonlyArray<ProviderDriverKind>) => [
+    ...drivers.map((driver) => [defaultInstanceIdForDriver(driver), driver] as const),
     ...Object.entries(providerInstances).flatMap(([instanceId, instance]) =>
-      TEXT_GENERATION_FALLBACK_DRIVERS.includes(instance.driver)
+      drivers.includes(instance.driver)
         ? [[ProviderInstanceId.make(instanceId), instance.driver] as const]
         : [],
     ),
+  ];
+  const candidates = [
+    ...candidatesFor(TEXT_GENERATION_FALLBACK_DRIVERS),
+    ...candidatesFor([LUME_DRIVER_KIND]),
   ];
   for (const [instanceId, driver] of candidates) {
     for (const selection of selectionsFor(instanceId, driver)) {

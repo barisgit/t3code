@@ -79,6 +79,21 @@ describe("fallbackTextGenerationModelSelection", () => {
     );
     expect(fallback).toEqual({ instanceId: configured, model: "claude-haiku-5-5" });
   });
+  it("uses Lume's Auto only when no other provider qualifies", () => {
+    const lume = ProviderInstanceId.make("lume");
+    const claudeWork = ProviderInstanceId.make("claude_work");
+    const providerInstances = {
+      [lume]: { driver: ProviderDriverKind.make("lume"), enabled: true, config: {} },
+      [claudeWork]: { driver: ProviderDriverKind.make("claudeAgent"), config: {} },
+    };
+    const among = (...usable: ReadonlyArray<string>) =>
+      fallbackTextGenerationModelSelection(providerInstances, (instanceId) =>
+        usable.includes(instanceId),
+      );
+    expect(among("lume")).toEqual({ instanceId: "lume", model: "default" });
+    expect(among("lume", "claude_work")?.instanceId).toBe("claude_work");
+    expect(among("lume", "antigravity")?.instanceId).toBe("antigravity");
+  });
   // Cursor retired Composer 2; its runs now fail with "Composer 2 is retired".
   it("uses Composer 2.5 when only Cursor is enabled", () => {
     expect(

@@ -110,11 +110,14 @@ export const makeLumeTextGeneration = Effect.fn("makeLumeTextGeneration")(functi
       ).pipe(TextGenerationOperations.timeoutResponse(request));
       if ("failed" in outcome) {
         const { reason } = outcome.failed;
-        return yield* failure(
-          reason === "unavailable" || reason === "no-such-operation"
-            ? "This lume cannot generate text: its ai extension is missing or off. Update lume, turn the extension on, or choose another text generation model."
-            : failureDetail(),
-        );
+        if (reason === "unavailable" || reason === "no-such-operation")
+          return yield* new TextGenerationError({
+            operation,
+            detail:
+              "This lume cannot generate text: its ai extension is missing or off. Update lume, turn the extension on, or choose another text generation model.",
+            retryable: false,
+          });
+        return yield* failure(failureDetail());
       }
       const invalid = "lume returned invalid structured output.";
       const reply = yield* decodeReply(outcome.value).pipe(Effect.mapError(() => failure(invalid)));
