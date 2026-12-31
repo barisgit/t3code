@@ -245,6 +245,8 @@ export interface ExtensionEntry {
 
 /** The host's extensions and the operations, events, states and entry kinds a client reaches now. */
 export interface ExtensionsDescription {
+	/** Agent prompts accept client facts beside `prompt`. */
+	readonly promptContext?: true;
 	readonly extensions: readonly DescribedHostExtension[];
 	readonly operations: readonly ExtensionOperation[];
 	readonly events: readonly ExtensionEvent[];

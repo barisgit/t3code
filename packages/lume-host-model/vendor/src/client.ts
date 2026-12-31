@@ -15,6 +15,8 @@ import type { Role } from "./roles";
  * the turn this prompt opens, or from the next one when it is sent as a steer.
  */
 export interface HostPrompt extends AgentPrompt {
+	/** Facts the host frames before a user prompt, not a selection switch. */
+	readonly context?: string;
 	readonly agent?: string;
 	readonly preset?: string;
 }
@@ -24,8 +26,8 @@ export type HostSession = Session<HostInput, TurnResult>;
 const SWITCHES: readonly string[] = ["model", "agent", "preset"];
 
 /**
- * The input every agent Session a host opens takes: text, a message, or a prompt whose switches
- * are `model`, `agent` and `preset`, each a name. Any other field is refused at send.
+ * The input every agent Session a host opens takes: text, a message, or a prompt with optional
+ * context text and `model`, `agent` and `preset` switches. Any other field is refused at send.
  */
 export const hostInput: Schema<HostInput> = {
 	"~standard": {
@@ -39,6 +41,10 @@ export const hostInput: Schema<HostInput> = {
 			const fields: { readonly [field: string]: unknown } = value;
 			for (const [field, given] of Object.entries(fields)) {
 				if (field === "prompt") continue;
+				if (field === "context") {
+					if (typeof given !== "string") return refused("A prompt's context must be text.");
+					continue;
+				}
 				if (!SWITCHES.includes(field)) return refused(`A host prompt has no switch \`${field}\`.`);
 				if (given !== undefined && typeof given !== "string")
 					return refused(`A prompt's \`${field}\` is a name.`);
@@ -46,8 +52,10 @@ export const hostInput: Schema<HostInput> = {
 			if (typeof fields.prompt !== "string") {
 				const checked = await messageSchema["~standard"].validate(fields.prompt);
 				if (checked.issues) return checked;
+				if (fields.context !== undefined && checked.value.role !== "user")
+					return refused("Only a user message takes prompt context.");
 			}
-			// Checked field by field above: a prompt of text or a message, and string switches.
+			// Checked field by field above: a prompt of text or a message, optional context and string switches.
 			return { value: value as HostPrompt };
 		},
 	},

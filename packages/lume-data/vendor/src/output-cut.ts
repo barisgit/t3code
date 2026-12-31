@@ -273,3 +273,60 @@ export function clipUtf8(value: string, maxBytes: number): string {
 	if (read < value.length && read === written) return decoder.decode(bytes.subarray(0, written));
 	return value.slice(0, read);
 }
+
+/** The configured byte limit as people say it: `50 KiB`, `64 MiB`, or `51,201-byte`. */
+export function formatByteLimit(maxBytes: number): string {
+	const MiB = 1024 * 1024;
+	if (maxBytes % MiB === 0) return `${formatCount(maxBytes / MiB)} MiB`;
+	if (maxBytes % 1024 === 0) return `${formatCount(maxBytes / 1024)} KiB`;
+	return `${formatCount(maxBytes)}-byte`;
+}
+
+const counts = new Intl.NumberFormat("en-US");
+
+/** A count with thousands separators, as every model-facing limit message writes it. */
+export function formatCount(value: number): string {
+	return counts.format(value);
+}
+
+/** What is shown, after `[Showing `. */
+export function describeShown(cut: OutputCut, limits: OutputLimits): string {
+	const total = formatCount(cut.totalLines);
+	const limit = cut.byteLimited ? ` (${formatByteLimit(limits.maxBytes)} limit)` : "";
+	const range = (segment: { first: number; last: number }) =>
+		`${formatCount(segment.first)}–${formatCount(segment.last)}`;
+	const { start, end } = cut;
+
+	if (start !== undefined && end === undefined) {
+		return start.kind === "lines"
+			? `lines ${range(start)} of ${total}${limit}`
+			: describePart("first", start);
+	}
+	if (end !== undefined && start === undefined) {
+		return end.kind === "lines"
+			? `the last ${formatCount(end.last - end.first + 1)} of ${total} lines${limit}`
+			: describePart("last", end);
+	}
+	if (start === undefined || end === undefined) return `0 of ${total} lines`;
+
+	if (start.kind === "lines" && end.kind === "lines") {
+		return `lines ${range(start)} and ${range(end)} of ${total}${limit}`;
+	}
+	if (start.kind === "part" && end.kind === "part" && start.line === end.line) {
+		return `the first ${formatCount(start.bytes)} and the last ${formatCount(end.bytes)} bytes of line ${formatCount(start.line)}, which is ${formatCount(start.lineBytes)} bytes long`;
+	}
+	const head =
+		start.kind === "lines"
+			? `lines ${range(start)} of ${total}${limit}`
+			: `${describePart("first", start)},`;
+	const tail =
+		end.kind === "lines" ? `lines ${range(end)} of ${total}${limit}` : describePart("last", end);
+	return `${head} and ${tail}`;
+}
+
+function describePart(
+	side: "first" | "last",
+	part: { bytes: number; line: number; lineBytes: number },
+): string {
+	return `the ${side} ${formatCount(part.bytes)} bytes of line ${formatCount(part.line)}, which is ${formatCount(part.lineBytes)} bytes long`;
+}

@@ -38,13 +38,13 @@ export interface ModelCatalogue {
 }
 
 /**
- * The value of an item of the `models` topic, keyed `model:<ref>`, `provider:<id>` and
- * `favorites`. The favourites are the `models` owner's `favoriteModels`, exact specs (a thinking
- * level kept), in stored order.
+ * The `models` topic keys `model:<ref>`, `provider:<id>`, `favorites` and `recent`.
+ * Favourites are exact specs in stored order. Recent picks are newest first, absent without history.
  */
 export type ModelsItem =
 	| ({ readonly kind: "model" } & CatalogueModel)
 	| ({ readonly kind: "provider" } & CatalogueProvider)
+	| { readonly kind: "recent"; readonly refs: readonly string[] }
 	| { readonly kind: "favorites"; readonly refs: readonly string[] };
 
 /**

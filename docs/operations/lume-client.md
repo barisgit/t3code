@@ -21,7 +21,7 @@ The default source is `~/code/lume`, and the default ref is the checkout's local
 commit and runtime workspace closure. Review that file and the lockfile together on each sync.
 
 The script follows runtime, optional, and peer workspace dependencies from `@repo/session-client`;
-it does not pull in lume's test or development toolchain. At `ddb72c68f5` the closure is
+it does not pull in lume's test or development toolchain. At `00c291a176` the closure is
 `@repo/data`, `@repo/fold`, `@repo/host-model`, `@repo/session-client`, `@repo/session-model`,
 `@repo/transcript` and `@repo/wire`. The provider and its tests also import `@repo/wire/serve`,
 `@repo/wire/testing` and `@repo/transcript/testing`; the sync fails if lume stops exporting them.
