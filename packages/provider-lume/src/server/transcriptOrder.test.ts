@@ -30,6 +30,31 @@ const ordinalOf = (events: ReadonlyArray<Event>, type: TurnItemEvent["turnItem"]
   events.find(itemOf(type))?.turnItem.ordinal ?? Number.NaN;
 
 describe("lume transcript order and status", () => {
+  it.effect("omits runtime instructions from an image-only snapshot", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      host.session().write((log) => {
+        const item = log.send(
+          {
+            role: "user",
+            content: [
+              { type: "image", url: "data:image/png;base64,iVBORw0KGgo=", mediaType: "image/png" },
+              { type: "text", text: "<runtime_info>lume</runtime_info>" },
+            ],
+          },
+          { key: "t3:runtime:v1:image" },
+        );
+        log.start(item);
+        log.end(item);
+      });
+      const snapshot = yield* opened.runtime.readThreadSnapshot({
+        providerThread: opened.providerThread,
+      });
+      assert.deepEqual(snapshot.messages, []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("keeps delegated tasks agent-authored in conversation snapshots", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();
