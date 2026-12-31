@@ -1,5 +1,9 @@
 import type { Message, UserPart } from "@repo/data";
-import { MEDIA_READ_MAX_BYTES, SESSION_WIRE_MAX_FRAME_BYTES } from "@repo/session-model";
+import {
+  MEDIA_READ_MAX_BYTES,
+  type SendOptions,
+  SESSION_WIRE_MAX_FRAME_BYTES,
+} from "@repo/session-model";
 import { jsonBytes } from "@repo/wire";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
@@ -13,21 +17,32 @@ import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 
+import { joinContext } from "@t3tools/provider-core/server/runtimeInstructions";
+
 import { lumeProtocolError } from "./errors.ts";
 
-export type LumeSend =
-  | { readonly key: string; readonly instructions: string }
-  | { readonly key: string; readonly delivery: "steer" };
+/**
+ * How T3's own text for the model goes with a message: as `context` beside the prompt, or `inline`
+ * as a last text part for a lume that takes no context.
+ */
+export type LumeAdded = { readonly context: string } | { readonly inline: string | undefined };
 
-export const userMessage = (
-  id: string,
-  parts: ReadonlyArray<UserPart>,
-  instructions?: string,
-): Message => ({
+/** What T3 sends lume: a message, or one with context beside it. */
+export type LumeInput = Message | { readonly prompt: Message; readonly context: string };
+
+export const userMessage = (id: string, content: ReadonlyArray<UserPart>): Message => ({
   id,
   role: "user",
-  content: instructions === undefined ? parts : [...parts, { type: "text", text: instructions }],
+  content,
 });
+
+export function lumeInput(id: string, parts: ReadonlyArray<UserPart>, added: LumeAdded): LumeInput {
+  if ("context" in added) return { prompt: userMessage(id, parts), context: added.context };
+  return userMessage(
+    id,
+    added.inline === undefined ? parts : [...parts, { type: "text", text: added.inline }],
+  );
+}
 
 /**
  * Builds a request around the attached images that fit one frame, leaving out the last ones first:
@@ -94,16 +109,17 @@ export const lumeMessage = Effect.fnUntraced(function* ({
   fileSystem,
   session,
   send,
+  added,
 }: {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly providerHost: ProviderHost["Service"];
   readonly fileSystem: FileSystem.FileSystem;
   readonly session: string;
-  readonly send: LumeSend;
+  readonly send: SendOptions;
+  readonly added: LumeAdded;
 }) {
   const id = yield* randomUuidV4;
-  const options = "delivery" in send ? send : { key: send.key };
   // The host stores inline images as media before admitting the send.
   return yield* fitImages({
     attachments,
@@ -111,23 +127,29 @@ export const lumeMessage = Effect.fnUntraced(function* ({
     fileSystem,
     unreadable: Effect.fail,
     build: Effect.fnUntraced(function* (images) {
-      const prompt = yield* providerMessageTextWithAttachmentPaths({
-        text,
+      const beside = "context" in added;
+      const withPaths = yield* providerMessageTextWithAttachmentPaths({
+        text: beside ? "" : text,
         attachments,
         inlineImages: new Set(images.keys()),
         resolveAttachmentPath: providerHost.resolveAttachmentPath,
         resolveExtractedTextPath: providerHost.resolveExtractedTextPath,
       });
+      const prompt = beside ? text : withPaths;
       const parts: UserPart[] = prompt ? [{ type: "text", text: prompt }] : [];
       parts.push(...images.values());
-      const value = userMessage(id, parts, "instructions" in send ? send.instructions : undefined);
+      const value = lumeInput(
+        id,
+        parts,
+        beside ? { context: joinContext(added.context, withPaths) } : added,
+      );
       // RemoteSession.send adds the Session and attachment UUID.
       const frame = {
         op: "session",
         session,
         method: "send",
         attachment: id,
-        args: [value, options],
+        args: [value, send],
       };
       return { value, frame };
     }),

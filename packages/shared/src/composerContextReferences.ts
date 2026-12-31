@@ -15,7 +15,10 @@ import type { Nodes } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-import { expandAssistantCitationsForProvider } from "./assistantCitations.ts";
+import {
+  expandAssistantCitationsForProvider,
+  separateAssistantCitationsForProvider,
+} from "./assistantCitations.ts";
 import { graphemeCutIndex, trimCutPrefix } from "./String.ts";
 import { replaceThreadLinks, threadLinkCandidates, threadLinkLabelText } from "./threadLinks.ts";
 
@@ -544,19 +547,22 @@ function formatEnvelopeEntry(
 ): string {
   const open = `<${CONTEXT_ENTRY_TAG} kind="${escapeAttribute(kind)}" id="${escapeAttribute(contextId)}"`;
   if (!record) return `${open} unavailable="true"/>`;
-  const body =
-    "payload" in record
-      ? JSON.stringify(record.payload)
-      : formatComposerContextProviderPayload(record);
-  return `${open}>\n${escapeComposerContextPayloadText(body)}\n</${CONTEXT_ENTRY_TAG}>`;
+  return `${open}>\n${escapeComposerContextPayloadText(formatRecordBody(record))}\n</${CONTEXT_ENTRY_TAG}>`;
 }
 
-export function projectComposerContextForProvider(input: {
-  text: string;
-  records: ReadonlyArray<ComposerContextRecord>;
-}): string {
+const formatRecordBody = (record: ComposerContextRecord) =>
+  "payload" in record
+    ? JSON.stringify(record.payload)
+    : formatComposerContextProviderPayload(record);
+
+interface ComposerContextInput {
+  readonly text: string;
+  readonly records: ReadonlyArray<ComposerContextRecord>;
+}
+
+/** The text with a marker in place of each reference, and each referenced record once. */
+function markComposerContext(input: ComposerContextInput) {
   const occurrences = collectComposerContextReferences(input.text);
-  if (occurrences.length === 0) return expandAssistantCitationsForProvider(input.text);
   const recordsById = new Map<ComposerContextId, ComposerContextRecord | undefined>();
   for (const record of input.records) {
     recordsById.set(record.contextId, recordsById.has(record.contextId) ? undefined : record);
@@ -565,32 +571,69 @@ export function projectComposerContextForProvider(input: {
   const inline = codeRanges(input.text, "inline");
   const isExample = ({ contextId, start, end }: ComposerContextReferenceOccurrence) =>
     !recordsById.has(contextId) && inline.some((code) => code.start <= start && end <= code.end);
-  const body = expandAssistantCitationsForProvider(
-    replaceComposerContextReferences(input.text, (occurrence) =>
-      isExample(occurrence)
-        ? occurrence.source
-        : formatComposerContextProviderMarker(
-            recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
-            occurrence.label,
-            occurrence.contextId,
-          ),
-    ),
+  const text = replaceComposerContextReferences(input.text, (occurrence) =>
+    isExample(occurrence)
+      ? occurrence.source
+      : formatComposerContextProviderMarker(
+          recordsById.get(occurrence.contextId)?.kind ?? occurrence.kind,
+          occurrence.label,
+          occurrence.contextId,
+        ),
   );
   const seen = new Set<ComposerContextId>();
-  const entries: string[] = [];
+  const entries: Array<{
+    readonly kind: ComposerContextKind;
+    readonly contextId: ComposerContextId;
+    readonly record: ComposerContextRecord | undefined;
+  }> = [];
   for (const occurrence of occurrences) {
     if (seen.has(occurrence.contextId) || isExample(occurrence)) continue;
     seen.add(occurrence.contextId);
     const record = recordsById.get(occurrence.contextId);
-    const entry = formatEnvelopeEntry(
-      record?.kind ?? occurrence.kind,
-      occurrence.contextId,
+    entries.push({
+      kind: record?.kind ?? occurrence.kind,
+      contextId: occurrence.contextId,
       record,
-    );
-    entries.push(entry);
+    });
   }
+  return { text, entries };
+}
+
+export function projectComposerContextForProvider(input: ComposerContextInput): string {
+  const { text, entries } = markComposerContext(input);
+  const body = expandAssistantCitationsForProvider(text);
   if (entries.length === 0) return body;
-  return `${body}\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n${entries.join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;
+  const envelope = entries.map(({ kind, contextId, record }) =>
+    formatEnvelopeEntry(kind, contextId, record),
+  );
+  return `${body}\n\n<${CONTEXT_ENVELOPE_TAG} version="1">\n${envelope.join("\n")}\n</${CONTEXT_ENVELOPE_TAG}>`;
+}
+
+/**
+ * The same projection for a provider that takes context beside the prompt. Markers stay in the
+ * prompt; what they stand for is plain text, indented so that a record cannot pass for another.
+ * `citationsBefore` counts the citations of earlier messages in the same prompt.
+ */
+export function separateComposerContextForProvider(
+  input: ComposerContextInput,
+  citationsBefore = 0,
+) {
+  const { text, entries } = markComposerContext(input);
+  const { prompt, context, citations } = separateAssistantCitationsForProvider(
+    text,
+    citationsBefore,
+  );
+  const records = entries.map(({ kind, contextId, record }) => {
+    const name = `${kindDisplayName(kind)}; ref=${contextId}`;
+    return record === undefined
+      ? `${name}: unavailable`
+      : `${name}:\n${indent(formatRecordBody(record))}`;
+  });
+  return {
+    prompt,
+    context: [context, ...records].filter((part) => part !== "").join("\n\n"),
+    citations,
+  };
 }
 
 const ENVELOPE_CLOSE = `</${CONTEXT_ENVELOPE_TAG}>`;

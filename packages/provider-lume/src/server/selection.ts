@@ -32,6 +32,8 @@ export interface LumeCatalog {
   readonly skills: ReadonlyArray<string>;
   /** Whether the host serves `ai.generate`; undefined until it said. */
   readonly generatesText?: boolean | undefined;
+  /** Whether the Client it was read on takes context beside a prompt; another one may not. */
+  readonly promptContext?: boolean;
 }
 
 /** The parts of `sessions.select` a picker entry chooses; the Session is added when applied. */
@@ -72,20 +74,24 @@ export async function readLumeCatalog(
       providerLabels = new Map(last.providerLabels);
     }
   }
-  const [listed, skills, generatesText] = await Promise.all([
+  const [listed, skills, serves] = await Promise.all([
     client.roles.catalogue({}).catch(() => undefined),
     readLumeSkills(client).catch(() => last?.skills ?? []),
     client.extensions.describe().then(
-      ({ operations }) =>
-        operations.some((entry) => entry.contract === "ai" && entry.operation === "generate"),
-      () => last?.generatesText,
+      ({ operations, promptContext }) => ({
+        generatesText: operations.some(
+          (entry) => entry.contract === "ai" && entry.operation === "generate",
+        ),
+        promptContext: promptContext === true,
+      }),
+      () => ({ generatesText: last?.generatesText, promptContext: false }),
     ),
   ]);
   const read = {
     models,
     ...(providerLabels.size ? { providerLabels } : {}),
     skills,
-    generatesText,
+    ...serves,
   };
   if (!listed) return { ...read, presets: last?.presets ?? [], roles: last?.roles ?? [] };
   const { presets, roles } = listed;

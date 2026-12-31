@@ -13,6 +13,7 @@ import {
   projectComposerContextForProvider,
   restoreAttachmentOnlyBootstrapPrompt,
   sanitizeComposerContextLabel,
+  separateComposerContextForProvider,
   stripAttachmentOnlyBootstrapPrompt,
   threadContextRecord,
   threadContextsOutsideEnvironment,
@@ -608,5 +609,22 @@ describe("threadLinkContextReferences", () => {
       threadContextRecord(thread("env-1", "t1"), "snake_case *notes*"),
       threadContextRecord(thread("env-1", "t2"), "first second"),
     ]);
+  });
+});
+
+describe("separateComposerContextForProvider", () => {
+  it("keeps the markers in the prompt and what they stand for as plain text beside it", () => {
+    const record = threadContextRecord(
+      { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("t1") },
+      "Notes",
+    );
+    const text = `Read [Notes](t3-context://v1/thread/${record.contextId}) and [Gone](t3-context://v1/thread/thread_gone)`;
+    const { prompt, context } = separateComposerContextForProvider({ text, records: [record] });
+    const projected = projectComposerContextForProvider({ text, records: [record] });
+    expect(projected.startsWith(`${prompt}\n\n<`)).toBe(true);
+    expect(prompt).toContain(`ref=${record.contextId}]`);
+    expect(context).toContain(`ref=${record.contextId}:\n  `);
+    expect(context).toMatch(/ref=thread_gone: unavailable$/);
+    expect(context).not.toMatch(/<\/?[a-z_]+/);
   });
 });

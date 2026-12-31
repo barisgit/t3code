@@ -26,6 +26,7 @@ import { ProviderSelectionRefusedError } from "@t3tools/provider-core/server/fai
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { joinContext } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { LumeSettings } from "../settings.ts";
@@ -50,6 +51,7 @@ import { pickerFacts, watchLumeSelection } from "./liveSelection.ts";
 import {
   lumeCompactFocus,
   lumeSkillCommand,
+  lumeSkillContext,
   lumeSkillPrompt,
   readLumeSkills,
   readProjectSkills,
@@ -479,9 +481,20 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         refusedAfterSelect: ({ modelSelection }) => {
           if (offered !== undefined) offered = { ...offered, before: modelSelection };
         },
-        message: Effect.fnUntraced(function* (message, send, inlineContextLength = 0) {
-          const context = message.text.slice(0, inlineContextLength);
-          const skill = lumeSkillCommand(message.text.slice(inlineContextLength));
+        takesContext: Effect.gen(function* () {
+          const { client } = yield* lumeCall("sessions.open", registration.opened);
+          return (yield* connection.readCatalog(client)).promptContext === true;
+        }),
+        message: Effect.fnUntraced(function* (message, send, added, inlineContextLength = 0) {
+          const beside = "context" in added;
+          const { context, prompt } =
+            beside && message.separated !== undefined
+              ? message.separated
+              : {
+                  context: message.text.slice(0, inlineContextLength),
+                  prompt: message.text.slice(inlineContextLength),
+                };
+          const skill = lumeSkillCommand(prompt);
           if (skill !== undefined) {
             const { client } = yield* lumeCall("sessions.open", registration.opened);
             // A host that cannot list them leaves it to the agent to find the skill.
@@ -496,7 +509,21 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
           return yield* lumeMessage({
             session: sessionId(),
             send,
-            text: skill === undefined ? message.text : `${context}${lumeSkillPrompt(skill)}`,
+            ...(beside
+              ? {
+                  text: prompt,
+                  added: {
+                    context: joinContext(
+                      added.context,
+                      context,
+                      skill === undefined ? "" : lumeSkillContext(skill.name),
+                    ),
+                  },
+                }
+              : {
+                  text: `${context}${skill === undefined ? prompt : lumeSkillPrompt(skill)}`,
+                  added,
+                }),
             attachments: message.attachments,
             providerHost,
             fileSystem,

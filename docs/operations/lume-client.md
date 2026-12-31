@@ -95,10 +95,19 @@ and joined steers. A linked report belongs to the original tool, not a second me
 whose `from` is a Session the thread or one of its agents shows is that agent's message: it is
 agent-authored, links the sender's thread, and leaves out the `context` lume wrote for the model.
 Other source-labelled text is a notice. T3 marks sends with `t3:runtime:v1:` in the send key.
-Their last text part is runtime instructions, even when the user sent only images. Steers use
-`t3:steer:v1:`. When a restarted adapter adopts a running turn, both keys identify inputs T3
-already displayed. Conversation snapshots still include them once. Older unmarked messages keep
+Without `context` beside the prompt, their last text part is runtime instructions, even when the
+user sent only images. Steers use `t3:steer:v1:`. When a restarted adapter adopts a running
+turn, both keys identify inputs T3 already displayed. Conversation snapshots still include them once. Older unmarked messages keep
 all text: a literal runtime block is not proof of its origin.
+
+When `extensions.describe()` says `promptContext`, T3 sends `{ prompt, context }`: the prompt is what
+the sender wrote, and what T3 adds for the model is the context, as plain text that lume frames. The
+server gives both forms of each message (`text` and `separated`), and a host without support gets
+`text` with the runtime instructions as before. The standing text (runtime info, workspace folders,
+pull request linking) opens the context of the first message of a Session. `standingContext.ts`
+reads the Session's history to see whether lume still has it: T3 sends it again when it changed,
+when a compaction dropped the message that carried it, when no answer to that message shows yet, and
+when the history cannot be read.
 
 A send key is derived from the run attempt and its message, so sending again after a crash returns
 lume's first input. `resumeThread` gets the turns T3 cut off (`storedTurns`) and finds their runs by

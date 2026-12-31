@@ -7,6 +7,7 @@ import {
   expandAssistantCitationsForProvider,
   formatAssistantCitationHref,
   parseAssistantCitationHref,
+  separateAssistantCitationsForProvider,
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "./assistantCitations.ts";
@@ -44,6 +45,24 @@ function readProviderContext(expanded: string): unknown {
 }
 
 describe("assistant citation references", () => {
+  it("separates what a prompt cites, numbered after earlier messages", () => {
+    const marker = serializeAssistantCitation(citation);
+    const { prompt, context, citations } = separateAssistantCitationsForProvider(
+      `About ${marker} and ${marker}`,
+      2,
+    );
+    expect(prompt).toBe("About [assistant-quote-3] and [assistant-quote-3]");
+    expect(JSON.parse(context.slice(context.indexOf("[\n")))).toEqual([
+      { id: "assistant-quote-3", citation },
+    ]);
+    expect(citations).toBe(1);
+    expect(separateAssistantCitationsForProvider("Plain", 0)).toEqual({
+      prompt: "Plain",
+      context: "",
+      citations: 0,
+    });
+  });
+
   it("preserves legacy v1 link bytes without adding a comment", () => {
     expect(parseAssistantCitationHref(legacyHref)).toStrictEqual(legacyCitation);
     expect(formatAssistantCitationHref(legacyCitation)).toBe(legacyHref);

@@ -118,6 +118,7 @@ import {
   isUnsettledEndedSubagent,
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { joinContext } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { joinWaitingSteers, restartSteerPrompt } from "./restartSteerPrompt.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -2586,7 +2587,12 @@ export const layer: Layer.Layer<
                 ? { ...item, text: promptMessage.text }
                 : item,
             );
-      const { promptText, promptAttachments, carriedSteerMessageIds } = yield* restartSteerPrompt({
+      const {
+        promptText,
+        separated: separatedText,
+        promptAttachments,
+        carriedSteerMessageIds,
+      } = yield* restartSteerPrompt({
         attempt,
         attempts: projection.attempts,
         providerMessage: promptMessage,
@@ -2594,10 +2600,16 @@ export const layer: Layer.Layer<
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const userText =
+      const resultInstructions =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
-          ? promptText
-          : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
+          ? undefined
+          : outputInstructions(run.outputSchema);
+      const userText =
+        resultInstructions === undefined ? promptText : `${promptText}\n\n${resultInstructions}`;
+      const separated = {
+        ...separatedText,
+        context: joinContext(separatedText.context, resultInstructions ?? ""),
+      };
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
       // An undelivered send stays in the retry handoff until a prompt reaches the provider.
       const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);
@@ -4244,9 +4256,13 @@ export const layer: Layer.Layer<
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           // A resume has no text of its own; any other start may have steers joined to it.
           const ownText = turnInput.resume ? userText : turnInput.message.text;
-          const requestText =
-            turnInput.resume && prompted && ownText === "" ? RESUME_PROMPT : ownText;
-          const text = slashCommand ? ownText : withInlineContext(context, requestText);
+          const request = (text: string) =>
+            turnInput.resume && prompted && text === "" ? RESUME_PROMPT : text;
+          const text = slashCommand ? ownText : withInlineContext(context, request(ownText));
+          const own = (turnInput.resume ? undefined : turnInput.message.separated) ?? separated;
+          const separatedInput = slashCommand
+            ? own
+            : { prompt: request(own.prompt), context: joinContext(context, own.context) };
           let ranBareCommand = false;
           // A command may ignore its arguments, so anything added to the user's words (a file, a
           // joined steer, context) needs the full prompt.
@@ -4310,6 +4326,7 @@ export const layer: Layer.Layer<
                   message: {
                     ...turnInput.message,
                     text,
+                    separated: separatedInput,
                     ...(missedAttachments.length === 0
                       ? {}
                       : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
@@ -4517,7 +4534,12 @@ export const layer: Layer.Layer<
         ? makeDeliverySession(session, startWithHandoffs)
         : session;
       // Read last, so a steer edited or cancelled during startup is not sent as it was.
-      const alone = { steers: [], promptText: userText, attachments: promptAttachments };
+      const alone = {
+        steers: [],
+        promptText: userText,
+        separated,
+        attachments: promptAttachments,
+      };
       const prompt =
         attempt.reason === "initial" &&
         !manualResume &&
@@ -4525,8 +4547,9 @@ export const layer: Layer.Layer<
         run.restartContinuationOfRunId === undefined
           ? yield* joinWaitingSteers({
               run,
-              providerMessage,
+              providerMessage: promptMessage,
               promptText: userText,
+              separated,
               attachments: promptAttachments,
               session,
             }).pipe(
@@ -4602,6 +4625,7 @@ export const layer: Layer.Layer<
         message: {
           messageId: message.id,
           text: prompt.promptText,
+          separated: prompt.separated,
           attachments: prompt.attachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
           createdBy: message.createdBy,

@@ -1,4 +1,4 @@
-import type { Failure, Json } from "@repo/data";
+import type { Failure, Json, Message } from "@repo/data";
 import type { CallStatus } from "@repo/session-model";
 import {
   humanInput,
@@ -115,7 +115,6 @@ export function lumeShellCommand(input: Json | undefined): string {
   return typeof command === "string" ? command : "";
 }
 
-// The second text of a T3 send is runtime context. Mark the envelope, never match user prose.
 export const LUME_T3_INPUT = "t3:runtime:v1:";
 
 export const LUME_T3_STEER = "t3:steer:v1:";
@@ -135,6 +134,12 @@ export const lumeOwnInput = (key: string) =>
 /** The keys of the tasks a Session's caller gives it: the one that made it, then each later one. */
 const CALLER_TASK = /^kernel\/(?:start|own\/\d+)$/u;
 
+/** An input T3 sent with its context beside the prompt; undefined for any other shape. */
+export const lumeSentContext = (input: Json) =>
+  Predicate.isObject(input) && Predicate.isString((input as Record<string, unknown>)["context"])
+    ? (input as unknown as { readonly prompt: Message; readonly context: string })
+    : undefined;
+
 type InputRow =
   | { kind: "user" | "task" | "source"; text: string }
   | { kind: "agent"; text: string; senderThreadId: ThreadId };
@@ -150,7 +155,10 @@ export function lumeInputRows(input: TurnView | InputPart, threadOf?: LumeThread
   const rows: InputRow[] = [];
   if (input.kind !== "input") return rows;
   const texts = inputTexts(input.input);
-  if (input.key.startsWith(LUME_T3_INPUT)) texts.pop();
+  // Without context beside the prompt, the last text of a T3 send is runtime instructions. The key
+  // marks it, so user prose is never matched.
+  if (input.key.startsWith(LUME_T3_INPUT) && lumeSentContext(input.input) === undefined)
+    texts.pop();
   for (const [index, raw] of texts.entries()) {
     const hint = input.presentation?.[index];
     if (hint?.report || !raw) continue;

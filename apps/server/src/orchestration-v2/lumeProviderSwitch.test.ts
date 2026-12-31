@@ -120,8 +120,12 @@ const make = Effect.gen(function* () {
   return { orchestrator, send, turn, ...waits };
 });
 
-const promptOf = (sent: TestSend) =>
-  (sent.input as unknown as { content: ReadonlyArray<{ text: string }> }).content[0]!.text;
+type SentMessage = { readonly content: ReadonlyArray<{ readonly text: string }> };
+/** The first text of the message sent, which stands beside its context when lume takes that. */
+const promptOf = ({ input }: TestSend) => {
+  const sent = input as unknown as SentMessage | { readonly prompt: SentMessage };
+  return ("prompt" in sent ? sent.prompt : sent).content[0]!.text;
+};
 const answer = (session: TestLumeSession, sent: TestSend, text: string, usage?: number) => {
   const item = session.start(sent.key);
   session.write((log) => {
@@ -183,6 +187,45 @@ describe("switching a thread between providers", () => {
       }),
     ),
   );
+
+  it.live("sends what T3 adds beside the message to a lume that takes context", () => {
+    return scenario("switch-context", (t, { lume, other }) =>
+      Effect.gen(function* () {
+        lume.promptContext = true;
+        const sent = (session: TestLumeSession) =>
+          session.sends.at(-1)!.input as unknown as {
+            readonly prompt: { readonly content: ReadonlyArray<{ readonly text: string }> };
+            readonly context: string;
+          };
+        const typed = (session: TestLumeSession) =>
+          sent(session).prompt.content.map(({ text }) => text);
+        const turn = Effect.fnUntraced(function* (
+          host: TestLumeHost,
+          ordinal: number,
+          text: string,
+          instance: ProviderInstanceId,
+        ) {
+          return (yield* t.turn(host, ordinal, text, select(instance))).session;
+        });
+        const session = yield* turn(lume, 1, "LUME-ONE", LUME);
+        assert.deepEqual(typed(session), ["LUME-ONE"]);
+        assert.match(sent(session).context, /^In case you're asked/);
+        yield* turn(other, 2, "OTHER-TWO", OTHER);
+        yield* turn(lume, 3, "LUME-THREE", LUME);
+        assert.deepEqual(typed(session), ["LUME-THREE"]);
+        const { context } = sent(session);
+        assert.equal(count(context, "OTHER-TWO"), 1);
+        assert.notInclude(context, "User message:");
+        assert.notInclude(context, "In case you're asked", "lume still has it");
+        yield* turn(lume, 4, "LUME-FOUR", LUME);
+        assert.equal(sent(session).context, "");
+        const shown = (yield* t.projection).turnItems.flatMap((item) =>
+          item.type === "user_message" ? [item.text] : [],
+        );
+        assert.deepEqual(shown, ["LUME-ONE", "OTHER-TWO", "LUME-THREE", "LUME-FOUR"]);
+      }),
+    );
+  });
 
   it.live("a refused send keeps the catch-up and the message for the next turn", () =>
     scenario("switch-refused", (t, { lume, other }) =>

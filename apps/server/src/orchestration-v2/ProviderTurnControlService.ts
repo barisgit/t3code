@@ -25,6 +25,7 @@ import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { separatedPrompt } from "./restartSteerPrompt.ts";
 
 const INTERRUPT_CONFIRMATION_TIMEOUT = "2 seconds";
 
@@ -458,6 +459,7 @@ export const layer: Layer.Layer<
                     records: message.context?.records ?? [],
                   }),
                 ),
+                separated: separatedPrompt([message]),
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

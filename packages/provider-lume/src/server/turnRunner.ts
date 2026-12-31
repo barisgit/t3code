@@ -1,6 +1,5 @@
-import type { Message } from "@repo/data";
 import { ConnectError } from "@repo/session-client";
-import type { AgentSession, SessionInfo } from "@repo/session-model";
+import type { AgentSession, SendOptions, SessionInfo } from "@repo/session-model";
 import type { PersistentList, TranscriptView, TurnPart, TurnView } from "@repo/transcript";
 import type { MessageId, RunAttemptId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
@@ -19,7 +18,10 @@ import {
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeContext,
+  buildRuntimeInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import type { LumeBackground } from "./background.ts";
 import { errorText, lumeCall, lumeProtocolError } from "./errors.ts";
 import {
@@ -30,10 +32,11 @@ import {
   lumeTurnTokenUsage,
   type LumeTurnOutcome,
 } from "./projection.ts";
-import { userMessage, type LumeSend } from "./message.ts";
+import { type LumeAdded, type LumeInput, lumeInput } from "./message.ts";
 import type { LumeRecords } from "./records.ts";
 import type { LumeRegistration } from "./registration.ts";
 import { lumeCompactFocus } from "./slashCommands.ts";
+import { makeLumeHasContext } from "./standingContext.ts";
 import {
   type LumeItemContext,
   type LumeRun,
@@ -80,12 +83,15 @@ export interface LumeTurnRunnerContext extends Pick<
   readonly refusedAfterSelect: (
     input: Pick<ProviderAdapter.ProviderAdapterTurnInput, "modelSelection">,
   ) => void;
+  /** Whether the host the Session is on takes context beside a prompt. */
+  readonly takesContext: Effect.Effect<boolean, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly message: (
     message: ProviderAdapter.ProviderAdapterTurnMessage,
-    send: LumeSend,
+    send: SendOptions,
+    added: LumeAdded,
     inlineContextLength?: number,
   ) => Effect.Effect<
-    Message,
+    LumeInput,
     ProviderAdapter.ProviderAdapterProtocolError | ProviderSelectionRefusedError
   >;
 }
@@ -211,6 +217,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   const lingering = new Map<string, Set<LumeTurn>>();
   /** The warning of skipped MCP servers the thread last showed; said again when it changes. */
   let shownMcpNotice: string | undefined;
+  const lumeHasContext = makeLumeHasContext();
 
   /** Keeps showing the released Calls of an ended `turn` of transcript turn `item`. */
   const linger = (item: string, turn: LumeTurn) => {
@@ -709,6 +716,31 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     }),
   );
 
+  /**
+   * What T3 says of itself in a context: nothing while the Session's model has the same text from
+   * an earlier message. History that cannot be read says it again.
+   */
+  const standingFor = Effect.fnUntraced(function* (
+    runtimePolicy: LumeTurn["input"]["runtimePolicy"],
+  ) {
+    const text = buildRuntimeContext({
+      harness: "lume",
+      model: records.session.model ?? undefined,
+      runtimePolicy,
+    });
+    const has = yield* untilCaughtUp.pipe(
+      Effect.andThen(
+        lumeCall("session.page", async () => {
+          const session = await registration.session();
+          const watch = registration.attachment?.watch;
+          return watch !== undefined && (await lumeHasContext(session, watch, text));
+        }),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+    return has ? "" : text;
+  });
+
   /** Shows which servers lume left out, once until that changes. */
   const showMcpNotice = Effect.fnUntraced(function* (turn: LumeTurn, notice: string | undefined) {
     if (notice === shownMcpNotice) return;
@@ -749,7 +781,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         : undefined;
     wakes.delete(turnInput.message.messageId);
     const sendKey = lumeSendKey(turnInput.attemptId, turnInput.message.messageId);
-    let input: Message | undefined;
+    let input: LumeInput | undefined;
     let model: string | undefined;
     let mcpNotice: string | undefined;
     const focus = lumeCompactFocus(turnInput.message);
@@ -759,25 +791,27 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       model = yield* context.select(turnInput);
       if (model !== undefined) records.setModel(model);
       if (focus === undefined) {
-        const instructions = buildRuntimeInstructions({
-          harness: "lume",
-          runtimePolicy: turnInput.runtimePolicy,
-          model: records.session.model ?? undefined,
-        });
+        let added: LumeAdded;
+        if (yield* context.takesContext) {
+          added = { context: yield* standingFor(turnInput.runtimePolicy) };
+        } else
+          added = {
+            inline: buildRuntimeInstructions({
+              harness: "lume",
+              runtimePolicy: turnInput.runtimePolicy,
+              model: records.session.model ?? undefined,
+            }),
+          };
         // Stop ends a lume run. Like Copilot, continue in the same session with a prompt
         // rather than replaying the interrupted request or adding a user row in T3.
         input = turnInput.resume
-          ? userMessage(
+          ? lumeInput(
               yield* randomUuidV4,
               [{ type: "text", text: "Continue where you left off." }],
-              instructions,
+              added,
             )
           : yield* context
-              .message(
-                turnInput.message,
-                { key: sendKey, instructions },
-                turnInput.inlineContextLength,
-              )
+              .message(turnInput.message, { key: sendKey }, added, turnInput.inlineContextLength)
               .pipe(
                 Effect.tapError(() => Effect.sync(() => context.refusedAfterSelect(turnInput))),
               );
@@ -968,21 +1002,26 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   /**
    * Makes `args`' message ready to join the running turn, and gives the Session what changed of the
    * thread's MCP servers. T3 changes neither the thread's project nor its own tool choices while a
-   * turn runs, so the turn's thread stands. The wait for lume's answer ends with the turn, since
-   * the next one waits behind it to give the servers again.
+   * turn runs, so the turn's thread stands. The waits for lume's answers end with the turn, since
+   * the next one waits behind them.
    */
   const prepareSteer = Effect.fn("LumeTurnRunner.prepareSteer")(function* (
     args: ProviderAdapter.ProviderAdapterSteerInput,
   ) {
     if (!registration.valid(args.providerThread))
       return yield* lumeProtocolError("This lume thread is not loaded");
-    const { done, input } = yield* steered(args);
+    const turn = yield* steered(args);
+    const { done, input } = turn;
+    const ended = Deferred.await(done).pipe(Effect.andThen(steerDeclined(args)));
     const key = `${LUME_T3_STEER}${yield* randomUuidV4}`;
-    const message = yield* context.message(args.message, { key, delivery: "steer" });
+    const added = (yield* context.takesContext)
+      ? { context: yield* standingFor(input.runtimePolicy).pipe(Effect.raceFirst(ended)) }
+      : { inline: undefined };
+    const message = yield* context.message(args.message, { key, delivery: "steer" }, added);
     yield* updateSteer(args, "pending");
     const mcpNotice = yield* registration.refreshMcp(input.appThread).pipe(
       Effect.mapError(() => steerDeclined(args)),
-      Effect.raceFirst(Deferred.await(done).pipe(Effect.andThen(steerDeclined(args)))),
+      Effect.raceFirst(ended),
     );
     return { key, message, mcpNotice };
   });

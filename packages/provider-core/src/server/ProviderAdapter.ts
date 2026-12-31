@@ -132,6 +132,11 @@ export function runtimePolicyEnvironmentAccountKey(
 export const ProviderAdapterTurnMessage = Schema.Struct({
   messageId: MessageId,
   text: Schema.String,
+  /**
+   * `text` for a provider that takes context beside the prompt: what the sender wrote, and what
+   * T3 Code adds for the model.
+   */
+  separated: Schema.optional(Schema.Struct({ prompt: Schema.String, context: Schema.String })),
   attachments: Schema.Array(ChatAttachment),
   createdBy: OrchestrationV2ConversationMessage.fields.createdBy,
   creationSource: OrchestrationV2ConversationMessage.fields.creationSource,

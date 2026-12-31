@@ -33,6 +33,17 @@ import type { LumeConnector } from "./connection.ts";
 
 const isOpenCall = ({ status }: CallRecord) => status === "running" || status === "waiting";
 
+/** Refuses a prompt's `context` as lume does: unknown to an older host, text beside a user prompt. */
+const checkedContext = (input: Json, taken: boolean): void => {
+  if (typeof input !== "object" || input === null || !("prompt" in input)) return;
+  const { prompt, context } = input as { readonly [field: string]: Json };
+  if (context === undefined) return;
+  if (!taken) throw new RemoteError("invalid", "A host prompt has no switch `context`");
+  const role = typeof prompt === "object" && prompt && "role" in prompt ? prompt["role"] : "user";
+  if (typeof context !== "string" || role !== "user")
+    throw new RemoteError("invalid", "`context` is text beside a user prompt");
+};
+
 /** Wakes the readers waiting for the log to grow. */
 class Feed {
   #wake: () => void = () => undefined;
@@ -143,13 +154,19 @@ export class TestLumeSession {
   readonly startPreset: string | undefined;
   /** The host's: what clients asked of the Session. */
   readonly #asks: Feed;
+  /** Keeps `history()` waiting while set. */
+  historyHold: (() => Promise<void>) | undefined;
+  /** Whether the host takes context beside a prompt. */
+  readonly takesContext: () => boolean;
 
   constructor(
     id: string,
     checkout: NamedCheckout | undefined,
     startPreset?: string,
     asks = new Feed(),
+    takesContext = () => false,
   ) {
+    this.takesContext = takesContext;
     this.id = id;
     this.checkout = checkout;
     this.startPreset = startPreset;
@@ -252,6 +269,23 @@ export class TestLumeSession {
           born: true,
         },
       });
+    });
+  }
+
+  /**
+   * The run of `item` compacts the Session's context: a summary takes the place of the messages
+   * `replace` names, except those it keeps as `kept`.
+   */
+  compactContext(
+    item: string,
+    replace: ReadonlyArray<string>,
+    kept: ReadonlyArray<Json> = [],
+  ): void {
+    this.write((log) => {
+      log.compaction(item, "summary");
+      const last = log.events.at(-1) as Extract<SessionEvent, { type: "entry" }>;
+      const data = { ...(last.entry.data as object), replace, with: kept } as unknown as Json;
+      log.events[log.events.length - 1] = { ...last, entry: { ...last.entry, data } };
     });
   }
 
@@ -402,6 +436,7 @@ export class TestLumeSession {
       id: this.id,
       info: async () => this.info(),
       send: (input, options = {}) => {
+        checkedContext(input, this.takesContext());
         const key = options.key ?? `key-${this.sends.length + 1}`;
         const delivery = options.delivery ?? "queue";
         const drops = this.sendDrops;
@@ -460,7 +495,14 @@ export class TestLumeSession {
         return "completed";
       },
       children: async () => [],
-      history: async () => [],
+      history: async ({ after = 0, limit } = {}) => {
+        await this.historyHold?.();
+        return this.log.events
+          .flatMap((event) =>
+            event.type === "entry" && event.entry.seq > after ? [event.entry] : [],
+          )
+          .slice(0, limit);
+      },
       events: (options) => this.events(options),
       // eslint-disable-next-line require-yield -- the fake serves no folds, so the client folds events.
       watch: async function* (options) {
@@ -563,6 +605,8 @@ export class TestLumeHost {
   extensionSignal: AbortSignal | undefined;
   /** The extension operations the host describes, as `contract.operation`. */
   extensionOperations: ReadonlyArray<string> = [];
+  /** Whether the host takes context beside a prompt, which the lume in use today does not. */
+  promptContext = false;
   /** Set by a test: extension calls answer once it resolves. */
   extensionHold: Promise<void> | undefined;
   watchHold?: Promise<void>;
@@ -599,7 +643,13 @@ export class TestLumeHost {
 
   /** Adds a Session the host holds without a client having opened it, such as an agent's child. */
   add(id: string): TestLumeSession {
-    const session = new TestLumeSession(id, undefined, undefined, this.#asks);
+    const session = new TestLumeSession(
+      id,
+      undefined,
+      undefined,
+      this.#asks,
+      () => this.promptContext,
+    );
     this.sessions.set(id, session);
     return session;
   }
@@ -630,6 +680,7 @@ export class TestLumeHost {
         options.checkout,
         this.startPreset,
         this.#asks,
+        () => this.promptContext,
       );
       session.watchHold = this.watchHold;
       this.sessions.set(session.id, session);
@@ -705,6 +756,7 @@ export class TestLumeHost {
     ...this.#fake.extensions,
     describe: async () => ({
       ...(await this.#fake.extensions.describe()),
+      ...(this.promptContext ? { promptContext: true as const } : {}),
       operations: this.extensionOperations.map((name) => {
         const [contract = "", operation = ""] = name.split(".");
         const schema = { jsonSchema: {} };

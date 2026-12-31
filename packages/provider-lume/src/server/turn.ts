@@ -102,7 +102,8 @@ export interface LumeTurn extends LumeItemTurn {
   readonly input: Pick<
     ProviderAdapter.ProviderAdapterTurnInput,
     "appThread" | "threadId" | "runId" | "runOrdinal" | "rootNodeId"
-  >;
+  > &
+    Partial<Pick<ProviderAdapter.ProviderAdapterTurnInput, "runtimePolicy">>;
   readonly source: LumeSource;
   readonly done: Deferred.Deferred<void>;
   providerTurn: OrchestrationV2ProviderTurn;

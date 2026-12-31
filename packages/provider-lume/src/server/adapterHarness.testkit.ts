@@ -211,6 +211,7 @@ type TurnOptions = {
   readonly workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"];
   readonly text?: string;
   readonly inlineContextLength?: number;
+  readonly separated?: ProviderAdapter.ProviderAdapterTurnMessage["separated"];
 };
 
 /** Starts a T3 turn, for an input lume may never show; `sendTurn` also waits for its run. */
@@ -234,6 +235,7 @@ export const startTurn = Effect.fnUntraced(function* (
         ? {
             messageId: MessageId.make(`message:lume:${ordinal}`),
             text: options.text ?? "Hello lume",
+            separated: options.separated,
             attachments: options.attachments ?? [],
             createdBy: "user",
             creationSource: "web",

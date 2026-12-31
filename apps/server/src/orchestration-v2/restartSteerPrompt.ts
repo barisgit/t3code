@@ -7,10 +7,15 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
+  messageSenderNote,
   withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
-import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import { joinContext } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  projectComposerContextForProvider,
+  separateComposerContextForProvider,
+} from "@t3tools/shared/composerContextReferences";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
@@ -35,10 +40,40 @@ const promptPartText = (
       records: part.context?.records ?? [],
     }),
   );
-  return part.createdBy === "user" && previousCreatedBy === "agent"
-    ? `User message:\n${text}`
-    : text;
+  return labelledPart(part, previousCreatedBy, text);
 };
+
+const labelledPart = (
+  part: PromptPart,
+  previousCreatedBy: PromptPart["createdBy"] | undefined,
+  text: string,
+) => (part.createdBy === "user" && previousCreatedBy === "agent" ? `User message:\n${text}` : text);
+
+/**
+ * The same prompt with what T3 Code adds beside it. Only a message on its own has its sender in
+ * the context: in a joined prompt the notes say which part is whose.
+ */
+export function separatedPrompt(parts: ReadonlyArray<PromptPart>) {
+  const contexts: Array<string> = [];
+  let citations = 0;
+  const prompts = parts.map((part, index) => {
+    const separated = separateComposerContextForProvider(
+      { text: part.text, records: part.context?.records ?? [] },
+      citations,
+    );
+    citations += separated.citations;
+    if (parts.length === 1) contexts.push(messageSenderNote(part) ?? "");
+    contexts.push(separated.context);
+    return parts.length === 1
+      ? separated.prompt
+      : labelledPart(
+          part,
+          parts[index - 1]?.createdBy,
+          withMessageSenderNote(part, separated.prompt),
+        );
+  });
+  return { prompt: joinContext(...prompts), context: joinContext(...contexts) };
+}
 
 const canJoinPrompt = (message: OrchestrationV2ConversationMessage) =>
   message.delegatedCompletion === undefined &&
@@ -52,6 +87,7 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
     readonly run: OrchestrationV2Run;
     readonly providerMessage: OrchestrationV2ConversationMessage;
     readonly promptText: string;
+    readonly separated: ReturnType<typeof separatedPrompt>;
     readonly attachments: ReadonlyArray<ChatAttachment>;
     readonly session: ProviderAdapterSessionRuntime;
   }) {
@@ -61,20 +97,22 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
       readonly queued: OrchestrationV2Run;
       readonly message: OrchestrationV2ConversationMessage;
     }> = [];
-    let { promptText, attachments } = input;
-    if (!canJoinPrompt(input.providerMessage)) return { steers, promptText, attachments };
+    let { promptText, separated, attachments } = input;
+    if (!canJoinPrompt(input.providerMessage))
+      return { steers, promptText, separated, attachments };
     const { thread, runs } = yield* store.getThreadRecords(run.threadId, ["runs"], {
       runStatuses: ["queued"],
     });
     const waiting = runs
       .filter((queued) => queued.steerWhenReadyRunId === run.id)
       .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
-    if (waiting.length === 0) return { steers, promptText, attachments };
+    if (waiting.length === 0) return { steers, promptText, separated, attachments };
     const messages = yield* store.getMessagesById(
       run.threadId,
       waiting.map((queued) => queued.userMessageId),
     );
     let previous = input.providerMessage;
+    const parts: Array<PromptPart> = [previous];
     for (const queued of waiting) {
       const message = messages.get(queued.userMessageId);
       if (
@@ -90,10 +128,8 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
         (session.driver === "claudeAgent" && hasClaudeSkillMention(message.text))
       )
         break;
-      const text = promptPartText(
-        withMessageReferences(message, session, false),
-        previous.createdBy,
-      );
+      const part = withMessageReferences(message, session, false);
+      const text = promptPartText(part, previous.createdBy);
       const joined = [promptText, text].filter((part) => part !== "").join("\n\n");
       const files = [...attachments, ...message.attachments];
       if (
@@ -104,9 +140,11 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
       promptText = joined;
       attachments = files;
       previous = message;
+      parts.push(part);
       steers.push({ queued, message });
     }
-    return { steers, promptText, attachments };
+    if (steers.length > 0) separated = separatedPrompt(parts);
+    return { steers, promptText, separated, attachments };
   },
 );
 
@@ -158,6 +196,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {
       promptText,
+      separated: separatedPrompt(promptMessages),
       promptAttachments,
       carriedSteerMessageIds: carriedSteers.map((steer) => steer.messageId),
     };

@@ -69,8 +69,12 @@ export function lumeSkillCommand(text: string) {
 }
 
 /** What the agent reads for a skill command. Its own skills list gives the file's path. */
+export const lumeSkillContext = (name: string) =>
+  `Use skill ${name}. Read its instructions with the read tool at the path your skills list gives.`;
+
+/** The same with the command's arguments, in place of the command. */
 export const lumeSkillPrompt = ({ name, args }: { readonly name: string; readonly args: string }) =>
-  `Use skill ${name}. Read its instructions with the read tool at the path your skills list gives.${args === "" ? "" : `\n\n${args}`}`;
+  `${lumeSkillContext(name)}${args === "" ? "" : `\n\n${args}`}`;
 
 /** The focus a `/compact` message gives, "" for none; undefined for any other message. */
 export function lumeCompactFocus(message: {

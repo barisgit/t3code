@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  buildRuntimeContext,
   buildRuntimeInstructions,
   PULL_REQUEST_LINKING_INSTRUCTIONS,
 } from "./runtimeInstructions.ts";
@@ -85,5 +86,31 @@ describe("buildRuntimeInstructions", () => {
     assert.isAbove(shown, 0);
     assert.include(block, `\n- Not listed: ${128 - shown} more\n</workspace_folders>`);
     assert.isBelow(new TextEncoder().encode(block).length, 4000);
+  });
+
+  it("gives the same instructions as plain text", () => {
+    const runtime = {
+      harness: "lume",
+      model: "p/m",
+      runtimePolicy: {
+        cwd: "/work/app",
+        workspace: {
+          folders: [
+            { name: "app", path: "/work/app", isGitRepository: true },
+            { name: "docs", path: "/work/docs", isGitRepository: false },
+          ],
+          extraRoots: [],
+        },
+      },
+    };
+    const lines = (text: string) =>
+      text
+        .replace(/<\/?(runtime_info|pull_request_linking|workspace_folders)>/g, "")
+        .split("\n")
+        .filter((line) => line !== "")
+        .toSorted();
+    const context = buildRuntimeContext(runtime);
+    assert.notMatch(context, /<\/?(runtime_info|pull_request_linking|workspace_folders)>/);
+    assert.deepEqual(lines(context), lines(buildRuntimeInstructions(runtime)));
   });
 });
