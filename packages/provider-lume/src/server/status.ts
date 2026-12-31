@@ -40,7 +40,9 @@ export const withLumeListed = (
   ...snapshot,
   models: lumeSnapshotModels(settings, catalog),
   slashCommands: lumeSlashCommands(catalog?.skills ?? []),
-  ...(catalog?.generatesText === false ? { supportsTextGeneration: false } : {}),
+  ...(catalog?.generatesText === undefined
+    ? {}
+    : { supportsTextGeneration: catalog.generatesText }),
   ...(accounts
     ? { usageLimitAccounts: lumeUsageLimitAccounts(accounts, catalog?.providerLabels) }
     : {}),
@@ -58,25 +60,15 @@ export const lumeSnapshotChecks = <E, R>(
     );
   return {
     checkProvider: Effect.flatMap(check, complete),
-    // A refresh shows the accounts it asked for.
-    awaitEnrichmentOnRefresh: true,
+    // No check waits for this: the accounts it asks for show once lume lists them.
     enrichSnapshot: (pass: {
       readonly snapshot: ServerProvider;
       readonly publishSnapshot: (snapshot: ServerProvider) => Effect.Effect<void>;
-      readonly signalEnriched: Effect.Effect<void>;
-    }) => {
-      const publish = Effect.flatMap(complete(pass.snapshot), pass.publishSnapshot);
-      return Effect.all(
-        [
-          SubscriptionRef.changes(connection.listed).pipe(Stream.runForEach(() => publish)),
-          connection.refreshAccounts.pipe(
-            Effect.andThen(publish),
-            Effect.andThen(pass.signalEnriched),
-          ),
-        ],
-        { concurrency: "unbounded", discard: true },
-      );
-    },
+    }) =>
+      SubscriptionRef.changes(connection.listed).pipe(
+        Stream.runForEach(() => Effect.flatMap(complete(pass.snapshot), pass.publishSnapshot)),
+        Effect.raceFirst(Effect.andThen(connection.refreshAccounts, Effect.never)),
+      ),
   };
 };
 

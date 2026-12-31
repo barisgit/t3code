@@ -585,12 +585,22 @@ describe("lume model selection", () => {
       ];
       // A periodic check publishes this as it is.
       assert.deepEqual(shown(yield* checks.checkProvider), [3, false, 2]);
-      yield* provider.refresh;
+      const next = (ready: (snapshot: ServerProvider) => boolean) =>
+        provider.streamChanges.pipe(
+          Stream.filter(ready),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+          Effect.forkScoped({ startImmediately: true }),
+        );
 
       const answered = Promise.withResolvers<void>();
       host.accountHold = answered.promise;
+      yield* connection.refreshAccounts.pipe(Effect.forkScoped({ startImmediately: true }));
       const reads = host.accountReads.length;
-      const refreshing = yield* provider.refresh.pipe(Effect.forkScoped);
+      const emptied = yield* next(({ usageLimitAccounts }) => usageLimitAccounts?.length === 0);
+      // Neither refresh waits for lume to answer.
+      yield* provider.refresh;
+      yield* provider.refreshUsage!();
       yield* Effect.promise(() => host.until(() => host.accountReads.length > reads));
       const joining = yield* Effect.forEach([1, 2, 3], () =>
         connection.refreshAccounts.pipe(Effect.forkScoped({ startImmediately: true })),
@@ -600,8 +610,14 @@ describe("lume model selection", () => {
       host.accounts = [];
       answered.resolve();
       yield* Fiber.joinAll(joining);
-      assert.deepEqual(shown(yield* Fiber.join(refreshing)), [3, false, 0]);
+      assert.deepEqual(shown(yield* Fiber.join(emptied)), [3, false, 0]);
       assert.deepEqual(host.accountReads.slice(reads), [undefined, "two"]);
+
+      // An upgraded lume that can generate text says so on its next Client.
+      const upgraded = yield* next(isProviderTextGenerationCapable);
+      host.extensionOperations = ["ai.generate"];
+      yield* Effect.promise(() => host.dropConnection());
+      yield* Fiber.join(upgraded);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

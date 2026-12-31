@@ -863,7 +863,7 @@ describe("lume writes after a reconnect", () => {
         Effect.flip,
         Effect.forkScoped,
       );
-      yield* Effect.promise(() => host.extensionCallsReach(2));
+      yield* Effect.promise(() => host.extensionCallsReach(3));
       yield* opened.runtime
         .interruptTurn({ providerThread: opened.providerThread, providerTurnId: providerTurn.id })
         .pipe(Effect.forkScoped);
@@ -871,6 +871,34 @@ describe("lume writes after a reconnect", () => {
       answered.resolve();
       assert.equal((yield* Fiber.join(steering))._tag, "ProviderAdapterSteerDeclinedError");
       assert.equal(host.session().sends.length, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("declines a message whose servers lume never answered for once its turn ended", () =>
+    Effect.gen(function* () {
+      yield* offerMcp("lume", "Bearer test", { tools: userTools(DOCS) });
+      const host = new TestLumeHost();
+      host.extensionReply = { servers: [{ id: "docs", reason: "Not reachable." }] };
+      const opened = yield* open(host);
+      const { key, providerTurn } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      host.extensionHold = new Promise(() => undefined);
+      const steering = yield* steerWith(opened, providerTurn.id, "message:late").pipe(
+        Effect.flip,
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() => host.extensionCallsReach(3));
+      session.write((log) => log.end(item));
+      yield* opened.takeEvent(isTerminal);
+      assert.equal((yield* Fiber.join(steering))._tag, "ProviderAdapterSteerDeclinedError");
+      const after = yield* Effect.flip(steerWith(opened, providerTurn.id, "message:after"));
+      assert.equal(after._tag, "ProviderAdapterSteerDeclinedError");
+
+      host.extensionHold = undefined;
+      yield* sendTurn(host, opened, 2);
+      assert.equal(session.sends.length, 2);
+      assert.equal(host.extensionCalls.length, 4);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

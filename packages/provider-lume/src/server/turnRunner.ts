@@ -948,14 +948,17 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   /**
    * Gives the Session what changed of the thread's MCP servers before a steer. T3 changes neither
    * the thread's project nor its own tool choices while a turn runs, so the turn's thread stands.
+   * Ends with the turn, since the next one waits behind it to give the servers again.
    */
   const refreshMcp = Effect.fn("LumeTurnRunner.refreshMcp")(function* (
     args: ProviderAdapter.ProviderAdapterSteerInput,
   ) {
     if (active?.providerTurn.id !== args.providerTurnId) return undefined;
-    return yield* registration
-      .refreshMcp(active.input.appThread)
-      .pipe(Effect.mapError(() => steerDeclined(args)));
+    const { done, input } = active;
+    return yield* registration.refreshMcp(input.appThread).pipe(
+      Effect.mapError(() => steerDeclined(args)),
+      Effect.raceFirst(Deferred.await(done).pipe(Effect.andThen(steerDeclined(args)))),
+    );
   });
 
   /**
@@ -967,13 +970,13 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     args: ProviderAdapter.ProviderAdapterSteerInput,
     mcpNotice: string | undefined,
   ) {
+    if (!registration.valid(args.providerThread))
+      return yield* lumeProtocolError("This lume thread is not loaded");
     const turn = active;
-    if (
-      !turn ||
-      turn.providerTurn.id !== args.providerTurnId ||
-      !registration.valid(args.providerThread)
-    )
-      return yield* lumeProtocolError("This lume turn cannot be steered");
+    const declined = steerDeclined(args);
+    // A message sent after a Stop would start the run again.
+    if (turn?.providerTurn.id !== args.providerTurnId || turn.stop !== undefined)
+      return yield* declined;
     const steerKey = `${LUME_T3_STEER}${yield* randomUuidV4}`;
     const steerMessage = yield* context.message(args.message, { key: steerKey, delivery: "steer" });
     const update = (status: "pending" | "completed" | "cancelled") =>
@@ -985,9 +988,6 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         messageId: args.message.messageId,
         status,
       }).pipe(context.eventPermit.withPermits(1));
-    const declined = steerDeclined(args);
-    // A message sent after a Stop would start the run again.
-    if (turn.stop !== undefined) return yield* declined;
     yield* showMcpNotice(turn, mcpNotice).pipe(context.eventPermit.withPermits(1));
     yield* update("pending");
     const submission = yield* lumeCall("session.send", async () =>
