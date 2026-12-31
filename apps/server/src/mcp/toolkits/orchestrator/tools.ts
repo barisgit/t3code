@@ -1,5 +1,6 @@
 import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
+  OrchestrationV2StopCommandInput,
   OrchestrationV2StopWorkflowInput,
   OrchestrationV2ForceStopThreadResult,
 } from "@t3tools/contracts/orchestrationV2";
@@ -152,6 +153,21 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
   dependencies,
 })
   .annotate(Tool.Title, "Stop a workflow")
+  .annotate(Tool.Destructive, true);
+
+const CommandStopTool = Tool.make("t3_command_stop", {
+  description:
+    "Stop one running command in a thread (lume). `itemId`: from `t3_thread_read` 'activity'. The turn goes on.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    ...OrchestrationV2StopCommandInput.fields,
+  }),
+  success: Schema.Struct({}),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Stop a command")
   .annotate(Tool.Destructive, true);
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
@@ -408,6 +424,7 @@ export const OrchestratorToolkit = Toolkit.make(
   TaskStatusTool,
   TaskCancelTool,
   WorkflowStopTool,
+  CommandStopTool,
   BackgroundWaitTool,
   ScheduleTaskTool,
   ListScheduledTasksTool,

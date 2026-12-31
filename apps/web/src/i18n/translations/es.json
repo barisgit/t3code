@@ -262,6 +262,8 @@
   "82731a1fab71995a": [["count", "plural", { "one": ["Intentó interrumpir ", ["count"], " hilo"], "other": ["Intentó interrumpir ", ["count"], " hilos"] }]],
   "b86eb469cfb03009": [["count", "plural", { "one": ["Solicitó detener ", ["count"], " flujo de trabajo"], "other": ["Solicitó detener ", ["count"], " flujos de trabajo"] }]],
   "6dd742567b09bc91": [["count", "plural", { "one": ["Intentó detener ", ["count"], " flujo de trabajo"], "other": ["Intentó detener ", ["count"], " flujos de trabajo"] }]],
+  "30bc7abd0ddc6e83": [["count", "plural", { "one": ["Solicitó detener ", ["count"], " comando"], "other": ["Solicitó detener ", ["count"], " comandos"] }]],
+  "e68ac3e03a63f0f8": [["count", "plural", { "one": ["Intentó detener ", ["count"], " comando"], "other": ["Intentó detener ", ["count"], " comandos"] }]],
   "328b1e587f408f21": [["count", "plural", { "one": ["Solicitó cancelar ", ["count"], " tarea"], "other": ["Solicitó cancelar ", ["count"], " tareas"] }]],
   "c50095df913abd54": [["count", "plural", { "one": ["Intentó cancelar ", ["count"], " tarea"], "other": ["Intentó cancelar ", ["count"], " tareas"] }]],
   "ce32588b5e8d5eac": [["count", "plural", { "one": ["Programó ", ["count"], " tarea"], "other": ["Programó ", ["count"], " tareas"] }]],
@@ -1539,6 +1541,7 @@
       { "completed": "Solicitó detener un flujo de trabajo", "declined": "Se rechazó detener un flujo de trabajo", "failed": "No se pudo detener un flujo de trabajo", "inProgress": "Deteniendo un flujo de trabajo", "other": "Deteniendo un flujo de trabajo", "stopped": "Se dejó de detener un flujo de trabajo" }
     ]
   ],
+  "705a88d98a34182b": [["status", "select", { "completed": "Solicitó detener un comando", "declined": "Se rechazó detener un comando", "failed": "No se pudo detener un comando", "inProgress": "Deteniendo un comando", "other": "Deteniendo un comando", "stopped": "Se dejó de detener un comando" }]],
   "9570b80e9d58c1e2": [
     [
       "status",
@@ -2388,6 +2391,7 @@
   "a4ec28193a956093": "Enviar a un hilo de T3",
   "aff5dac41c1f2c66": "Esperar a un hilo de T3",
   "6c0f36e93d8e8707": "Detener un flujo de trabajo",
+  "d1ffd3b68665364b": "Detener un comando",
   "ad9eee7524568002": "Actualizar esperas en segundo plano",
   "19b48fcc52328f1a": "Interrumpir un hilo de T3",
   "c2df5bdda884d8bc": "Traspasar el hilo a un worktree de git",

@@ -112,7 +112,7 @@ interface LumeChild {
 
 interface LumeChildContext extends Pick<
   LumeItemContext,
-  "driver" | "instanceId" | "idAllocator" | "emit"
+  "driver" | "instanceId" | "idAllocator" | "emit" | "output"
 > {
   readonly items: Pick<LumeTurnItems, "baseItem" | "link" | "nativeRef">;
   readonly link: LumeLink;
@@ -413,6 +413,7 @@ export function makeLumeChildren(context: LumeChildContext) {
       instanceId: context.instanceId,
       idAllocator,
       emit,
+      output: context.output,
       sessionId: () => spec.sessionId,
       threadOf,
       showChildren: (turn, part) =>

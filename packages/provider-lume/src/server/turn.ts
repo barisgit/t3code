@@ -31,6 +31,7 @@ import * as Effect from "effect/Effect";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeSubagentConversationArtifacts } from "@t3tools/provider-core/server/subagentProjection";
+import type { LumeCallOutput } from "./callOutput.ts";
 import { lumeInputRows, lumeOwnInput, type LumeThreadOf, lumeToolStatus } from "./projection.ts";
 import { lumeToolItem } from "./tools.ts";
 
@@ -124,6 +125,8 @@ export interface LumeItemContext<T extends LumeItemTurn = LumeTurn> {
   readonly threadOf: LumeThreadOf;
   /** Shows a wait of the turn's run, in its place among the run's parts. */
   readonly wait: (turn: T, part: WaitPart) => Effect.Effect<void>;
+  /** Shows the rows of the run's tool Calls, and what commands write while they run. */
+  readonly output: Pick<LumeCallOutput, "show" | "grew">;
 }
 
 /** The key the row of a run's opening input, or of one that joined it, is kept under. */
@@ -134,6 +137,14 @@ export const OPENING_INPUT = "opening-input";
 
 const sameText = (shown: TextPart | undefined, part: TextPart) =>
   shown?.text === part.text && shown.streaming === part.streaming;
+
+/** Whether `part` differs from what was `shown` of it only in how much its Call wrote. */
+const onlyGrew = (shown: ToolPart | undefined, part: ToolPart) =>
+  shown !== undefined &&
+  [...new Set([...Object.keys(shown), ...Object.keys(part)])].every(
+    (field) =>
+      field === "outputBytes" || shown[field as keyof ToolPart] === part[field as keyof ToolPart],
+  );
 
 /**
  * Turn items for what one transcript turn shows: assistant text, reasoning (live while it streams,
@@ -404,8 +415,9 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
             recorded && part.startedAt ? DateTime.makeUnsafe(part.startedAt) : base.startedAt,
           completedAt: recorded && part.endedAt ? DateTime.makeUnsafe(part.endedAt) : completedAt,
         };
+        const turnItem = lumeToolItem(part, fields);
         yield* publishNode(turn, fields, "tool_call", status, fields.completedAt);
-        yield* emit({ type: "turn_item.updated", driver, turnItem: lumeToolItem(part, fields) });
+        yield* context.output.show(context.sessionId(), part.id, turnItem);
       }),
     );
   };
@@ -502,6 +514,15 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
           if (part.text !== "") yield* reasoning(turn, part, false);
           break;
         case "tool":
+          if (onlyGrew(shown as ToolPart | undefined, part)) {
+            yield* context.output.grew(
+              idAllocator.derive.turnItemFromProviderItem({
+                driver,
+                nativeItemId: itemIdentity(turn, key),
+              }),
+            );
+            break;
+          }
           yield* tool(turn, part);
           yield* context.showChildren(turn, part);
           break;

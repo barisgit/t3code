@@ -262,6 +262,8 @@
   "82731a1fab71995a": [["count", "plural", { "one": ["Tried to interrupt ", ["count"], " thread"], "other": ["Tried to interrupt ", ["count"], " threads"] }]],
   "b86eb469cfb03009": [["count", "plural", { "one": ["Requested stops for ", ["count"], " workflow"], "other": ["Requested stops for ", ["count"], " workflows"] }]],
   "6dd742567b09bc91": [["count", "plural", { "one": ["Tried to stop ", ["count"], " workflow"], "other": ["Tried to stop ", ["count"], " workflows"] }]],
+  "30bc7abd0ddc6e83": [["count", "plural", { "one": ["Requested stops for ", ["count"], " command"], "other": ["Requested stops for ", ["count"], " commands"] }]],
+  "e68ac3e03a63f0f8": [["count", "plural", { "one": ["Tried to stop ", ["count"], " command"], "other": ["Tried to stop ", ["count"], " commands"] }]],
   "328b1e587f408f21": [["count", "plural", { "one": ["Requested cancellation of ", ["count"], " task"], "other": ["Requested cancellation of ", ["count"], " tasks"] }]],
   "c50095df913abd54": [["count", "plural", { "one": ["Tried to cancel ", ["count"], " task"], "other": ["Tried to cancel ", ["count"], " tasks"] }]],
   "ce32588b5e8d5eac": [["count", "plural", { "one": ["Scheduled ", ["count"], " task"], "other": ["Scheduled ", ["count"], " tasks"] }]],
@@ -1404,6 +1406,7 @@
   "6a0a61799496d235": [["status", "select", { "completed": "Sent to a T3 thread", "declined": "Declined to send to a T3 thread", "failed": "Failed to send to a T3 thread", "inProgress": "Sending to a T3 thread", "other": "Sending to a T3 thread", "stopped": "Stopped sending to a T3 thread" }]],
   "3632732db1ce1416": [["status", "select", { "completed": "Waited for a T3 thread", "declined": "Declined to wait for a T3 thread", "failed": "Failed to wait for a T3 thread", "inProgress": "Waiting for a T3 thread", "other": "Waiting for a T3 thread", "stopped": "Stopped waiting for a T3 thread" }]],
   "f4dc2a76137673b2": [["status", "select", { "completed": "Requested a stop for a workflow", "declined": "Declined to stop a workflow", "failed": "Failed to stop a workflow", "inProgress": "Stopping a workflow", "other": "Stopping a workflow", "stopped": "Stopped stopping a workflow" }]],
+  "705a88d98a34182b": [["status", "select", { "completed": "Requested a stop for a command", "declined": "Declined to stop a command", "failed": "Failed to stop a command", "inProgress": "Stopping a command", "other": "Stopping a command", "stopped": "Stopped stopping a command" }]],
   "9570b80e9d58c1e2": [["status", "select", { "completed": "Updated background waits", "declined": "Declined to update background waits", "failed": "Failed to update background waits", "inProgress": "Updating background waits", "other": "Updating background waits", "stopped": "Stopped updating background waits" }]],
   "0f51af35ebc9e0b0": [
     ["status", "select", { "completed": "Requested an interrupt of a T3 thread", "declined": "Declined to interrupt a T3 thread", "failed": "Failed to interrupt a T3 thread", "inProgress": "Interrupting a T3 thread", "other": "Interrupting a T3 thread", "stopped": "Stopped interrupting a T3 thread" }]
@@ -1912,6 +1915,7 @@
   "a4ec28193a956093": "Send to a T3 thread",
   "aff5dac41c1f2c66": "Wait for a T3 thread",
   "6c0f36e93d8e8707": "Stop a workflow",
+  "d1ffd3b68665364b": "Stop a command",
   "ad9eee7524568002": "Update background waits",
   "19b48fcc52328f1a": "Interrupt a T3 thread",
   "c2df5bdda884d8bc": "Hand off thread to a git worktree",

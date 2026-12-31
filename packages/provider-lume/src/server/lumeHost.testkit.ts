@@ -3,11 +3,13 @@ import { connect, ConnectError } from "@repo/session-client";
 import {
   type AgentOpen,
   allScopes,
+  type CallRecord,
   type CatalogueModel,
   type CompactOptions,
   type CompactResult,
   type RecoverOutcome,
   type RoleCatalogue,
+  RUNNING_OUTPUT_BYTES,
   type RunningSelection,
   type SessionSelect,
   checkedEvents,
@@ -26,6 +28,8 @@ import { type Backend, serveConnection } from "@repo/wire/serve";
 import { FakeBackend } from "@repo/wire/testing";
 
 import type { LumeConnector } from "./connection.ts";
+
+const isOpenCall = ({ status }: CallRecord) => status === "running" || status === "waiting";
 
 /** Wakes the readers waiting for the log to grow. */
 class Feed {
@@ -114,6 +118,14 @@ export class TestLumeSession {
   readonly firstWithdraw = this.#withdraw.promise;
   readonly completions: Array<{ readonly wait: string; readonly value: Json }> = [];
   readonly cancels: Array<{ readonly call: string; readonly reason: string }> = [];
+  /** What each running tool Call wrote so far, by Call id. */
+  readonly #written = new Map<string, string>();
+  /** Set by a test: a secret the host masks where a Call's output is read. */
+  secret: { readonly text: string; readonly mask: string } | undefined;
+  /** The Calls clients read by id. */
+  readonly callReads: Array<string> = [];
+  /** Set by a test: reads of a Call answer once it resolves. */
+  callHold: Promise<void> | undefined;
   readonly compacts: Array<CompactOptions> = [];
   /** Set by a test: what a compaction answers, or the error it is refused with. */
   compactReply: CompactResult | Error = { status: "unsupported" };
@@ -146,6 +158,33 @@ export class TestLumeSession {
   write(write: (log: EventLog) => void): void {
     write(this.log);
     this.#feed.notify();
+  }
+
+  /** The running tool Call `call` writes `text`; without `live`, no reader is told it grew. */
+  print(item: string, call: string, text: string, live = true): void {
+    const id = `${item}/${call}`;
+    const written = (this.#written.get(id) ?? "") + text;
+    this.#written.set(id, written);
+    if (live) this.write((log) => log.output(item, call, Buffer.byteLength(written)));
+  }
+
+  /** The latest record of the tool Call `id`, with what it wrote while it runs. */
+  #call(id: string): CallRecord | undefined {
+    const logged = this.log.events.findLast(
+      (event): event is Extract<SessionEvent, { type: "call" }> =>
+        event.type === "call" && event.call.id === id,
+    );
+    const written = this.#written.get(id);
+    if (logged === undefined || !isOpenCall(logged.call) || written === undefined)
+      return logged?.call;
+    const all = Buffer.from(written);
+    let text = written;
+    if (all.length > RUNNING_OUTPUT_BYTES) {
+      const end = all.subarray(-RUNNING_OUTPUT_BYTES);
+      text = end.subarray(end.indexOf("\n") + 1).toString();
+    }
+    if (this.secret) text = text.replaceAll(this.secret.text, this.secret.mask);
+    return { ...logged.call, output: { text, bytes: all.length } };
   }
 
   /** The run of the input sent under `key` starts. */
@@ -427,13 +466,26 @@ export class TestLumeSession {
       },
       page: unsupported,
       running: async () => this.running,
-      calls: async () => [],
+      calls: async ({ id } = {}) => {
+        if (id === undefined) return [];
+        this.callReads.push(id);
+        this.#asks.notify();
+        await this.callHold;
+        const call = this.#call(id);
+        return call === undefined ? [] : [call];
+      },
       resolve: async () => "no-such-call",
       cancelCall: async (call, reason) => {
         this.cancels.push({ call, reason });
         const found = [...this.#asked].find(([, asked]) => `${asked.item}/${asked.call}` === call);
-        if (!found) return "no-such-call";
-        this.#settleAsked(found[0], { status: "cancelled" });
+        if (found) {
+          this.#settleAsked(found[0], { status: "cancelled" });
+          return "cancelled";
+        }
+        const record = this.#call(call);
+        if (record === undefined) return "no-such-call";
+        if (!isOpenCall(record)) return "already-settled";
+        this.write((log) => log.settle(record.run, record.local, { status: "cancelled" }));
         return "cancelled";
       },
       stop: async (reason) => {

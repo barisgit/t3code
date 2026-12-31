@@ -2458,3 +2458,145 @@ it.effect("item, timeline and transcript reads carry a running command's live ou
     }),
   );
 });
+
+it.effect("a Stop reaches only the commands and workflows its provider can stop", () => {
+  const providerSessionId = ProviderSessionId.make("session:commands");
+  const stopped: Array<string> = [];
+  let canStop = true;
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:commands");
+    const providerThread = makeProviderThread(
+      threadId,
+      ProviderThreadId.make("provider-thread:commands"),
+      now,
+      { providerSessionId },
+    );
+    const run = makeRun(threadId, RunId.make("run:commands"), now, {
+      status: "running",
+      providerThreadId: providerThread.id,
+    });
+    const workflowId = NodeId.make("workflow");
+    const command = (id: string, status: "running" | "completed") =>
+      makeTurnItem(threadId, TurnItemId.make(id), now, {
+        type: "command_execution",
+        runId: run.id,
+        providerThreadId: providerThread.id,
+        nativeItemRef: { driver, nativeId: `tool:${id}`, strength: "strong" },
+        ordinal: 1,
+        status,
+        title: "bash",
+        startedAt: now,
+        completedAt: status === "running" ? null : now,
+        input: "sleep 45",
+      });
+    yield* sink.write({
+      events: [
+        threadCreatedEvent(
+          "commands",
+          makeThread(threadId, now, { activeProviderThreadId: providerThread.id }),
+        ),
+        providerThreadUpdatedEvent("commands-provider-thread", providerThread),
+        runEvent("commands-run", "run.created", run),
+        turnItemUpdatedEvent("running", command("running", "running")),
+        turnItemUpdatedEvent("done", command("done", "completed")),
+        {
+          id: EventId.make("workflow"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: workflowId,
+            threadId,
+            runId: run.id,
+            parentNodeId: NodeId.make("parent-node"),
+            origin: "provider_native",
+            createdBy: "agent",
+            driver,
+            providerInstanceId: codexInstanceId,
+            providerThreadId: null,
+            childThreadId: null,
+            nativeTaskRef: { driver, nativeId: "workflow-task", strength: "strong" },
+            prompt: "Review",
+            title: null,
+            model: null,
+            status: "running",
+            workflow: { phases: [], agents: [] },
+            result: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+          },
+        },
+      ],
+    });
+    const stop = (id: string) => threads.stopCommand({ threadId, itemId: TurnItemId.make(id) });
+
+    expect((yield* Effect.flip(stop("running"))).reason).toBe("unavailable");
+    yield* sessions.open({
+      threadId,
+      providerSessionId,
+      modelSelection,
+      runtimePolicy: {
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      },
+    });
+    yield* stop("running");
+    expect(stopped).toEqual(["tool:running"]);
+    expect((yield* threads.getThreadProjection(threadId)).runs[0]?.status).toBe("running");
+
+    expect((yield* Effect.flip(stop("done"))).reason).toBe("not-running");
+    expect((yield* Effect.flip(stop("missing"))).reason).toBe("not-running");
+    // Naming another thread does not reach this one's command.
+    const elsewhere = ThreadId.make("thread:elsewhere");
+    yield* sink.write({ events: [threadCreatedEvent("elsewhere", makeThread(elsewhere, now))] });
+    const foreign = threads.stopCommand({
+      threadId: elsewhere,
+      itemId: TurnItemId.make("running"),
+    });
+    expect((yield* Effect.flip(foreign)).reason).toBe("not-running");
+    expect(stopped).toEqual(["tool:running"]);
+    const stopWorkflow = threads.stopWorkflow({ threadId, subagentId: workflowId });
+    yield* stopWorkflow;
+    expect(stopped).toEqual(["tool:running", "workflow-task"]);
+
+    canStop = false;
+    expect((yield* Effect.flip(stop("running"))).reason).toBe("unsupported");
+    expect((yield* Effect.flip(stopWorkflow)).reason).toBe("unsupported");
+    expect(stopped).toEqual(["tool:running", "workflow-task"]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      makeLayer({
+        adapters: [
+          {
+            ...makeStubAdapter(codexInstanceId),
+            openSession: () =>
+              Effect.map(DateTime.now, (now) => {
+                const session = makeProviderSession(providerSessionId, now);
+                return {
+                  instanceId: codexInstanceId,
+                  driver,
+                  providerSessionId,
+                  get providerSession() {
+                    const { capabilities } = session;
+                    const tools = { ...capabilities.tools, canStopCommands: canStop };
+                    const subagents = { ...capabilities.subagents, canStopWorkflows: canStop };
+                    return { ...session, capabilities: { ...capabilities, tools, subagents } };
+                  },
+                  events: Stream.never,
+                  stopTask: ({ taskId }: { readonly taskId: string }) =>
+                    Effect.sync(() => void stopped.push(taskId)),
+                } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
+              }),
+          },
+        ],
+      }),
+    ),
+  );
+});

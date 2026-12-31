@@ -3200,6 +3200,8 @@
   "82731a1fab71995a": [["count", "plural", { "one": ["Försökte avbryta ", ["count"], " tråd"], "other": ["Försökte avbryta ", ["count"], " trådar"] }]],
   "b86eb469cfb03009": [["count", "plural", { "one": ["Begärde stopp för ", ["count"], " arbetsflöde"], "other": ["Begärde stopp för ", ["count"], " arbetsflöden"] }]],
   "6dd742567b09bc91": [["count", "plural", { "one": ["Försökte stoppa ", ["count"], " arbetsflöde"], "other": ["Försökte stoppa ", ["count"], " arbetsflöden"] }]],
+  "30bc7abd0ddc6e83": [["count", "plural", { "one": ["Begärde stopp för ", ["count"], " kommando"], "other": ["Begärde stopp för ", ["count"], " kommandon"] }]],
+  "e68ac3e03a63f0f8": [["count", "plural", { "one": ["Försökte stoppa ", ["count"], " kommando"], "other": ["Försökte stoppa ", ["count"], " kommandon"] }]],
   "328b1e587f408f21": [["count", "plural", { "one": ["Begärde avbrytande av ", ["count"], " uppgift"], "other": ["Begärde avbrytande av ", ["count"], " uppgifter"] }]],
   "c50095df913abd54": [["count", "plural", { "one": ["Försökte avbryta ", ["count"], " uppgift"], "other": ["Försökte avbryta ", ["count"], " uppgifter"] }]],
   "ce32588b5e8d5eac": [["count", "plural", { "one": ["Schemalade ", ["count"], " uppgift"], "other": ["Schemalade ", ["count"], " uppgifter"] }]],
@@ -4461,6 +4463,7 @@
   "6a0a61799496d235": [["status", "select", { "completed": "Skickade till en T3-tråd", "declined": "Avböjde att skicka till en T3-tråd", "failed": "Kunde inte skicka till en T3-tråd", "inProgress": "Skickar till en T3-tråd", "other": "Skickar till en T3-tråd", "stopped": "Slutade skicka till en T3-tråd" }]],
   "3632732db1ce1416": [["status", "select", { "completed": "Väntade på en T3-tråd", "declined": "Avböjde att vänta på en T3-tråd", "failed": "Kunde inte vänta på en T3-tråd", "inProgress": "Väntar på en T3-tråd", "other": "Väntar på en T3-tråd", "stopped": "Slutade vänta på en T3-tråd" }]],
   "f4dc2a76137673b2": [["status", "select", { "completed": "Begärde stopp av ett arbetsflöde", "declined": "Avböjde att stoppa ett arbetsflöde", "failed": "Kunde inte stoppa ett arbetsflöde", "inProgress": "Stoppar ett arbetsflöde", "other": "Stoppar ett arbetsflöde", "stopped": "Avbröt stoppet av ett arbetsflöde" }]],
+  "705a88d98a34182b": [["status", "select", { "completed": "Begärde stopp av ett kommando", "declined": "Avböjde att stoppa ett kommando", "failed": "Kunde inte stoppa ett kommando", "inProgress": "Stoppar ett kommando", "other": "Stoppar ett kommando", "stopped": "Avbröt stoppet av ett kommando" }]],
   "9570b80e9d58c1e2": [
     ["status", "select", { "completed": "Uppdaterade bakgrundsväntan", "declined": "Avböjde att uppdatera bakgrundsväntan", "failed": "Kunde inte uppdatera bakgrundsväntan", "inProgress": "Uppdaterar bakgrundsväntan", "other": "Uppdaterar bakgrundsväntan", "stopped": "Slutade uppdatera bakgrundsväntan" }]
   ],
@@ -5134,6 +5137,7 @@
   "a4ec28193a956093": "Skicka till en T3-tråd",
   "aff5dac41c1f2c66": "Vänta på en T3-tråd",
   "6c0f36e93d8e8707": "Stoppa ett arbetsflöde",
+  "d1ffd3b68665364b": "Stoppa ett kommando",
   "ad9eee7524568002": "Uppdatera bakgrundsväntan",
   "19b48fcc52328f1a": "Avbryt en T3-tråd",
   "c2df5bdda884d8bc": "Lämna över tråden till en git-worktree",

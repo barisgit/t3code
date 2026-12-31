@@ -262,6 +262,8 @@
   "82731a1fab71995a": [["count", "plural", { "one": ["Tentative d’interruption de ", ["count"], " fil"], "other": ["Tentative d’interruption de ", ["count"], " fils"] }]],
   "b86eb469cfb03009": [["count", "plural", { "one": ["Arrêt demandé pour ", ["count"], " workflow"], "other": ["Arrêt demandé pour ", ["count"], " workflows"] }]],
   "6dd742567b09bc91": [["count", "plural", { "one": ["Tentative d’arrêt de ", ["count"], " workflow"], "other": ["Tentative d’arrêt de ", ["count"], " workflows"] }]],
+  "30bc7abd0ddc6e83": [["count", "plural", { "one": ["Arrêt demandé pour ", ["count"], " commande"], "other": ["Arrêt demandé pour ", ["count"], " commandes"] }]],
+  "e68ac3e03a63f0f8": [["count", "plural", { "one": ["Tentative d’arrêt de ", ["count"], " commande"], "other": ["Tentative d’arrêt de ", ["count"], " commandes"] }]],
   "328b1e587f408f21": [["count", "plural", { "one": ["Annulation demandée pour ", ["count"], " tâche"], "other": ["Annulation demandée pour ", ["count"], " tâches"] }]],
   "c50095df913abd54": [["count", "plural", { "one": ["Tentative d’annulation de ", ["count"], " tâche"], "other": ["Tentative d’annulation de ", ["count"], " tâches"] }]],
   "ce32588b5e8d5eac": [["count", "plural", { "one": [["count"], " tâche planifiée"], "other": [["count"], " tâches planifiées"] }]],
@@ -1529,6 +1531,7 @@
   "6a0a61799496d235": [["status", "select", { "completed": "Envoyé vers un fil T3", "declined": "Refus d’envoyer vers un fil T3", "failed": "Impossible d’envoyer vers un fil T3", "inProgress": "Envoi vers un fil T3", "other": "Envoi vers un fil T3", "stopped": "Arrêt de l’envoi vers un fil T3" }]],
   "3632732db1ce1416": [["status", "select", { "completed": "Fil T3 attendu", "declined": "Refus d’attendre un fil T3", "failed": "Impossible d’attendre un fil T3", "inProgress": "Attente d’un fil T3", "other": "Attente d’un fil T3", "stopped": "Arrêt de l’attente d’un fil T3" }]],
   "f4dc2a76137673b2": [["status", "select", { "completed": "Arrêt d’un workflow demandé", "declined": "Refus d’arrêter un workflow", "failed": "Impossible d’arrêter un workflow", "inProgress": "Arrêt d’un workflow", "other": "Arrêt d’un workflow", "stopped": "Interruption de l’arrêt d’un workflow" }]],
+  "705a88d98a34182b": [["status", "select", { "completed": "Arrêt d’une commande demandé", "declined": "Refus d’arrêter une commande", "failed": "Impossible d’arrêter une commande", "inProgress": "Arrêt d’une commande", "other": "Arrêt d’une commande", "stopped": "Interruption de l’arrêt d’une commande" }]],
   "9570b80e9d58c1e2": [
     [
       "status",
@@ -2414,6 +2417,7 @@
   "a4ec28193a956093": "Envoyer vers un fil T3",
   "aff5dac41c1f2c66": "Attendre un fil T3",
   "6c0f36e93d8e8707": "Arrêter un workflow",
+  "d1ffd3b68665364b": "Arrêter une commande",
   "ad9eee7524568002": "Mettre à jour les attentes en arrière-plan",
   "19b48fcc52328f1a": "Interrompre un fil T3",
   "c2df5bdda884d8bc": "Transférer le fil vers un worktree git",

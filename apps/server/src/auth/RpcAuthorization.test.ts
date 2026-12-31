@@ -86,6 +86,16 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("lets only a session that operates threads stop their work", () => {
+    for (const method of [
+      ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
+      ORCHESTRATION_V2_WS_METHODS.stopCommand,
+      ORCHESTRATION_V2_WS_METHODS.forceStopThread,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+  });
+
   it("still lets readers load settings the way installed Swift clients ask", () => {
     expect(requiredScopeForRpcMethod("server.getSettings")).toBe(AuthOrchestrationReadScope);
   });

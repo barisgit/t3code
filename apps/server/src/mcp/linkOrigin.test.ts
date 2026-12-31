@@ -459,6 +459,8 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       for (const [name, args] of [
         ["t3_thread_send", { message: "From the laptop." }],
         ["t3_thread_interrupt", {}],
+        ["t3_workflow_stop", { subagentId: "workflow" }],
+        ["t3_command_stop", { itemId: "command" }],
       ] as const) {
         const result = yield* call(laptop, name, {
           ...args,

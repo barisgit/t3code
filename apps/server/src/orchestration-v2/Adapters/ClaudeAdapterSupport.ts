@@ -120,6 +120,7 @@ export const ClaudeProviderCapabilities = {
     canWaitForSubagents: false,
     canCloseSubagents: false,
     canForkSubagentThread: false,
+    canStopWorkflows: true,
   },
   context: {
     acceptsSystemContext: true,

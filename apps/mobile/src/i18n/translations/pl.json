@@ -3209,6 +3209,8 @@
   "82731a1fab71995a": [["count", "plural", { "few": ["Próbowano przerwać ", ["count"], " wątki"], "many": ["Próbowano przerwać ", ["count"], " wątków"], "one": ["Próbowano przerwać ", ["count"], " wątek"], "other": ["Próbowano przerwać ", ["count"], " wątków"] }]],
   "b86eb469cfb03009": [["count", "plural", { "few": ["Zażądano zatrzymania ", ["count"], " workflowów"], "many": ["Zażądano zatrzymania ", ["count"], " workflowów"], "one": ["Zażądano zatrzymania ", ["count"], " workflowu"], "other": ["Zażądano zatrzymania ", ["count"], " workflowów"] }]],
   "6dd742567b09bc91": [["count", "plural", { "few": ["Próbowano zatrzymać ", ["count"], " workflowy"], "many": ["Próbowano zatrzymać ", ["count"], " workflowów"], "one": ["Próbowano zatrzymać ", ["count"], " workflow"], "other": ["Próbowano zatrzymać ", ["count"], " workflowów"] }]],
+  "30bc7abd0ddc6e83": [["count", "plural", { "few": ["Zażądano zatrzymania ", ["count"], " poleceń"], "many": ["Zażądano zatrzymania ", ["count"], " poleceń"], "one": ["Zażądano zatrzymania ", ["count"], " polecenia"], "other": ["Zażądano zatrzymania ", ["count"], " poleceń"] }]],
+  "e68ac3e03a63f0f8": [["count", "plural", { "few": ["Próbowano zatrzymać ", ["count"], " polecenia"], "many": ["Próbowano zatrzymać ", ["count"], " poleceń"], "one": ["Próbowano zatrzymać ", ["count"], " polecenie"], "other": ["Próbowano zatrzymać ", ["count"], " polecenia"] }]],
   "328b1e587f408f21": [["count", "plural", { "few": ["Zażądano anulowania ", ["count"], " zadań"], "many": ["Zażądano anulowania ", ["count"], " zadań"], "one": ["Zażądano anulowania ", ["count"], " zadania"], "other": ["Zażądano anulowania ", ["count"], " zadań"] }]],
   "c50095df913abd54": [["count", "plural", { "few": ["Próbowano anulować ", ["count"], " zadania"], "many": ["Próbowano anulować ", ["count"], " zadań"], "one": ["Próbowano anulować ", ["count"], " zadanie"], "other": ["Próbowano anulować ", ["count"], " zadań"] }]],
   "ce32588b5e8d5eac": [["count", "plural", { "few": ["Zaplanowano ", ["count"], " zadania"], "many": ["Zaplanowano ", ["count"], " zadań"], "one": ["Zaplanowano ", ["count"], " zadanie"], "other": ["Zaplanowano ", ["count"], " zadań"] }]],
@@ -4823,6 +4825,9 @@
   "6a0a61799496d235": [["status", "select", { "completed": "Wysłano do wątku T3", "declined": "Odmówiono wysłania do wątku T3", "failed": "Nie udało się wysłać do wątku T3", "inProgress": "Wysyłanie do wątku T3", "other": "Wysyłanie do wątku T3", "stopped": "Zatrzymano wysyłanie do wątku T3" }]],
   "3632732db1ce1416": [["status", "select", { "completed": "Oczekiwano na wątek T3", "declined": "Odmówiono oczekiwania na wątek T3", "failed": "Nie udało się doczekać na wątek T3", "inProgress": "Oczekiwanie na wątek T3", "other": "Oczekiwanie na wątek T3", "stopped": "Zatrzymano oczekiwanie na wątek T3" }]],
   "f4dc2a76137673b2": [["status", "select", { "completed": "Zażądano zatrzymania workflowa", "declined": "Odmówiono zatrzymania workflowa", "failed": "Nie udało się zatrzymać workflowa", "inProgress": "Zatrzymywanie workflowa", "other": "Zatrzymywanie workflowa", "stopped": "Zatrzymano zatrzymywanie workflowa" }]],
+  "705a88d98a34182b": [
+    ["status", "select", { "completed": "Zażądano zatrzymania polecenia", "declined": "Odrzucono żądanie zatrzymania polecenia", "failed": "Nie udało się zatrzymać polecenia", "inProgress": "Zatrzymywanie polecenia", "other": "Zatrzymywanie polecenia", "stopped": "Zatrzymano zatrzymywanie polecenia" }]
+  ],
   "9570b80e9d58c1e2": [
     [
       "status",
@@ -5743,6 +5748,7 @@
   "a4ec28193a956093": "Wyślij do wątku T3",
   "aff5dac41c1f2c66": "Czekaj na wątek T3",
   "6c0f36e93d8e8707": "Zatrzymaj workflowa",
+  "d1ffd3b68665364b": "Zatrzymaj polecenie",
   "ad9eee7524568002": "Zaktualizuj oczekiwania w tle",
   "19b48fcc52328f1a": "Przerwij wątek T3",
   "c2df5bdda884d8bc": "Przekaż wątek do worktree gita",

@@ -4,6 +4,7 @@ import * as Fiber from "effect/Fiber";
 
 import {
   isTerminal,
+  itemOf,
   layerTest,
   open,
   type Opened,
@@ -223,6 +224,120 @@ describe("lume background roster", () => {
         requestRuntimeRestart: true,
       });
       assert.equal(session.stops.length, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("cancels one released Call and leaves the others and the Session running", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { item, session } = yield* releasing(host, opened, { service: true });
+      yield* rosterWhere(opened, (tasks) => tasks.length === 2);
+
+      yield* opened.runtime.stopTask!({
+        providerThread: opened.providerThread,
+        taskId: `tool:${item}/s1`,
+      });
+      const left = yield* rosterWhere(opened, (tasks) => tasks.length === 1);
+      assert.equal(listed(left)[0]?.taskId, `tool:${item}/t1`);
+      assert.deepEqual([session.stops, session.aborted], [[], []]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("cancels a foreground Call and lets its run go on", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      session.write((log) => log.tool(item, "t1", "bash", { command: "sleep 45" }));
+      const running = yield* opened.takeEvent(itemOf("command_execution", "running"));
+      const stop = opened.runtime.stopTask!({
+        providerThread: opened.providerThread,
+        taskId: running.turnItem.nativeItemRef!.nativeId!,
+      });
+      yield* stop;
+      const cancelled = yield* opened.takeEvent(itemOf("command_execution"));
+      assert.deepEqual(
+        [cancelled.turnItem.id, cancelled.turnItem.status],
+        [running.turnItem.id, "interrupted"],
+      );
+      // The Call ended meanwhile, which is what the Stop asked for.
+      yield* stop;
+
+      session.write((log) => {
+        log.step(item, "c1", ["Went on."]);
+        log.end(item);
+      });
+      assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
+      assert.deepEqual([session.stops, session.aborted], [[], []]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("a Stop that races the command's end succeeds, and the row says how it ended", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      const stop = (call: string) =>
+        opened.runtime.stopTask!({
+          providerThread: opened.providerThread,
+          taskId: `tool:${item}/${call}`,
+        });
+      session.write((log) => log.tool(item, "t1", "bash", { command: "make" }));
+      yield* opened.takeEvent(itemOf("command_execution", "running"));
+      // T3 has not read the end when it asks.
+      session.write((log) => log.settle(item, "t1", { status: "done", value: 0, text: "made" }));
+      yield* stop("t1");
+      yield* opened.takeEvent(itemOf("command_execution", "completed"));
+
+      session.write((log) => log.tool(item, "t2", "bash", { command: "sleep 45" }));
+      yield* opened.takeEvent(itemOf("command_execution", "running"));
+      yield* Effect.all([stop("t2"), stop("t2")], { concurrency: "unbounded" });
+      yield* opened.takeEvent(itemOf("command_execution", "interrupted"));
+      session.write((log) => log.end(item));
+      const events = yield* opened.takeUntil(isTerminal);
+      assert.deepEqual(events.filter(itemOf("command_execution")), []);
+      assert.deepEqual([session.stops, session.aborted], [[], []]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("cancels a command that waits for an approval", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      session.write((log) => {
+        log.tool(item, "t1", "bash", { command: "rm -r build" });
+        log.misrecord(item, "t1", "waiting");
+      });
+      const { turnItem } = yield* opened.takeEvent(itemOf("command_execution", "running"));
+      yield* opened.runtime.stopTask!({
+        providerThread: opened.providerThread,
+        taskId: turnItem.nativeItemRef!.nativeId!,
+      });
+      const cancelled = yield* opened.takeEvent(itemOf("command_execution", "interrupted"));
+      assert.equal(cancelled.turnItem.id, turnItem.id);
+      assert.deepEqual([session.stops, session.aborted], [[], []]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("refuses to cancel a Call lume does not have", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { session } = yield* releasing(host, opened);
+      const refused = yield* opened.runtime.stopTask!({
+        providerThread: opened.providerThread,
+        taskId: "tool:gone/t1",
+      }).pipe(Effect.flip);
+      assert.include(refused.message, "no longer has this command");
+      assert.deepEqual([session.stops, session.aborted], [[], []]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });
