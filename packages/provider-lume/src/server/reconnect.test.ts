@@ -1141,9 +1141,8 @@ describe("lume writes after a reconnect", () => {
         {
           level: "warning",
           message:
-            "MCP servers skipped: docs, files\n\n" +
-            "docs: lume's own settings already use this name.\n" +
-            "files: lume could not use its configuration.",
+            "MCP servers skipped: docs (lume's own settings already use this name), " +
+            "files (lume could not use its configuration).",
         },
       ]);
       assert.deepEqual(yield* notices(2), []);
@@ -1155,13 +1154,23 @@ describe("lume writes after a reconnect", () => {
       host.extensionReply = refusal;
       assert.equal((yield* notices(4)).length, 1);
 
-      host.extensionHold = Promise.reject(new Error("docs-secret is wrong"));
+      host.extensionReply = { servers: refusal.servers.slice(0, 1) };
+      yield* offerMcp("lume", "Bearer one", { tools: userTools(DOCS, FILES) });
       assert.deepEqual(yield* notices(5), [
         {
           level: "warning",
+          message: "MCP server skipped: docs. Lume's own settings already use this name.",
+        },
+      ]);
+
+      yield* offerMcp("lume", "Bearer last", { tools: userTools(DOCS, FILES) });
+      host.extensionHold = Promise.reject(new Error("docs-secret is wrong"));
+      assert.deepEqual(yield* notices(6), [
+        {
+          level: "warning",
           message:
-            "MCP servers skipped: docs, files, t3-code\n\n" +
-            "lume did not take T3 Code's MCP servers. T3 Code offers them again with your next message.",
+            "MCP servers skipped: docs, files, t3-code. " +
+            "Lume did not take T3 Code's MCP servers. T3 Code offers them again with your next message.",
         },
       ]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),

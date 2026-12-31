@@ -40,25 +40,25 @@ export const offerKey = (sessionId: string, offer: ReturnType<typeof lumeClientS
 
 /** Why lume left a server out, by what its reason says. */
 const REFUSALS = [
-  ["The host configures a server with this id", "lume's own settings already use this name."],
-  ["Another client supplies this id", "another lume client uses this name for a different server."],
+  ["The host configures a server with this id", "lume's own settings already use this name"],
+  ["Another client supplies this id", "another lume client uses this name for a different server"],
   [
     "It holds an env:// or file:// reference",
-    "lume does not take env:// or file:// values from T3 Code.",
+    "lume does not take env:// or file:// values from T3 Code",
   ],
   [
     "Expected HTTPS or loopback HTTP",
-    "lume does not send headers over plain HTTP to another machine.",
+    "lume does not send headers over plain HTTP to another machine",
   ],
-  ["Its id is not valid", "lume does not accept this name."],
+  ["Its id is not valid", "lume does not accept this name"],
 ] as const;
 
 /** Text of T3's own: lume's reason can repeat an exception, and with it a credential. */
 const refusalText = (reason: string) =>
-  REFUSALS.find(([said]) => reason.includes(said))?.[1] ?? "lume could not use its configuration.";
+  REFUSALS.find(([said]) => reason.includes(said))?.[1] ?? "lume could not use its configuration";
 
-const skipped = (names: ReadonlyArray<string>, why: string) =>
-  `MCP servers skipped: ${names.join(", ")}\n\n${why}`;
+const skipped = (servers: ReadonlyArray<string>, why = "") =>
+  `MCP server${servers.length === 1 ? "" : "s"} skipped: ${servers.join(", ")}.${why && ` ${why}`}`;
 
 /** What the thread shows for the servers a `clientServers` answer leaves out, if any. */
 export const leftOutNotice = (answer: unknown): string | undefined => {
@@ -70,16 +70,16 @@ export const leftOutNotice = (answer: unknown): string | undefined => {
       ? [{ name: String(server.id), reason: refusalText(server.reason) }]
       : [],
   );
-  if (leftOut.length === 0) return undefined;
-  return skipped(
-    leftOut.map(({ name }) => name),
-    leftOut.map(({ name, reason }) => `${name}: ${reason}`).join("\n"),
-  );
+  const [first, ...others] = leftOut;
+  if (first === undefined) return undefined;
+  return others.length === 0
+    ? skipped([first.name], `${first.reason[0]!.toUpperCase()}${first.reason.slice(1)}.`)
+    : skipped(leftOut.map(({ name, reason }) => `${name} (${reason})`));
 };
 
 /** What the thread shows when lume took none of the offer. */
 export const notTakenNotice = ({ servers }: ReturnType<typeof lumeClientServers>) =>
   skipped(
     Object.keys(servers),
-    "lume did not take T3 Code's MCP servers. T3 Code offers them again with your next message.",
+    "Lume did not take T3 Code's MCP servers. T3 Code offers them again with your next message.",
   );
