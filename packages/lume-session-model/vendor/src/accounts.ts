@@ -35,6 +35,8 @@ export type AccountState = "ready" | "saved" | "needs-sign-in" | "signed-out";
 
 /** An account's preferences, the `accounts` settings owner's fields under `accounts.<id>`. */
 export interface AccountPreferences {
+	/** The name the user gave the account; absent while it has none of its own. */
+	readonly label?: string;
 	/** Positive; 1 when unset. Lower runs first. */
 	readonly priority: number;
 	/** Taken out of routing. */

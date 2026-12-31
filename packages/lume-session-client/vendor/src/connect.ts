@@ -229,8 +229,8 @@ class RemoteClient
 		};
 		this.actions = {
 			list: () => call(link, { op: "actions.list", args: [] }),
-			run: (name, input, options = {}): ActionRun => {
-				const { signal, ...sent } = options;
+			run: (name, input, { session, signal } = {}): ActionRun => {
+				const sent = session === undefined ? {} : { session };
 				const run = link.output({ op: "actions.run", args: [name, input, sent] }, signal);
 				// Read on demand, so a result nobody reads is never an unobserved rejection.
 				return {

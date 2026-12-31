@@ -257,10 +257,14 @@ const clientOps: {
 	async *"actions.list"({ id }, { backend, signal }) {
 		yield { id, value: json(await untilAborted(backend.actions.list(), signal)) };
 	},
-	async *"actions.run"({ id, args: [name, input, options] }, { backend, reach, signal, ended }) {
+	async *"actions.run"(
+		{ id, args: [name, input, options] },
+		{ backend, principal, reach, signal, ended },
+	) {
 		if (options?.session !== undefined && !(await reach(options.session)))
 			return yield refused(id, options.session);
 		const run = backend.actions.run(name, input, {
+			relay: { confined: principal.sessions !== "all" },
 			...(options?.session === undefined ? {} : { session: options.session }),
 			signal,
 		});

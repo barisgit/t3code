@@ -201,7 +201,12 @@ export interface Client {
 		run(
 			name: string,
 			input: Json,
-			options?: { readonly session?: string; readonly signal?: AbortSignal },
+			options?: {
+				readonly session?: string;
+				readonly signal?: AbortSignal;
+				/** In process only: the server supplies its peer's reach. */
+				readonly relay?: Pick<ClientRelay, "confined">;
+			},
 		): ActionRun;
 	};
 	/** The extension operations and events this client reaches; a host without extensions has none. */
