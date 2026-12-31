@@ -90,8 +90,8 @@ fails, open the command palette and select **Restart agent session**, or start a
 
 A server stops soon after the agent that used it disconnects, or after about ten minutes if T3 Code
 can't tell, and starts again on the next call. Changing or switching off a server stops it in open sessions too.
-Codex picks up changes to servers in **Settings → Tools** on your next message in the same thread.
-If the thread has background work, Codex waits until the first new message after that work finishes.
+Codex and lume pick up changes to servers in **Settings → Tools** on your next message in the same thread.
+If the thread has background work, they wait until the first new message after that work finishes.
 For other agents, select **Restart agent session** if the change hasn't taken effect.
 
 An OpenCode 2 server set by URL starts command servers itself, with every session, and Codex starts
@@ -110,7 +110,7 @@ Set `"enabled": false` on a server to switch it off without removing it. The nam
 `t3-code-direct` are taken by T3 Code's own servers.
 
 These servers come on top of the ones each agent loads from its own config, which T3 Code never
-edits. Claude, Codex, Grok Build, OpenCode, GitHub Copilot and the ACP agents (such as Kiro and Antigravity) get
+edits. Claude, Codex, Grok Build, OpenCode, GitHub Copilot, lume and the ACP agents (such as Kiro and Antigravity) get
 them. An ACP agent that doesn't support URL servers gets only the command ones, plus the servers
 T3 Code signed in to through the MCP gateway. OpenCode 1.x gets
 them only when T3 Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't

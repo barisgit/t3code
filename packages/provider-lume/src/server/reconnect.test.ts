@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { RemoteError } from "@repo/wire";
+import type { ResolvedMcpServer } from "@t3tools/contracts/agentTools";
 import { EnvironmentId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
@@ -9,6 +10,10 @@ import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
+import type {
+  McpProviderSessionConfig,
+  McpProviderSessionTools,
+} from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type { ProviderAdapterError } from "@t3tools/provider-core/server/ProviderAdapter";
 import {
@@ -20,6 +25,7 @@ import {
   itemOf,
   layerTest,
   open,
+  runtimePolicy,
   type Opened,
   runClock,
   runIdOf,
@@ -37,7 +43,11 @@ const reconnect = Effect.fnUntraced(function* (host: TestLumeHost, opened: Opene
   yield* opened.takeEvent(itemOf("assistant_message"));
 });
 
-const offerMcp = Effect.fnUntraced(function* (instance = "lume", authorization = "Bearer test") {
+const offerMcp = Effect.fnUntraced(function* (
+  instance = "lume",
+  authorization = "Bearer test",
+  extra: Partial<McpProviderSessionConfig> = {},
+) {
   const sessions = yield* McpProviderSessions.McpProviderSessions;
   yield* sessions.set({
     environmentId: EnvironmentId.make("environment-test"),
@@ -47,8 +57,49 @@ const offerMcp = Effect.fnUntraced(function* (instance = "lume", authorization =
     endpoint: "http://127.0.0.1:1/mcp",
     authorizationHeader: authorization,
     browserToolsAvailable: false,
+    ...extra,
   });
 });
+
+const userTools = (...servers: McpProviderSessionTools["servers"]): McpProviderSessionTools => ({
+  servers,
+  disabledSkills: [],
+  fingerprint: JSON.stringify(servers),
+});
+const DOCS: ResolvedMcpServer = {
+  name: "docs",
+  transport: {
+    type: "http",
+    url: "https://docs.test/mcp",
+    headers: [{ name: "X-Key", value: "docs-secret", sensitive: true }],
+  },
+};
+const FILES: ResolvedMcpServer = {
+  name: "files",
+  transport: {
+    type: "stdio",
+    command: "files-mcp",
+    args: ["--root", "."],
+    env: [{ name: "TOKEN", value: "files-secret", sensitive: true }],
+  },
+};
+const T3_OFFERED = {
+  transport: "http",
+  url: "http://127.0.0.1:1/mcp",
+  headers: { Authorization: "Bearer test" },
+};
+const DOCS_OFFERED = {
+  transport: "http",
+  url: "https://docs.test/mcp",
+  headers: { "X-Key": "docs-secret" },
+};
+const FILES_OFFERED = {
+  transport: "stdio",
+  command: "files-mcp",
+  args: ["--root", "."],
+  env: { TOKEN: "files-secret" },
+};
+const offeredServers = (host: TestLumeHost) => host.extensionCalls.map(({ input }) => input);
 
 /**
  * A T3 whose first turn a restart cuts off as `body` leaves it, and what the next T3 has stored of
@@ -685,6 +736,125 @@ describe("lume writes after a reconnect", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("offers the user's servers beside T3's, all of them again to a new Client", () =>
+    Effect.gen(function* () {
+      yield* offerMcp("lume", "Bearer test", { tools: userTools(DOCS, FILES) });
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened);
+      const all = {
+        servers: { docs: DOCS_OFFERED, files: FILES_OFFERED, "t3-code": T3_OFFERED },
+      };
+      assert.deepEqual(offeredServers(host), [all]);
+      yield* reconnect(host, opened, host.session().start(key));
+      yield* Effect.promise(() => host.extensionCallsReach(2));
+      assert.deepEqual(offeredServers(host), [all, all]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("offers command servers at the address T3 starts them from", () =>
+    Effect.gen(function* () {
+      const hosts: Array<unknown> = [];
+      yield* offerMcp("lume", "Bearer test", {
+        tools: userTools(FILES),
+        relayCommands: (session, commandHost) => {
+          hosts.push(commandHost);
+          return Effect.succeed({ ...session, tools: userTools({ ...DOCS, name: FILES.name }) });
+        },
+      });
+      const host = new TestLumeHost();
+      yield* open(host);
+      assert.deepEqual(offeredServers(host), [
+        { servers: { files: DOCS_OFFERED, "t3-code": T3_OFFERED } },
+      ]);
+      assert.deepEqual(hosts, [{ agent: "lume", cwd: "/workspace", environment: {} }]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("offers changed servers with the next message, once background work ended", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      let configured = userTools(DOCS);
+      yield* offerMcp("lume", "Bearer test", {
+        tools: configured,
+        refreshGatewayTools: () =>
+          Effect.gen(function* () {
+            const updated = { ...(yield* sessions.read(THREAD_ID))!, tools: configured };
+            yield* sessions.set(updated);
+            return updated;
+          }),
+      });
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const turn = Effect.fnUntraced(function* (ordinal: number, background = false) {
+        const { key } = yield* sendTurn(host, opened, ordinal);
+        const item = host.session().start(key);
+        host.session().write((log) => {
+          if (background) {
+            log.tool(item, "t1", "call_mcp", { tool: "docs/build" });
+            log.release(item, "t1");
+          }
+          log.end(item);
+        });
+        yield* opened.takeEvent(isTerminal);
+        return item;
+      });
+      const busy = yield* turn(1, true);
+      configured = userTools(FILES);
+      yield* turn(2);
+      assert.equal(host.extensionCalls.length, 1);
+
+      host
+        .session()
+        .write((log) => log.settle(busy, "t1", { status: "done", value: 0, text: "built" }));
+      yield* opened.takeEvent(
+        (event): event is Extract<Event, { type: "provider_thread.updated" }> =>
+          event.type === "provider_thread.updated" &&
+          event.providerThread.pendingBackgroundTasks?.length === 0,
+      );
+      yield* turn(3);
+      yield* turn(4);
+      assert.deepEqual(offeredServers(host).slice(1), [
+        { servers: { files: FILES_OFFERED, "t3-code": T3_OFFERED } },
+      ]);
+
+      configured = userTools();
+      yield* turn(5);
+      assert.deepEqual(offeredServers(host).slice(2), [{ servers: { "t3-code": T3_OFFERED } }]);
+
+      // A set lume took only in part has replaced the one before, which is offered again.
+      host.extensionReply = { servers: [{ id: "docs", reason: "Not reachable." }] };
+      configured = userTools(DOCS);
+      yield* turn(6);
+      host.extensionReply = { servers: [] };
+      configured = userTools();
+      yield* turn(7);
+      assert.deepEqual(offeredServers(host).slice(3), [
+        { servers: { docs: DOCS_OFFERED, "t3-code": T3_OFFERED } },
+        { servers: { "t3-code": T3_OFFERED } },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("offers the servers to the Session that replaces the thread's", () =>
+    Effect.gen(function* () {
+      yield* offerMcp();
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      yield* opened.runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: { instanceId: INSTANCE_ID, model: "default" },
+        runtimePolicy,
+        existingProviderThread: opened.providerThread,
+        forceNewNativeThread: true,
+      });
+      assert.deepEqual(
+        host.extensionCalls.map(({ session }) => session),
+        ["session-1", "session-2"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("projects and closes while lume has not answered the MCP re-offer", () =>
     Effect.gen(function* () {
       yield* offerMcp();
@@ -699,20 +869,31 @@ describe("lume writes after a reconnect", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("warns when lume leaves T3's MCP server out", () => {
+  it.effect("warns of a server lume leaves out, without its credentials, and runs the turn", () => {
     const warnings: Array<string> = [];
     const logger = Logger.make(({ message }) => {
       warnings.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
     });
     return Effect.gen(function* () {
-      yield* offerMcp();
+      yield* offerMcp("lume", "Bearer test-secret", { tools: userTools(DOCS, FILES) });
       const host = new TestLumeHost();
-      host.extensionReply = { servers: [{ id: "t3-code", reason: "Not reachable." }] };
-      yield* open(host);
+      host.extensionReply = {
+        servers: [
+          { id: "docs", reason: "The host configures a server with this id." },
+          { id: "files", served: true },
+          { id: "t3-code", served: true },
+        ],
+      };
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened);
+      const item = host.session().start(key);
+      host.session().write((log) => log.end(item));
+      assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
       assert.isTrue(
-        warnings.some((warning) => /t3-code: Not reachable\./.test(warning)),
+        warnings.some((warning) => /docs: The host configures/.test(warning)),
         warnings.join("\n"),
       );
+      assert.notMatch(warnings.join("\n"), /secret/);
     }).pipe(
       Effect.scoped,
       Effect.provide(Layer.merge(layerTest, Logger.layer([logger], { mergeWithExisting: false }))),

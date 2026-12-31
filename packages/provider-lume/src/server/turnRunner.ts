@@ -58,7 +58,7 @@ export interface LumeTurnRunnerContext extends Pick<
   readonly records: LumeRecords;
   /** The Session's roster of background Calls, which the thread lists. */
   readonly background: LumeBackground;
-  readonly registration: Pick<LumeRegistration, "attachment" | "session" | "valid">;
+  readonly registration: Pick<LumeRegistration, "attachment" | "refreshMcp" | "session" | "valid">;
   readonly waits: Pick<LumeWaits, "apply">;
   /** The message a wake's continuation run carries, stable for the run it adopts. */
   readonly wakeMessageId: (wake: string) => MessageId;
@@ -753,6 +753,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     let model: string | undefined;
     const focus = lumeCompactFocus(turnInput.message);
     if (!continuation && adopted === undefined) {
+      // New gateway routes end the MCP calls background work still waits on.
+      if (lingering.size === 0) yield* registration.refreshMcp(turnInput.appThread);
       // A role picked with this message decides which skills it can name.
       model = yield* context.select(turnInput);
       if (model !== undefined) records.setModel(model);

@@ -134,7 +134,7 @@ export const LumeProviderCapabilitiesV2 = {
     emitsToolStarted: true,
     emitsToolCompleted: true,
     emitsToolOutput: true,
-    supportsMcpTools: false,
+    supportsMcpTools: true,
     supportsDynamicToolCallbacks: false,
   },
   approvals: {
@@ -417,6 +417,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         providerSessionId: input.providerSessionId,
         initialNativeThreadId: input.initialNativeThreadId,
         cwd,
+        environment: options.environment,
         eventPermit,
         link: shared,
         // The thread's tools are another provider's while the thread is on that one.
@@ -536,7 +537,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       });
 
       // A link waiting out a retry resumes the watch on its own; only a refused one ends the turn.
-      // A link that opens on a new Client gets T3's MCP server for the Session again.
+      // A link that opens on a new Client gets the MCP servers for the Session again.
       const offLink = shared.link.link.subscribe(() => {
         const state = shared.link.link.view;
         if (closed) return;

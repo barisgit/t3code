@@ -77,7 +77,13 @@ runs on the session's current choice.
 - If the connection to lume drops, T3 Code reconnects and the running turn continues where lume
   is; the turn fails only when lume cannot be reached again.
 - Token usage shows what lume recorded for each turn.
-- T3 Code offers its MCP tools to the session; lume owns tool execution.
+- T3 Code offers its MCP tools and the servers from [**Settings → Tools**](./tools.md) to the
+  session, beside the servers lume loads from its own settings; lume owns tool execution. A changed
+  server reaches the session with your next message, or once background work ends.
+- lume refuses a server whose name its own settings already use, one with an `env://` or `file://`
+  value, and one that sends headers over plain HTTP to another machine. The thread runs without
+  that server, and the T3 Code server log says why. The session has these servers only while T3 Code
+  is connected, and agents lume starts itself do not get them.
 - Questions lume's `ask` tool opens appear as T3 Code question forms. Answering sends the answers
   to lume; dismissing cancels the question. After T3 Code restarts, a running turn that goes on
   shows its question again to answer. When the turn does not go on, the question can only be
