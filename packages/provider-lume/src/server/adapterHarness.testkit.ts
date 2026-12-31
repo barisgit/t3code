@@ -173,6 +173,8 @@ type TurnOptions = {
   /** The run a restart cut off, which this turn continues. */
   readonly restarts?: RunId;
   readonly offer?: ProviderAdapter.ProviderAdapterTurnInput["onPromptOffer"];
+  readonly attachments?: ProviderAdapter.ProviderAdapterTurnMessage["attachments"];
+  readonly workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"];
   readonly text?: string;
   readonly inlineContextLength?: number;
 };
@@ -198,7 +200,7 @@ export const startTurn = Effect.fnUntraced(function* (
         ? {
             messageId: MessageId.make(`message:lume:${ordinal}`),
             text: options.text ?? "Hello lume",
-            attachments: [],
+            attachments: options.attachments ?? [],
             createdBy: "user",
             creationSource: "web",
           }
@@ -216,7 +218,7 @@ export const startTurn = Effect.fnUntraced(function* (
     ...(options.previous === undefined ? {} : { previousSelection: options.previous }),
     ...(options.restarts === undefined ? {} : { restartContinuationOfRunId: options.restarts }),
     ...(options.offer === undefined ? {} : { onPromptOffer: options.offer }),
-    runtimePolicy,
+    runtimePolicy: { ...runtimePolicy, workspace: options.workspace },
   });
 });
 

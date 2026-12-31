@@ -1,11 +1,13 @@
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import { recordedAt } from "@repo/transcript/testing";
 import { RemoteError } from "@repo/wire";
-import { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { ProviderAdapterTurnStartError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import { ProviderHost } from "@t3tools/provider-core/server/ProviderHost";
+import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 
@@ -30,6 +32,90 @@ import { TestLumeHost } from "./lumeHost.testkit.ts";
 const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
 
 describe("LumeAdapterV2", () => {
+  it.effect("lists the turn's workspace folders without changing the checkout", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      yield* sendTurn(host, opened, 1, {
+        workspace: {
+          folders: [
+            { name: "app", path: "/workspace", isGitRepository: true },
+            { name: "notes", path: "/notes", isGitRepository: false },
+          ],
+          extraRoots: ["/notes"],
+        },
+      });
+      const [, instructions] = inputTexts(host.session().sends[0]!.input);
+      assert.include(instructions, "Your working directory: /workspace");
+      assert.include(instructions, "app (Git repository): /workspace");
+      assert.include(instructions, "notes (folder): /notes");
+      assert.deepEqual(host.opens, [{ checkout: { folder: "/workspace" } }]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("sends images as parts and files as paths, including when steering", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      const image = {
+        type: "image",
+        id: "shot",
+        name: "shot.png",
+        mimeType: "image/jpeg",
+        sizeBytes: 68,
+      } as const;
+      const file = {
+        type: "file",
+        id: "notes",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 4,
+      } as const;
+      const provider = yield* ProviderHost;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFile(provider.resolveAttachmentPath(image)!, Buffer.from(png, "base64"));
+      const { key, providerTurn } = yield* sendTurn(host, opened, 1, {
+        text: "Review",
+        attachments: [image, file],
+      });
+      const session = host.session();
+      session.start(key);
+      yield* opened.runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: runIdOf(1),
+        providerThread: opened.providerThread,
+        providerTurnId: providerTurn.id,
+        message: {
+          messageId: MessageId.make("message:steer"),
+          text: "Look again",
+          attachments: [image],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const part = {
+        type: "image",
+        url: `data:image/png;base64,${png}`,
+        mediaType: "image/png",
+      };
+      expect(session.sends[0]!.input).toMatchObject({
+        content: [
+          {
+            type: "text",
+            text: `Review\n\n[Attached file "notes.txt" is saved at: ${provider.resolveAttachmentPath(file)}]`,
+          },
+          part,
+          { type: "text", text: expect.stringContaining("<runtime_info>") },
+        ],
+      });
+      assert.deepInclude(session.sends[1]!.input, {
+        content: [{ type: "text", text: "Look again" }, part],
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect(
     "opens a new Session in the project's checkout and reopens the one a thread names",
     () =>
