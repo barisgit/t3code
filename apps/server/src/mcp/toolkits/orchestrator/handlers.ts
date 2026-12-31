@@ -1,4 +1,8 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type {
+  OrchestrationV2StopCommandError,
+  OrchestrationV2StopWorkflowError,
+} from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -22,6 +26,15 @@ const UNMATCHED_WAIT_CODES = {
   never_listed: "task_not_found_never_listed",
   foreground_subagent: "task_owned_by_foreground_subagent",
 } as const;
+
+const stopFailure = (cause: OrchestrationV2StopWorkflowError | OrchestrationV2StopCommandError) =>
+  new OrchestratorMcpFailure({
+    code:
+      cause.reason === "unavailable" || cause.reason === "stop-failed"
+        ? "orchestration_error"
+        : "invalid_request",
+    message: cause.message,
+  });
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -57,19 +70,15 @@ const handlers = {
     (input) =>
       Effect.gen(function* () {
         const { threads } = yield* readCaller();
-        return yield* threads.stopWorkflow(input).pipe(
-          Effect.as({}),
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorMcpFailure({
-                code:
-                  cause.reason === "unavailable" || cause.reason === "stop-failed"
-                    ? "orchestration_error"
-                    : "invalid_request",
-                message: cause.message,
-              }),
-          ),
-        );
+        return yield* threads.stopWorkflow(input).pipe(Effect.as({}), Effect.mapError(stopFailure));
+      }),
+  ),
+  t3_command_stop: McpToolAccess.writesThreads(
+    (input) => [input.threadId],
+    (input) =>
+      Effect.gen(function* () {
+        const { threads } = yield* readCaller();
+        return yield* threads.stopCommand(input).pipe(Effect.as({}), Effect.mapError(stopFailure));
       }),
   ),
   // Claude can start a turn by itself before T3 starts its run, so a live-run check would refuse the mark.

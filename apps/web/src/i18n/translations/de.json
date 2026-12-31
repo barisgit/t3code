@@ -262,6 +262,8 @@
   "82731a1fab71995a": [["count", "plural", { "one": ["Versucht, ", ["count"], " Thread zu unterbrechen"], "other": ["Versucht, ", ["count"], " Threads zu unterbrechen"] }]],
   "b86eb469cfb03009": [["count", "plural", { "one": ["Stopp für ", ["count"], " Workflow angefordert"], "other": ["Stopp für ", ["count"], " Workflows angefordert"] }]],
   "6dd742567b09bc91": [["count", "plural", { "one": ["Versucht, ", ["count"], " Workflow zu stoppen"], "other": ["Versucht, ", ["count"], " Workflows zu stoppen"] }]],
+  "30bc7abd0ddc6e83": [["count", "plural", { "one": ["Stopp für ", ["count"], " Befehl angefordert"], "other": ["Stopp für ", ["count"], " Befehle angefordert"] }]],
+  "e68ac3e03a63f0f8": [["count", "plural", { "one": ["Versucht, ", ["count"], " Befehl zu stoppen"], "other": ["Versucht, ", ["count"], " Befehle zu stoppen"] }]],
   "328b1e587f408f21": [["count", "plural", { "one": ["Abbruch von ", ["count"], " Aufgabe angefordert"], "other": ["Abbruch von ", ["count"], " Aufgaben angefordert"] }]],
   "c50095df913abd54": [["count", "plural", { "one": ["Versucht, ", ["count"], " Aufgabe abzubrechen"], "other": ["Versucht, ", ["count"], " Aufgaben abzubrechen"] }]],
   "ce32588b5e8d5eac": [["count", "plural", { "one": [["count"], " Aufgabe geplant"], "other": [["count"], " Aufgaben geplant"] }]],
@@ -1637,6 +1639,7 @@
   "f4dc2a76137673b2": [
     ["status", "select", { "completed": "Stopp eines Workflows angefordert", "declined": "Stoppen eines Workflows abgelehnt", "failed": "Workflow konnte nicht gestoppt werden", "inProgress": "Workflow wird gestoppt", "other": "Workflow wird gestoppt", "stopped": "Stoppen eines Workflows abgebrochen" }]
   ],
+  "705a88d98a34182b": [["status", "select", { "completed": "Stopp eines Befehls angefordert", "declined": "Stoppen eines Befehls abgelehnt", "failed": "Befehl konnte nicht gestoppt werden", "inProgress": "Befehl wird gestoppt", "other": "Befehl wird gestoppt", "stopped": "Stoppen eines Befehls abgebrochen" }]],
   "9570b80e9d58c1e2": [
     [
       "status",
@@ -2500,6 +2503,7 @@
   "a4ec28193a956093": "An einen T3-Thread senden",
   "aff5dac41c1f2c66": "Auf einen T3-Thread warten",
   "6c0f36e93d8e8707": "Workflow stoppen",
+  "d1ffd3b68665364b": "Befehl stoppen",
   "ad9eee7524568002": "Hintergrund-Wartevorgänge aktualisieren",
   "19b48fcc52328f1a": "T3-Thread unterbrechen",
   "c2df5bdda884d8bc": "Thread an einen Git-Worktree übergeben",

@@ -21,6 +21,10 @@ import {
   type OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ProviderCapabilities,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2StopCommandInput,
   type OrchestrationV2StopWorkflowInput,
   type OrchestrationV2ForceStopThreadInput,
   type OrchestrationV2ForceStopThreadResult,
@@ -41,6 +45,7 @@ import {
   isDelegatedAppThread,
   isListedThreadLineage,
   isOrchestrationV2WorkActive,
+  OrchestrationV2StopCommandError,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
 } from "@t3tools/contracts/orchestrationV2";
@@ -661,6 +666,10 @@ export interface ThreadManagementServiceShape {
   readonly stopWorkflow: (
     input: OrchestrationV2StopWorkflowInput,
   ) => Effect.Effect<void, OrchestrationV2StopWorkflowError>;
+  /** Stops one running command; its turn and the thread's other work go on. */
+  readonly stopCommand: (
+    input: OrchestrationV2StopCommandInput,
+  ) => Effect.Effect<void, OrchestrationV2StopCommandError>;
   /**
    * Kills the thread's agent for a provider that no longer responds, then ends
    * its turn as interrupted. Never kills a process other working threads share.
@@ -2496,40 +2505,62 @@ const make = Effect.gen(function* () {
       ),
   );
 
+  /** Fails for a deleted thread, or one that runs above the caller's modes. */
+  const assertTaskStoppable = Effect.fnUntraced(function* <E>(
+    thread: OrchestrationV2AppThread,
+    unavailable: () => E,
+  ) {
+    if (thread.deletedAt !== null) return yield* Effect.fail(unavailable());
+    // Check mode limits under the lock so users cannot raise modes between validation and Stop.
+    const limit = yield* DispatchModeLimit;
+    const exceeded = limit === undefined ? undefined : exceededDispatchModeLimit(limit, thread);
+    if (limit === undefined || exceeded === undefined) return;
+    if (limit.refused !== undefined) {
+      yield* Ref.set(limit.refused, {
+        threadId: thread.id,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        mode: exceeded,
+      });
+    }
+    return yield* Effect.fail(unavailable());
+  });
+
+  /** Stops `taskId` in the live session of `providerThread`, if its provider `canStop` it. */
+  const stopProviderTask = Effect.fnUntraced(function* <E>(input: {
+    readonly providerThread: OrchestrationV2ProviderThread | undefined;
+    readonly taskId: string | null | undefined;
+    readonly canStop: (capabilities: OrchestrationV2ProviderCapabilities) => boolean | undefined;
+    readonly fail: (reason: "unsupported" | "unavailable" | "stop-failed", cause?: unknown) => E;
+  }) {
+    const { providerThread, taskId, fail } = input;
+    if (providerThread?.providerSessionId == null || !taskId)
+      return yield* Effect.fail(fail("unavailable"));
+    const runtime = yield* sessions
+      .get(providerThread.providerSessionId)
+      .pipe(Effect.mapError((cause) => fail("unavailable", cause)));
+    if (Option.isNone(runtime)) return yield* Effect.fail(fail("unavailable"));
+    const { stopTask, providerSession } = runtime.value;
+    if (stopTask === undefined || input.canStop(providerSession.capabilities) !== true)
+      return yield* Effect.fail(fail("unsupported"));
+    // Bounded so a provider that never answers cannot hold the thread lock.
+    yield* stopTask({ providerThread, taskId }).pipe(
+      Effect.timeout("15 seconds"),
+      Effect.mapError((cause) => fail("stop-failed", cause)),
+    );
+  });
+
   const stopWorkflow: ThreadManagementServiceShape["stopWorkflow"] = Effect.fn(
     "ThreadManagementService.stopWorkflow",
   )(
     function* (input) {
-      const readUnavailable = <A, E>(effect: Effect.Effect<A, E>) =>
-        effect.pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable", cause }),
-          ),
-        );
-      const records = yield* readUnavailable(
-        orchestrator.getThreadRecords(input.threadId, ["subagents"], {
-          subagentIds: [input.subagentId],
-        }),
-      );
-      if (records.thread.deletedAt !== null) {
-        return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable" });
-      }
-      // Check mode limits under the lock so users cannot raise modes between validation and Stop.
-      const limit = yield* DispatchModeLimit;
-      const exceeded =
-        limit === undefined ? undefined : exceededDispatchModeLimit(limit, records.thread);
-      if (limit !== undefined && exceeded !== undefined) {
-        if (limit.refused !== undefined) {
-          yield* Ref.set(limit.refused, {
-            threadId: input.threadId,
-            runtimeMode: records.thread.runtimeMode,
-            interactionMode: records.thread.interactionMode,
-            mode: exceeded,
-          });
-        }
-        return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable" });
-      }
+      const fail = (reason: OrchestrationV2StopWorkflowError["reason"], cause?: unknown) =>
+        new OrchestrationV2StopWorkflowError({ ...input, reason, cause });
+      const readUnavailable = Effect.mapError((cause: unknown) => fail("unavailable", cause));
+      const records = yield* orchestrator
+        .getThreadRecords(input.threadId, ["subagents"], { subagentIds: [input.subagentId] })
+        .pipe(readUnavailable);
+      yield* assertTaskStoppable(records.thread, () => fail("unavailable"));
       const task = records.subagents.find((candidate) => candidate.id === input.subagentId);
       if (
         task === undefined ||
@@ -2537,63 +2568,71 @@ const make = Effect.gen(function* () {
         task.workflow === undefined ||
         task.status !== "running"
       ) {
-        return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "not-running" });
+        return yield* fail("not-running");
       }
-      if (task.origin !== "provider_native" || task.driver !== "claudeAgent") {
-        return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "unsupported" });
-      }
+      if (task.origin !== "provider_native") return yield* fail("unsupported");
       const runs =
         task.providerThreadId === null && task.runId !== null
-          ? (yield* readUnavailable(
-              orchestrator.getThreadRecords(input.threadId, ["runs"], { runIds: [task.runId] }),
-            )).runs
+          ? (yield* orchestrator
+              .getThreadRecords(input.threadId, ["runs"], { runIds: [task.runId] })
+              .pipe(readUnavailable)).runs
           : [];
       const providerThreadId = task.providerThreadId ?? runs[0]?.providerThreadId;
       const providerThreads =
         providerThreadId == null
           ? []
-          : (yield* readUnavailable(
-              orchestrator.getThreadRecords(input.threadId, ["providerThreads"], {
+          : (yield* orchestrator
+              .getThreadRecords(input.threadId, ["providerThreads"], {
                 providerThreadIds: [providerThreadId],
-              }),
-            )).providerThreads;
-      const providerThread = providerThreads.find(
-        (candidate) =>
-          candidate.id === providerThreadId &&
-          candidate.appThreadId === input.threadId &&
-          candidate.providerInstanceId === task.providerInstanceId &&
-          candidate.driver === task.driver,
-      );
-      const taskId = task.nativeTaskRef?.nativeId;
-      if (providerThread?.providerSessionId == null || taskId == null || taskId.length === 0) {
-        return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable" });
-      }
-      const runtime = yield* sessions
-        .get(providerThread.providerSessionId)
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable", cause }),
-          ),
-        );
-      if (Option.isNone(runtime)) {
-        return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable" });
-      }
-      if (runtime.value.stopTask === undefined) {
-        return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "unsupported" });
-      }
-      // Bounded so a provider that never answers cannot hold the thread lock.
-      yield* runtime.value.stopTask({ providerThread, taskId }).pipe(
-        Effect.timeout("15 seconds"),
-        Effect.mapError(
-          (cause) =>
-            new OrchestrationV2StopWorkflowError({
-              ...input,
-              reason: "stop-failed",
-              cause,
-            }),
+              })
+              .pipe(readUnavailable)).providerThreads;
+      yield* stopProviderTask({
+        providerThread: providerThreads.find(
+          (candidate) =>
+            candidate.id === providerThreadId &&
+            candidate.appThreadId === input.threadId &&
+            candidate.providerInstanceId === task.providerInstanceId &&
+            candidate.driver === task.driver,
         ),
-      );
+        taskId: task.nativeTaskRef?.nativeId,
+        canStop: ({ subagents }) => subagents.canStopWorkflows,
+        fail,
+      });
+    },
+    (effect, input) => effect.pipe((effect) => threadDispatch.withLock(input.threadId, effect)),
+  );
+
+  const stopCommand: ThreadManagementServiceShape["stopCommand"] = Effect.fn(
+    "ThreadManagementService.stopCommand",
+  )(
+    function* (input) {
+      const fail = (reason: OrchestrationV2StopCommandError["reason"], cause?: unknown) =>
+        new OrchestrationV2StopCommandError({ ...input, reason, cause });
+      const readUnavailable = Effect.mapError((cause: unknown) => fail("unavailable", cause));
+      const item = yield* orchestrator.getTurnItem(input).pipe(readUnavailable);
+      const providerThreadId = item?.providerThreadId ?? null;
+      const { thread, providerThreads } = yield* orchestrator
+        .getThreadRecords(input.threadId, ["providerThreads"], {
+          providerThreadIds: providerThreadId === null ? [] : [providerThreadId],
+        })
+        .pipe(readUnavailable);
+      yield* assertTaskStoppable(thread, () => fail("unavailable"));
+      if (
+        item === null ||
+        item.type !== "command_execution" ||
+        !isOrchestrationV2WorkActive(item.status)
+      ) {
+        return yield* fail("not-running");
+      }
+      yield* stopProviderTask({
+        providerThread: providerThreads.find(
+          (candidate) =>
+            candidate.id === providerThreadId && candidate.appThreadId === input.threadId,
+        ),
+        taskId: item.nativeItemRef?.nativeId,
+        canStop: ({ tools }) => tools.canStopCommands,
+        fail,
+      });
     },
     (effect, input) => effect.pipe((effect) => threadDispatch.withLock(input.threadId, effect)),
   );
@@ -3017,6 +3056,7 @@ const make = Effect.gen(function* () {
     interruptThread,
     stopDelegatedTasks,
     stopWorkflow,
+    stopCommand,
     forceStopThread,
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,

@@ -55,7 +55,9 @@ runs on the session's current choice.
 
 - Streamed answers, live reasoning and tool calls. lume's `bash` shows as a command card, `edit`
   and `write` as file changes with the text before and after, and `call_mcp` as the named server's
-  MCP tool; other tools show as generic tool cards. Tool output appears when the call finishes.
+  MCP tool; other tools show as generic tool cards. A command shows its
+  output while it runs, also in the background and in a subagent; other tools show theirs when they
+  finish.
 - **Stop** withdraws a message lume has not started, and stops a running turn. A Stop lume cannot
   take yet, such as while the connection is down, is applied once it can.
 - After **Stop**, **Resume** asks the same lume session to “Continue where you left off.”
@@ -87,7 +89,9 @@ runs on the session's current choice.
   listed as background work: the thread shows Waiting until it finishes. A service (`bash` with
   `service`, such as a dev server) is listed too but leaves the thread Completed.
 - Stopping a reply ends that reply only: background work and agents go on. Stop on the background
-  work then ends all of it, and an agent's own Stop ends that agent.
+  work then ends all of it, and an agent's own Stop ends that agent. An agent with T3 Code's tools
+  can stop one running command and leave the rest going, if you ask it to; a subagent's command
+  stops only with its subagent.
 - Stop during a lume reply also ends work another provider left on the thread, by that provider's
   rules. Stop during another provider's reply also ends work lume left on it.
 - Background work goes on while T3 Code is closed. When T3 Code starts again, the thread still lists

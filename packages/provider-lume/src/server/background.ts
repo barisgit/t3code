@@ -1,7 +1,27 @@
+import type { AgentSession } from "@repo/session-model";
 import type { ToolPart } from "@repo/transcript";
 import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts/orchestrationV2";
+import * as Effect from "effect/Effect";
 
+import { lumeCall, lumeProtocolError } from "./errors.ts";
 import { lumeShellCommand } from "./projection.ts";
+
+/** The id T3 knows a Call by: its tool row's native id, so T3 reads the row and the task as one. */
+const TASK_PREFIX = "tool:";
+
+/** Cancels the one Call `taskId` names, with what it started; its run and the Session go on. */
+export const stopLumeTask = Effect.fn("stopLumeTask")(function* (
+  session: () => Promise<AgentSession>,
+  taskId: string,
+) {
+  const outcome = taskId.startsWith(TASK_PREFIX)
+    ? yield* lumeCall("session.cancelCall", async () =>
+        (await session()).cancelCall(taskId.slice(TASK_PREFIX.length), "Stopped from T3 Code."),
+      )
+    : "no-such-call";
+  if (outcome === "no-such-call")
+    return yield* lumeProtocolError("lume no longer has this command");
+});
 
 /**
  * A lume Session's released tool Calls as T3's `pendingBackgroundTasks`: a released Call holds the
@@ -23,8 +43,7 @@ export function makeLumeBackground() {
     },
     /** Takes a tool part as it stands now; whether the roster changed. */
     update(part: ToolPart): boolean {
-      // The task id is the tool row's native id, so T3 reads the row and the task as one.
-      const taskId = `tool:${part.id}`;
+      const taskId = `${TASK_PREFIX}${part.id}`;
       const live =
         part.yielded === true && (part.status === "running" || part.status === "waiting");
       if (!live) return entries.delete(taskId) && publish();

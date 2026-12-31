@@ -22,6 +22,7 @@ export type T3McpToolSummaryAction =
   | "thread-wait"
   | "thread-interrupt"
   | "workflow-stop"
+  | "command-stop"
   | "background-wait"
   | "thread-configuration"
   | "thread-configure"
@@ -257,6 +258,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Stop", "Stopping", "Requested a stop for", "a workflow"],
     "workflow-stop",
   ),
+  t3_command_stop: tool(["Stop", "Stopping", "Requested a stop for", "a command"], "command-stop"),
   t3_background_wait: tool(
     ["Update", "Updating", "Updated", "background waits"],
     "background-wait",

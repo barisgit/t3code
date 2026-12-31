@@ -38,7 +38,8 @@ import {
 import { errorText, LUME_PROVIDER, lumeCall, lumeProtocolError } from "./errors.ts";
 import { enforceLumePolicy } from "./policy.ts";
 import { lumeConversation } from "./projection.ts";
-import { makeLumeBackground } from "./background.ts";
+import { makeLumeBackground, stopLumeTask } from "./background.ts";
+import { makeLumeCallOutput } from "./callOutput.ts";
 import { makeLumeChildren } from "./children.ts";
 import { makeLumeRecords } from "./records.ts";
 import {
@@ -125,7 +126,7 @@ export const LumeProviderCapabilitiesV2 = {
   streaming: {
     streamsAssistantText: true,
     streamsReasoning: true,
-    streamsToolOutput: false,
+    streamsToolOutput: true,
     streamsPlanText: false,
     emitsMessageCompleted: true,
   },
@@ -136,6 +137,7 @@ export const LumeProviderCapabilitiesV2 = {
     emitsToolOutput: true,
     supportsMcpTools: false,
     supportsDynamicToolCallbacks: false,
+    canStopCommands: true,
   },
   approvals: {
     supportsCommandApproval: false,
@@ -361,8 +363,22 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         emit,
       };
       const sessionId = () => registration.attachment?.sessionId ?? "none";
+      const output = makeLumeCallOutput({
+        ...context,
+        scope,
+        withSession: async (id, read) => {
+          if (id === registration.attachment?.sessionId) return read(await registration.session());
+          const observer = await (await shared.client()).sessions.observe(id);
+          try {
+            return await read(observer);
+          } finally {
+            await observer.close();
+          }
+        },
+      });
       const items = makeLumeTurnItems({
         ...context,
+        output,
         sessionId,
         threadOf: (id) => children.threadOf(id),
         showChildren: (turn, part) => children.show(turn, part),
@@ -386,6 +402,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       const children = makeLumeChildren({
         ...context,
         items,
+        output,
         link: shared,
         scope,
         waits,
@@ -436,6 +453,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
           yield* waits.expire();
           yield* runner.reset();
           yield* children.detach();
+          output.clear();
         }),
         closed: () => closed,
       });
@@ -577,7 +595,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       yield* Stream.fromQueue(inbox).pipe(
         Stream.runForEach((entry) =>
           entry.type === "open"
-            ? reattach
+            ? Effect.andThen(reattach, output.refresh)
             : Effect.gen(function* () {
                 if (closed) return;
                 if (entry.type === "lost")
@@ -853,6 +871,10 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         stopSubagent: (args) =>
           registration.valid(args.providerThread)
             ? children.stop(args.nativeTaskId, args.requestedAt)
+            : lumeProtocolError("This lume thread is not loaded"),
+        stopTask: ({ providerThread, taskId }) =>
+          registration.valid(providerThread)
+            ? stopLumeTask(registration.session, taskId)
             : lumeProtocolError("This lume thread is not loaded"),
         // lume's runtime policy asks no approvals, so only questions reach T3 as requests.
         respondToRuntimeRequest: (args) =>

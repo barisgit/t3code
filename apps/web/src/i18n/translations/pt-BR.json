@@ -262,6 +262,8 @@
   "82731a1fab71995a": [["count", "plural", { "one": ["Tentou interromper ", ["count"], " thread"], "other": ["Tentou interromper ", ["count"], " threads"] }]],
   "b86eb469cfb03009": [["count", "plural", { "one": ["Pediu a parada de ", ["count"], " workflow"], "other": ["Pediu a parada de ", ["count"], " workflows"] }]],
   "6dd742567b09bc91": [["count", "plural", { "one": ["Tentou parar ", ["count"], " workflow"], "other": ["Tentou parar ", ["count"], " workflows"] }]],
+  "30bc7abd0ddc6e83": [["count", "plural", { "one": ["Pediu a parada de ", ["count"], " comando"], "other": ["Pediu a parada de ", ["count"], " comandos"] }]],
+  "e68ac3e03a63f0f8": [["count", "plural", { "one": ["Tentou parar ", ["count"], " comando"], "other": ["Tentou parar ", ["count"], " comandos"] }]],
   "328b1e587f408f21": [["count", "plural", { "one": ["Pediu o cancelamento de ", ["count"], " tarefa"], "other": ["Pediu o cancelamento de ", ["count"], " tarefas"] }]],
   "c50095df913abd54": [["count", "plural", { "one": ["Tentou cancelar ", ["count"], " tarefa"], "other": ["Tentou cancelar ", ["count"], " tarefas"] }]],
   "ce32588b5e8d5eac": [["count", "plural", { "one": ["Agendou ", ["count"], " tarefa"], "other": ["Agendou ", ["count"], " tarefas"] }]],
@@ -1526,6 +1528,7 @@
     ["status", "select", { "completed": "Aguardou uma thread do T3", "declined": "Recusou-se a aguardar uma thread do T3", "failed": "Falha ao aguardar uma thread do T3", "inProgress": "Aguardando uma thread do T3", "other": "Aguardando uma thread do T3", "stopped": "Parou de aguardar uma thread do T3" }]
   ],
   "f4dc2a76137673b2": [["status", "select", { "completed": "Pediu a parada de um workflow", "declined": "Recusou-se a parar um workflow", "failed": "Falha ao parar um workflow", "inProgress": "Parando um workflow", "other": "Parando um workflow", "stopped": "Desistiu de parar um workflow" }]],
+  "705a88d98a34182b": [["status", "select", { "completed": "Pediu a parada de um comando", "declined": "Recusou-se a parar um comando", "failed": "Falha ao parar um comando", "inProgress": "Parando um comando", "other": "Parando um comando", "stopped": "Desistiu de parar um comando" }]],
   "9570b80e9d58c1e2": [
     [
       "status",
@@ -2352,6 +2355,7 @@
   "a4ec28193a956093": "Enviar para uma thread do T3",
   "aff5dac41c1f2c66": "Aguardar uma thread do T3",
   "6c0f36e93d8e8707": "Parar um workflow",
+  "d1ffd3b68665364b": "Parar um comando",
   "ad9eee7524568002": "Atualizar esperas em segundo plano",
   "19b48fcc52328f1a": "Interromper uma thread do T3",
   "c2df5bdda884d8bc": "Transferir a thread para um worktree do git",

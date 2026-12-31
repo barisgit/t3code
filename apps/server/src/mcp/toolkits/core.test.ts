@@ -958,6 +958,7 @@ it.effect.each([
   { toolName: "t3_thread_interrupt", args: {} },
   { toolName: "t3_thread_force_stop", args: { runId: "run:active" } },
   { toolName: "t3_workflow_stop", args: { subagentId: "workflow-coordinator" } },
+  { toolName: "t3_command_stop", args: { itemId: "command" } },
 ])(
   "a caller cannot use $toolName on a thread that runs above its own modes",
   ({ toolName, args }) => {
@@ -992,6 +993,7 @@ it.effect.each([
           ],
           wrapThreads: () => ({
             stopWorkflow: () => Effect.die("workflow stop must not dispatch above the ceiling"),
+            stopCommand: () => Effect.die("command stop must not dispatch above the ceiling"),
             interruptThread: () => Effect.die("interrupt must not dispatch above the ceiling"),
             forceStopThread: () => Effect.die("force stop must not dispatch above the ceiling"),
           }),
