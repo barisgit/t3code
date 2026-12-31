@@ -513,7 +513,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         merge(key, {
           key,
           driver: account.driver,
-          displayName: account.label ?? account.id,
+          displayName: account.email ? null : (account.label ?? account.id),
           email: account.email,
           plan: account.plan,
           accentColor: provider.accentColor,
@@ -986,7 +986,7 @@ export function collectLimitNotices(
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       for (const account of provider.usageLimitAccounts ?? []) {
-        const notice = limitsNotice(account.usageLimits, copy);
+        const notice = account.usageLimits.notice ?? limitsNotice(account.usageLimits, copy);
         if (notice)
           notices.add(
             `${label(environmentLabel, provider.displayName ?? provider.instanceId)} · ${account.label ?? account.id}: ${notice}`,
@@ -1336,11 +1336,15 @@ export function collectProviderUsageLimits(
   }
   if (providersWithLimits([selected]).length) {
     for (const account of selected.usageLimitAccounts ?? []) {
+      if (account.usageLimits.notice)
+        notices.push(`${account.label ?? account.id}: ${account.usageLimits.notice}`);
       accounts.push({
         id: `${instanceId}:${account.id}`,
         driver: account.driver,
         label: account.label ?? account.id,
-        displayName: account.label ?? account.id,
+        ...(account.email
+          ? { email: account.email }
+          : { displayName: account.label ?? account.id }),
         ...(account.plan ? { plan: account.plan } : {}),
         limits: withOrderedWindows(account.driver, account.usageLimits),
       });

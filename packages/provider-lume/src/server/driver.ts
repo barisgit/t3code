@@ -133,21 +133,20 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
         Effect.provideService(SecureRandom.SecureRandom, crypto),
       ),
       // Replay the latest catalogue even if the adapter finished warming up before the probe.
-      enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
+      awaitEnrichmentOnRefresh: true,
+      enrichSnapshot: ({ settings, snapshot, publishSnapshot, signalEnriched }) =>
         SubscriptionRef.changes(catalog).pipe(
-          Stream.filter((read) => read !== undefined),
           Stream.switchMap((read) =>
             orchestrationAdapter.usageAccounts.pipe(
-              Stream.prepend([[]]),
               Stream.map((usageLimitAccounts) => ({
                 ...snapshot,
                 models: lumeSnapshotModels(settings.provider, read),
-                slashCommands: lumeSlashCommands(read.skills),
+                slashCommands: lumeSlashCommands(read?.skills ?? []),
                 usageLimitAccounts,
               })),
             ),
           ),
-          Stream.runForEach(publishSnapshot),
+          Stream.runForEach((next) => publishSnapshot(next).pipe(Effect.andThen(signalEnriched))),
         ),
     }).pipe(
       Effect.mapError(
@@ -171,15 +170,26 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       snapshot,
       snapshotForCwd: (cwd) =>
         enabled
-          ? Effect.gen(function* () {
-              const skills = yield* orchestrationAdapter
-                .skillsForCwd(cwd)
-                .pipe(Effect.orElseSucceed(() => undefined));
-              const provider = yield* snapshot.getSnapshot;
-              return skills === undefined
-                ? provider
-                : { ...provider, slashCommands: lumeSlashCommands(skills) };
-            })
+          ? orchestrationAdapter.skillsForCwd(cwd).pipe(
+              Effect.timeout("20 seconds"),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderDriverError({
+                    driver: DRIVER_KIND,
+                    instanceId,
+                    detail: "Failed to read Lume project skills.",
+                    cause,
+                  }),
+              ),
+              Effect.flatMap((skills) =>
+                snapshot.getSnapshot.pipe(
+                  Effect.map((provider) => ({
+                    ...provider,
+                    slashCommands: lumeSlashCommands(skills),
+                  })),
+                ),
+              ),
+            )
           : snapshot.getSnapshot,
       orchestrationAdapter,
       textGeneration: unsupportedTextGeneration,

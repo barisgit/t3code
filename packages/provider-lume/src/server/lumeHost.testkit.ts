@@ -512,6 +512,7 @@ export class TestLumeHost {
   openHold: Promise<void> | undefined;
   startPreset?: string;
   accounts: ReadonlyArray<HostDataItem> = [];
+  accountsUnavailable = false;
   accountWatch?: NonNullable<Backend["host"]>["watch"];
   projectSkills?: (folder: string) => ReadonlyArray<string>;
   /** The `models` host-data topic. */
@@ -575,16 +576,20 @@ export class TestLumeHost {
   };
 
   readonly #host: NonNullable<Backend["host"]> = {
-    list: async ({ topics }) => ({
-      ...(this.accountWatch ? { cursor: "start" } : {}),
-      items: topics.includes("accounts")
-        ? this.accounts
-        : this.models.map((model) => ({
-            topic: "models",
-            key: `model:${model.ref}`,
-            value: { kind: "model", ...model },
-          })),
-    }),
+    list: async ({ topics }) => {
+      if (topics.includes("accounts") && this.accountsUnavailable)
+        throw new RemoteError("unavailable", "offline");
+      return {
+        ...(this.accountWatch ? { cursor: "start" } : {}),
+        items: topics.includes("accounts")
+          ? this.accounts
+          : this.models.map((model) => ({
+              topic: "models",
+              key: `model:${model.ref}`,
+              value: { kind: "model", ...model },
+            })),
+      };
+    },
     watch: (options) => this.accountWatch?.(options) ?? (async function* () {})(),
   };
 
@@ -623,7 +628,7 @@ export class TestLumeHost {
           ? checkout.folder
           : undefined;
       if (typeof folder === "string" && !this.projectSkills)
-        throw new Error("Unrecognized checkout");
+        throw new RemoteError("invalid", `skill.list's input: Unrecognized key: "checkout"`);
       const names =
         options?.session !== undefined
           ? this.skills.session

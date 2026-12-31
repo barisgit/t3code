@@ -722,6 +722,53 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(layerAlwaysRunTest)),
   );
 
+  it.effect("refreshUsage restarts account-only enrichment without clearing known logins", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checks = yield* Ref.make(0);
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: () => false,
+          initialSnapshot: () => Effect.succeed(initialSnapshot),
+          checkProvider: Effect.succeed(refreshedSnapshot),
+          refreshOnInterval: false,
+          awaitEnrichmentOnRefresh: true,
+          enrichSnapshot: ({ snapshot, publishSnapshot, signalEnriched }) =>
+            Effect.gen(function* () {
+              const count = yield* Ref.updateAndGet(checks, (n) => n + 1);
+              if (count > 1) assert.equal(snapshot.usageLimitAccounts?.[0]?.id, "work");
+              yield* publishSnapshot({
+                ...snapshot,
+                usageLimitAccounts: [
+                  {
+                    id: "work",
+                    driver: snapshot.driver,
+                    usageLimits: {
+                      checkedAt: snapshot.checkedAt,
+                      windows: [],
+                      unavailable: { reason: "probeFailed", message: `reading ${count}` },
+                    },
+                  },
+                ],
+              });
+              yield* signalEnriched;
+            }),
+        });
+        yield* provider.streamChanges.pipe(
+          Stream.filter((s) => !!s.usageLimitAccounts),
+          Stream.runHead,
+        );
+        yield* provider.refreshUsage!();
+        assert.equal(
+          (yield* provider.getSnapshot).usageLimitAccounts?.[0]?.usageLimits.unavailable?.message,
+          "reading 2",
+        );
+      }),
+    ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
   it.effect(
     "refreshUsage uses checkUsageLimits directly without probing provider or maintenance",
     () =>

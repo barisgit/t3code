@@ -392,9 +392,19 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               : labeledProbe,
             usageLimits,
           );
+          // Account enrichment replaces the full list. A base probe has no new account data.
+          const retained =
+            input.enrichSnapshot &&
+            !switchedAccount &&
+            usageSnapshot.enabled &&
+            usageSnapshot.auth.status !== "unauthenticated" &&
+            usageSnapshot.usageLimitAccounts === undefined &&
+            state.snapshot.usageLimitAccounts !== undefined
+              ? { ...usageSnapshot, usageLimitAccounts: state.snapshot.usageLimitAccounts }
+              : usageSnapshot;
           const next = input.enrichSnapshot
-            ? keepKnownLatestVersion(state.snapshot, usageSnapshot)
-            : usageSnapshot;
+            ? keepKnownLatestVersion(state.snapshot, retained)
+            : retained;
           return [
             { snapshot: next, generation: nextGeneration },
             {
@@ -504,7 +514,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
 
   const canRefreshUsage = (snapshot: ServerProvider) => {
     if (!snapshot.enabled) return false;
-    if (input.checkUsageLimits !== undefined) {
+    if (input.checkUsageLimits !== undefined || snapshot.usageLimitAccounts !== undefined) {
       return snapshot.installed && snapshot.auth.status !== "unauthenticated";
     }
     return (
@@ -604,6 +614,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     const claim = Symbol();
     const release = Ref.update(usageRefreshQueued, (queued) => (queued === claim ? null : queued));
     const checkUsageLimits = input.checkUsageLimits;
+    const awaitAccounts = snapshot.usageLimitAccounts !== undefined && awaitEnrichmentOnRefresh;
     yield* Effect.uninterruptibleMask((restore) =>
       Ref.modify(usageRefreshQueued, (queued) => [queued !== null, queued ?? claim]).pipe(
         Effect.flatMap((held) =>
@@ -619,8 +630,12 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
                         Effect.andThen(input.invalidateUsageCache ?? Effect.void),
                         Effect.andThen(input.getSettings),
                         Effect.flatMap((settings) =>
-                          applySnapshotBase(settings, { forceRefresh: true }),
+                          applySnapshotBase(settings, {
+                            forceRefresh: true,
+                            deferPublish: awaitAccounts,
+                          }),
                         ),
+                        Effect.tap(() => (awaitAccounts ? awaitEnrichment() : Effect.void)),
                       ),
                     ),
               ).pipe(Effect.onInterrupt(() => release)),

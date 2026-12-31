@@ -101,7 +101,86 @@ describe("draft discovery", () => {
       host.projectSkills = (folder) => (folder === "/app" ? ["teach", "build"] : user);
       assert.deepEqual(yield* adapter.skillsForCwd("/app"), ["teach", "build"]);
       assert.deepEqual(yield* adapter.skillsForCwd("/other"), user);
+      host.projectSkills = () => {
+        throw new Error("Cannot read the folder");
+      };
+      const failure = yield* adapter.skillsForCwd("/app").pipe(Effect.flip);
+      assert.include(failure.detail, "Cannot read the folder");
       assert.isEmpty(host.opens);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("keeps known logins during a failed restart and refreshes the same feed", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.accounts = [
+        {
+          topic: "accounts",
+          key: "account:a",
+          value: {
+            accountId: "a",
+            label: "Work",
+            provider: "openai",
+            quota: { status: "ok", windows: [{ id: "short", usedFraction: 0.31 }] },
+          },
+        },
+      ];
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+      });
+      const read = adapter.usageAccounts.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+      const first = yield* read;
+      assert.equal(first[0]?.usageLimits.windows[0]?.usedPercent, 31);
+      host.accountsUnavailable = true;
+      const [failed] = yield* read;
+      assert.equal(failed?.id, "a");
+      assert.equal(failed?.usageLimits.unavailable?.reason, "probeFailed");
+      assert.isEmpty(failed!.usageLimits.windows);
+      host.accountsUnavailable = false;
+      assert.deepEqual(yield* read, first);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("separates email from labels and keeps blocked meters beside readable windows", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.accounts = [
+        {
+          topic: "accounts",
+          key: "account:a",
+          value: {
+            accountId: "a",
+            label: "a@example.com",
+            provider: "openai",
+            quota: {
+              status: "ok",
+              windows: [
+                { id: "short", meter: "Pro", durationMinutes: 300, usedFraction: 0.31 },
+                { id: "long", meter: "Pro", durationMinutes: 10080, usedFraction: 0.42 },
+                { id: "capped", meter: "Other", durationMinutes: 10080, blocked: true },
+              ],
+            },
+          },
+        },
+      ];
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+      });
+      const [account] = Option.getOrThrow(yield* adapter.usageAccounts.pipe(Stream.runHead));
+      assert.equal(account?.email, "a@example.com");
+      assert.notInclude(account?.label ?? "", "@");
+      assert.deepEqual(
+        account?.usageLimits.windows.map((w) => [w.label, w.usedPercent]),
+        [
+          ["Session · Pro", 31],
+          ["Weekly · Pro", 42],
+        ],
+      );
+      assert.equal(account?.usageLimits.notice, "Weekly · Other: blocked");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
   it.effect("keeps accounts separate and never turns unknown quota into zero", () =>
@@ -153,7 +232,7 @@ describe("draft discovery", () => {
       assert.deepEqual(rows[0]?.usageLimits.windows, [
         {
           id: "weekly",
-          label: "weekly",
+          label: "Weekly",
           kind: "weekly",
           usedPercent: 31,
           windowDurationMins: 10080,

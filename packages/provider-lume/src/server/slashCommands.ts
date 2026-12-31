@@ -1,4 +1,5 @@
 import type { ConnectedClient } from "@repo/session-client";
+import { RemoteError } from "@repo/wire";
 import type { ServerProviderSlashCommand } from "@t3tools/contracts/server";
 import { COMPACT_SLASH_COMMAND } from "@t3tools/provider-core/server/snapshotProbe";
 
@@ -29,6 +30,25 @@ export async function readLumeSkills(
       ? [row.name]
       : [],
   );
+}
+
+export async function readProjectSkills(
+  client: ConnectedClient,
+  cwd: string,
+  user?: readonly string[],
+) {
+  try {
+    return await readLumeSkills(client, undefined, cwd);
+  } catch (error) {
+    // Actions use "invalid" for both schema and execution failures. Only the old schema rejects this key.
+    if (
+      error instanceof RemoteError &&
+      error.code === "invalid" &&
+      error.message === `skill.list's input: Unrecognized key: "checkout"`
+    )
+      return user ?? readLumeSkills(client);
+    throw error;
+  }
 }
 
 export const lumeSlashCommands = (

@@ -1,5 +1,5 @@
 import type { ConnectedClient } from "@repo/session-client";
-import { ACCOUNTS_TOPIC, type AccountRow } from "@repo/session-model";
+import { ACCOUNTS_TOPIC, type AccountQuotaWindow, type AccountRow } from "@repo/session-model";
 import type {
   ServerProviderUsageWindow,
   UsageLimitSourceAccount,
@@ -15,6 +15,25 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { LUME_PROVIDER } from "./errors.ts";
 
+function durationOf(minutes: number | undefined) {
+  if (minutes === 300) return { kind: "session", label: "Session" } as const;
+  if (minutes === 10080) return { kind: "weekly", label: "Weekly" } as const;
+  if (minutes === 43200) return { kind: "monthly", label: "Monthly" } as const;
+  if (minutes === undefined) return { kind: "other" } as const;
+  const label =
+    minutes % 1440 === 0
+      ? `${minutes / 1440}d`
+      : minutes % 60 === 0
+        ? `${minutes / 60}h`
+        : `${minutes} min`;
+  return { kind: "other", label } as const;
+}
+
+function windowName({ durationMinutes, meter, id }: AccountQuotaWindow) {
+  const duration = durationOf(durationMinutes);
+  return [duration.label, meter].filter(Boolean).join(" · ") || id;
+}
+
 function accountLimits(
   { accountId, provider, label, plan, quota }: AccountRow,
   now: string,
@@ -22,13 +41,19 @@ function accountLimits(
   const checkedAt =
     quota?.at === undefined ? now : DateTime.formatIso(DateTime.makeUnsafe(quota.at));
   const windows: ServerProviderUsageWindow[] = [];
+  const blocked: string[] = [];
   if (quota && quota.status !== "unreadable") {
-    for (const { id, usedFraction, resetsAt, durationMinutes, meter } of quota.windows) {
+    const names = quota.windows.map(windowName);
+    for (const [index, window] of quota.windows.entries()) {
+      const { id, usedFraction, resetsAt, durationMinutes } = window;
+      const name = names[index]!;
+      const label = names.indexOf(name) === names.lastIndexOf(name) ? name : `${name} · ${id}`;
+      if (window.blocked) blocked.push(label);
       if (usedFraction === undefined || !Number.isFinite(usedFraction)) continue;
       windows.push({
         id,
-        label: meter || id,
-        kind: durationMinutes === 10080 ? "weekly" : durationMinutes === 300 ? "session" : "other",
+        label,
+        kind: durationOf(durationMinutes).kind,
         usedPercent: clampPercent(usedFraction * 100),
         ...(durationMinutes === undefined ? {} : { windowDurationMins: durationMinutes }),
         ...(resetsAt === undefined
@@ -37,25 +62,31 @@ function accountLimits(
       });
     }
   }
+  const notice = blocked.length ? `${blocked.join(", ")}: blocked` : undefined;
   return {
     id: accountId,
     driver: LUME_PROVIDER,
-    label: `${provider} · ${label}`,
+    ...(label.includes("@") ? { email: label } : { label: `${provider} · ${label}` }),
     ...(plan ? { plan } : {}),
     usageLimits: windows.length
-      ? makeUsageLimits({ checkedAt, windows })
-      : makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" }),
+      ? { ...makeUsageLimits({ checkedAt, windows }), ...(notice ? { notice } : {}) }
+      : makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "probeFailed",
+          ...(notice ? { message: notice } : {}),
+        }),
   };
 }
 
 /** A watch invalidates the paged listing, including when a login disappears or the feed resets. */
-export const lumeUsageAccounts = (connect: () => Promise<ConnectedClient>) =>
-  Stream.callback<readonly UsageLimitSourceAccount[]>((queue) =>
+export function lumeUsageAccounts(connect: () => Promise<ConnectedClient>) {
+  // One stream per adapter, restarted by catalogue and provider refreshes.
+  let accounts: UsageLimitSourceAccount[] = [];
+  return Stream.callback<readonly UsageLimitSourceAccount[]>((queue) =>
     Effect.gen(function* () {
       const now = DateTime.formatIso(yield* DateTime.now);
       yield* Effect.promise(async (signal) => {
         const topics = [ACCOUNTS_TOPIC];
-        let accounts: UsageLimitSourceAccount[] = [];
         try {
           const client = await connect();
           while (!signal.aborted) {
@@ -70,6 +101,7 @@ export const lumeUsageAccounts = (connect: () => Promise<ConnectedClient>) =>
               if (page.next === undefined) break;
               page = await client.host.list({ topics, page: page.next });
             }
+            if (signal.aborted) return;
             accounts = rows;
             Queue.offerUnsafe(queue, rows);
             if (after === undefined) break;
@@ -81,6 +113,7 @@ export const lumeUsageAccounts = (connect: () => Promise<ConnectedClient>) =>
             if (!changed) break;
           }
         } catch {
+          if (signal.aborted) return;
           Queue.offerUnsafe(
             queue,
             accounts.map((account) => ({
@@ -94,3 +127,4 @@ export const lumeUsageAccounts = (connect: () => Promise<ConnectedClient>) =>
       }).pipe(Effect.forkScoped);
     }),
   );
+}

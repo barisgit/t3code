@@ -78,7 +78,9 @@ runs on the session's current choice.
   is; the turn fails only when lume cannot be reached again.
 - Token usage shows what lume recorded for each turn. The usage limits panel and `/usage-limits`
   show subscription windows and reset times separately for each lume account. Missing readings
-  are unavailable, not zero usage. T3 Code does not pick an account based on the selected model.
+  are unavailable, not zero usage. A blocked window without a percentage appears as a notice.
+  Use **Refresh limits** to reconnect after a failed read. T3 Code does not choose an account
+  based on the selected model.
 - T3 Code offers its MCP tools to the session; lume owns tool execution.
 - Questions lume's `ask` tool opens appear as T3 Code question forms. Answering sends the answers
   to lume; dismissing cancels the question. After T3 Code restarts, a running turn that goes on

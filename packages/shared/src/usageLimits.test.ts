@@ -60,7 +60,9 @@ it("shows each provider account separately and scopes the command to the selecte
     usageLimitAccounts: ["first", "second", "unknown"].map((id) => ({
       id,
       driver,
+      ...(id === "first" ? { email: "work@example.com" } : {}),
       usageLimits: {
+        ...(id === "first" ? { notice: "Weekly: blocked" } : {}),
         checkedAt: "2026-09-03T12:00:00.000Z",
         windows: id === "unknown" ? [] : [window],
       },
@@ -74,6 +76,12 @@ it("shows each provider account separately and scopes the command to the selecte
     ],
   ]);
   expect(collectLimitAccounts(views)).toHaveLength(4);
+  expect(collectLimitAccounts(views).find((a) => a.email)?.displayName).toBeNull();
+  expect(collectLimitNotices(views).join()).toContain("Weekly: blocked");
+  expect(collectLimitNotices(views).join()).not.toContain("@");
+  const report = collectProviderUsageLimits(selected.instanceId, providers, [], now);
+  expect(report?.accounts[0]?.email).toBe("work@example.com");
+  expect(report?.notices.join()).toContain("Weekly: blocked");
   expect(collectLimitNotices(views).join()).toContain("unknown");
   expect(
     collectProviderUsageLimits(selected.instanceId, providers, [], now)?.accounts.map(

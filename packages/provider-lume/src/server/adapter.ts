@@ -63,6 +63,7 @@ import {
   lumeSkillCommand,
   lumeSkillPrompt,
   readLumeSkills,
+  readProjectSkills,
 } from "./slashCommands.ts";
 import { makeLumeStdio } from "./stdio.ts";
 import { makeLumeTurnItems } from "./turn.ts";
@@ -906,13 +907,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
     ...enforceLumePolicy(adapter),
     usageAccounts: lumeUsageAccounts(() => lumeLink().client()),
     skillsForCwd: (cwd: string) =>
-      lumeCall("skill.list", async () => {
-        const client = await lumeLink().client();
-        // Older hosts reject the checkout input, sometimes before warmup has finished.
-        return readLumeSkills(client, undefined, cwd).catch(
-          () => catalogue?.skills ?? readLumeSkills(client),
-        );
-      }),
+      lumeCall("skill.list", async () =>
+        readProjectSkills(await lumeLink().client(), cwd, catalogue?.skills),
+      ),
   };
 });
 
