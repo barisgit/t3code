@@ -275,6 +275,58 @@ describe("lume background roster", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("a Stop that races the command's end succeeds, and the row says how it ended", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      const stop = (call: string) =>
+        opened.runtime.stopTask!({
+          providerThread: opened.providerThread,
+          taskId: `tool:${item}/${call}`,
+        });
+      session.write((log) => log.tool(item, "t1", "bash", { command: "make" }));
+      yield* opened.takeEvent(itemOf("command_execution", "running"));
+      // T3 has not read the end when it asks.
+      session.write((log) => log.settle(item, "t1", { status: "done", value: 0, text: "made" }));
+      yield* stop("t1");
+      yield* opened.takeEvent(itemOf("command_execution", "completed"));
+
+      session.write((log) => log.tool(item, "t2", "bash", { command: "sleep 45" }));
+      yield* opened.takeEvent(itemOf("command_execution", "running"));
+      yield* Effect.all([stop("t2"), stop("t2")], { concurrency: "unbounded" });
+      yield* opened.takeEvent(itemOf("command_execution", "interrupted"));
+      session.write((log) => log.end(item));
+      const events = yield* opened.takeUntil(isTerminal);
+      assert.deepEqual(events.filter(itemOf("command_execution")), []);
+      assert.deepEqual([session.stops, session.aborted], [[], []]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("cancels a command that waits for an approval", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      session.write((log) => {
+        log.tool(item, "t1", "bash", { command: "rm -r build" });
+        log.misrecord(item, "t1", "waiting");
+      });
+      const { turnItem } = yield* opened.takeEvent(itemOf("command_execution", "running"));
+      yield* opened.runtime.stopTask!({
+        providerThread: opened.providerThread,
+        taskId: turnItem.nativeItemRef!.nativeId!,
+      });
+      const cancelled = yield* opened.takeEvent(itemOf("command_execution", "interrupted"));
+      assert.equal(cancelled.turnItem.id, turnItem.id);
+      assert.deepEqual([session.stops, session.aborted], [[], []]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("refuses to cancel a Call lume does not have", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();

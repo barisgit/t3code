@@ -2552,6 +2552,15 @@ it.effect("a Stop reaches only the commands and workflows its provider can stop"
 
     expect((yield* Effect.flip(stop("done"))).reason).toBe("not-running");
     expect((yield* Effect.flip(stop("missing"))).reason).toBe("not-running");
+    // Naming another thread does not reach this one's command.
+    const elsewhere = ThreadId.make("thread:elsewhere");
+    yield* sink.write({ events: [threadCreatedEvent("elsewhere", makeThread(elsewhere, now))] });
+    const foreign = threads.stopCommand({
+      threadId: elsewhere,
+      itemId: TurnItemId.make("running"),
+    });
+    expect((yield* Effect.flip(foreign)).reason).toBe("not-running");
+    expect(stopped).toEqual(["tool:running"]);
     const stopWorkflow = threads.stopWorkflow({ threadId, subagentId: workflowId });
     yield* stopWorkflow;
     expect(stopped).toEqual(["tool:running", "workflow-task"]);

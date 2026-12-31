@@ -1,8 +1,16 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 
-import { type Event, itemOf, layerTest, open, sendTurn } from "./adapterHarness.testkit.ts";
-import { TestLumeHost } from "./lumeHost.testkit.ts";
+import {
+  type Event,
+  itemOf,
+  layerTest,
+  open,
+  type Opened,
+  sendTurn,
+} from "./adapterHarness.testkit.ts";
+import { TestLumeHost, type TestLumeSession } from "./lumeHost.testkit.ts";
 
 type OutputEvent = Extract<Event, { type: "command_output.delta" }>;
 
@@ -24,6 +32,19 @@ const running = Effect.fnUntraced(function* (before = "") {
   return { host, opened, session, item, row };
 });
 
+const lines = (from: number, to: number) =>
+  Array.from({ length: to - from }, (_, index) => `line ${from + index}\n`).join("");
+
+/** Resolves once T3 projected everything the Session logged before. */
+const marker = Effect.fnUntraced(function* (
+  opened: Opened,
+  session: TestLumeSession,
+  item: string,
+) {
+  session.write((log) => log.step(item, "marker", ["Marker."]));
+  yield* opened.takeEvent(itemOf("assistant_message"));
+});
+
 describe("lume live command output", () => {
   it.effect("appends what a running command writes, without publishing its row again", () =>
     Effect.gen(function* () {
@@ -36,6 +57,78 @@ describe("lume live command output", () => {
       const events = yield* opened.takeUntil(isOutput);
       assert.deepEqual(events.filter(isOutput).map(shown), ["één\n"]);
       assert.deepEqual(events.filter(isRow), []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows masked output as lume gives it, whatever the secrets' lengths", () =>
+    Effect.gen(function* () {
+      const { opened, session, item } = yield* running();
+      const next = opened.takeEvent(isOutput).pipe(Effect.map(shown));
+      for (const mask of ["*", "[a mask longer than the secret]"]) {
+        session.secret = { text: "SECRET", mask };
+        session.print(item, "t1", "key SEC");
+        yield* next;
+        // The secret was shown in part before the host could tell it was one.
+        session.print(item, "t1", "RET\n");
+        const replaced = yield* next;
+        assert.isTrue(typeof replaced === "object" && replaced.replace.endsWith(`key ${mask}\n`));
+        session.print(item, "t1", "SECRET\n");
+        assert.equal(yield* next, `${mask}\n`);
+        session.print(item, "t1", "end\n");
+        assert.equal(yield* next, "end\n");
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("replaces a secret of several lines that was shown in part", () =>
+    Effect.gen(function* () {
+      const { opened, session, item } = yield* running();
+      session.secret = { text: "SEC\n=\nRET", mask: "*" };
+      session.print(item, "t1", "=\nkey SEC\n=\n");
+      yield* opened.takeEvent(isOutput);
+      session.print(item, "t1", "RET\n");
+      assert.deepEqual(shown(yield* opened.takeEvent(isOutput)), { replace: "=\nkey *\n" });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("appends to an output of which lume only gives the end", () =>
+    Effect.gen(function* () {
+      const { opened, session, item } = yield* running(lines(0, 10_000));
+      const first = yield* opened.takeEvent(isOutput);
+      assert.isTrue(first.replace);
+      assert.isTrue(first.chunk.endsWith("line 9999\n"));
+      session.print(item, "t1", "SECRET\nlast\n");
+      session.secret = { text: "SECRET", mask: "*" };
+      yield* marker(opened, session, item);
+      yield* TestClock.adjust("500 millis");
+      assert.equal(shown(yield* opened.takeEvent(isOutput)), "*\nlast\n");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("replaces a large output at most twice a second", () =>
+    Effect.gen(function* () {
+      const { opened, session, item } = yield* running(lines(0, 10_000));
+      yield* opened.takeEvent(isOutput);
+      for (const from of [10_000, 20_000, 30_000])
+        session.print(item, "t1", lines(from, from + 10_000));
+      yield* marker(opened, session, item);
+      yield* TestClock.adjust("499 millis");
+      assert.equal(session.callReads.length, 1);
+      yield* TestClock.adjust("1 millis");
+      const next = yield* opened.takeEvent(isOutput);
+      assert.isTrue(next.replace);
+      assert.isTrue(next.chunk.endsWith("line 39999\n"));
+      assert.equal(session.callReads.length, 2);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("gives T3 the whole output to recover with when it dropped the start", () =>
+    Effect.gen(function* () {
+      const { opened, session, item } = yield* running("start\n");
+      yield* opened.takeEvent(isOutput);
+      session.print(item, "t1", "more\n");
+      const more = yield* opened.takeEvent(isOutput);
+      assert.deepEqual([more.chunk, more.snapshot?.()], ["more\n", "start\nmore\n"]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

@@ -960,28 +960,32 @@ it.effect.each([
   { toolName: "t3_workflow_stop", args: { subagentId: "workflow-coordinator" } },
   { toolName: "t3_command_stop", args: { itemId: "command" } },
 ])(
-  "a caller cannot use $toolName on a thread that runs above its own modes",
+  "neither an agent in another thread nor a client can use $toolName above its own modes",
   ({ toolName, args }) => {
     const targetThreadId = ThreadId.make("full-access-thread");
     return Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
-      const result = yield* server
-        .callTool({
-          name: toolName,
-          arguments: {
-            threadId: targetThreadId,
-            ...args,
-          },
-        })
-        .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("auto")),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
-      expect(declaredFailure(result)).toMatchObject({ code: "runtime_mode_escalation_denied" });
+      for (const { caller, code } of [
+        { caller: clientScope("auto"), code: "runtime_mode_escalation_denied" },
+        // Agents are not offered a force stop.
+        ...(toolName === "t3_thread_force_stop"
+          ? []
+          : [{ caller: scope, code: "runtime_mode_escalation_denied" }]),
+        { caller: clientScope("read-only"), code: "capability_denied" },
+      ]) {
+        const result = yield* server
+          .callTool({ name: toolName, arguments: { threadId: targetThreadId, ...args } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, caller),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        expect(declaredFailure(result)).toMatchObject({ code });
+      }
     }).pipe(
       Effect.provide(
         layerOrchestratorServer({
           seedThreads: [
+            McpToolAccessTestkit.liveThreadShell(threadId, { runtimeMode: "auto" }),
             {
               ...McpToolAccessTestkit.liveThreadShell(targetThreadId, {
                 runtimeMode: "full-access",

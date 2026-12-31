@@ -9,6 +9,7 @@ import {
   type CompactResult,
   type RecoverOutcome,
   type RoleCatalogue,
+  RUNNING_OUTPUT_BYTES,
   type RunningSelection,
   type SessionSelect,
   checkedEvents,
@@ -27,6 +28,8 @@ import { type Backend, serveConnection } from "@repo/wire/serve";
 import { FakeBackend } from "@repo/wire/testing";
 
 import type { LumeConnector } from "./connection.ts";
+
+const isOpenCall = ({ status }: CallRecord) => status === "running" || status === "waiting";
 
 /** Wakes the readers waiting for the log to grow. */
 class Feed {
@@ -117,6 +120,8 @@ export class TestLumeSession {
   readonly cancels: Array<{ readonly call: string; readonly reason: string }> = [];
   /** What each running tool Call wrote so far, by Call id. */
   readonly #written = new Map<string, string>();
+  /** Set by a test: a secret the host masks where a Call's output is read. */
+  secret: { readonly text: string; readonly mask: string } | undefined;
   /** The Calls clients read by id. */
   readonly callReads: Array<string> = [];
   /** Set by a test: reads of a Call answer once it resolves. */
@@ -169,10 +174,17 @@ export class TestLumeSession {
       (event): event is Extract<SessionEvent, { type: "call" }> =>
         event.type === "call" && event.call.id === id,
     );
-    const text = this.#written.get(id);
-    return logged === undefined || logged.call.status !== "running" || text === undefined
-      ? logged?.call
-      : { ...logged.call, output: { text, bytes: Buffer.byteLength(text) } };
+    const written = this.#written.get(id);
+    if (logged === undefined || !isOpenCall(logged.call) || written === undefined)
+      return logged?.call;
+    const all = Buffer.from(written);
+    let text = written;
+    if (all.length > RUNNING_OUTPUT_BYTES) {
+      const end = all.subarray(-RUNNING_OUTPUT_BYTES);
+      text = end.subarray(end.indexOf("\n") + 1).toString();
+    }
+    if (this.secret) text = text.replaceAll(this.secret.text, this.secret.mask);
+    return { ...logged.call, output: { text, bytes: all.length } };
   }
 
   /** The run of the input sent under `key` starts. */
@@ -472,7 +484,7 @@ export class TestLumeSession {
         }
         const record = this.#call(call);
         if (record === undefined) return "no-such-call";
-        if (record.status !== "running") return "already-settled";
+        if (!isOpenCall(record)) return "already-settled";
         this.write((log) => log.settle(record.run, record.local, { status: "cancelled" }));
         return "cancelled";
       },
