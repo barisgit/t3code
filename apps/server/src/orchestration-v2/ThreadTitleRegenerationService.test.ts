@@ -748,6 +748,46 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
+  it.effect("does not retry an initial title the provider calls not retryable", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        generateTitle: () =>
+          Effect.fail(
+            new TextGenerationError({
+              operation: "generateThreadTitle",
+              detail: "The request was aborted.",
+              retryable: false,
+            }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:aborted:create",
+          thread: "thread:title:aborted",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:aborted:message",
+          threadId,
+          text: "Fix the flaky login test",
+        });
+        const requestId = yield* armRegeneration({ command: "command:title:aborted", threadId });
+        const messageId = MessageId.make("command:title:aborted:message:message");
+
+        const fiber = yield* Effect.forkChild(
+          service.execute({ threadId, requestId, kind: { type: "initial", messageId } }),
+        );
+        yield* TestClock.adjust("1 minute");
+        yield* Fiber.join(fiber);
+
+        assert.equal(harness.generateThreadTitle.mock.calls.length, 1);
+        const { thread } = yield* threads.getThreadProjection(threadId);
+        assert.isNotOk(thread.titleRegeneration);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect("clears the initial title marker within a minute when the provider hangs", () =>
     Effect.gen(function* () {
       // Text generation runners give up on their own only after 180 seconds.

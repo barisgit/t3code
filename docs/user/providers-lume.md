@@ -142,7 +142,20 @@ Approval requests and extension views are not shown. Conversation rollback, fork
 toggle are unavailable. Closing a thread detaches from its lume session without deleting its
 history or stopping lume.
 
-Application text generation, including commit messages and pull request text, uses another provider.
+## Text generation
+
+Choose a lume model under **Settings → Threads → Text generation model** to have lume write thread
+titles, branch names, commit messages, pull request text and voice transcript cleanup. Each request
+is one model call through the running lume host, on its login. It opens no lume session and runs no
+agent. **Auto** uses the model and level lume would open a new session with; pick a small model to
+make this faster and cheaper. Attached images are sent with the request; one that does not fit is
+only described.
+
+This needs a lume version with the `ai` extension, turned on. Without it, T3 Code leaves lume out of
+the text generation pickers and uses another provider that is ready. T3 Code checks again each time
+it reconnects to lume, for example after lume restarts for an update. Review guides need a provider
+that can read a checkout, so lume does not write them.
+
 Updates and login are managed outside T3 Code.
 
 See [provider setup](./install.md#providers) and [Permission modes](./permission-modes.md).

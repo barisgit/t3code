@@ -65,6 +65,12 @@ Session catalog, which would still need a full checkout. The adapter watches the
 Tests replace the stdio entry with an in-memory backend through the adapter's `connector` option
 (`src/server/lumeHost.testkit.ts`).
 
+App text generation (`src/server/textGeneration.ts`) uses the same link: one `ai.generate` extension
+call per request, with no Session. Each new Client gets a catalogue read, which asks
+`extensions.describe()` whether the host serves that operation; when it does not, the snapshot says
+`supportsTextGeneration: false` and T3's own selection passes lume over. A host that has not
+answered yet is not passed over.
+
 The projection, by lume read:
 
 | lume                                                          | T3 Code                                                                                    |

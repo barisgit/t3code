@@ -30,6 +30,8 @@ export interface LumeCatalog {
   readonly roles: ReadonlyArray<LumeRoleChoice>;
   /** The user's skills by name, for the slash menu. */
   readonly skills: ReadonlyArray<string>;
+  /** Whether the host serves `ai.generate`; undefined until it said. */
+  readonly generatesText?: boolean | undefined;
 }
 
 /** The parts of `sessions.select` a picker entry chooses; the Session is added when applied. */
@@ -70,12 +72,22 @@ export async function readLumeCatalog(
       providerLabels = new Map(last.providerLabels);
     }
   }
-  const [listed, skills] = await Promise.all([
+  const [listed, skills, generatesText] = await Promise.all([
     client.roles.catalogue({}).catch(() => undefined),
     readLumeSkills(client).catch(() => last?.skills ?? []),
+    client.extensions.describe().then(
+      ({ operations }) =>
+        operations.some((entry) => entry.contract === "ai" && entry.operation === "generate"),
+      () => last?.generatesText,
+    ),
   ]);
-  const catalog = { models, ...(providerLabels.size ? { providerLabels } : {}), skills };
-  if (!listed) return { ...catalog, presets: last?.presets ?? [], roles: last?.roles ?? [] };
+  const read = {
+    models,
+    ...(providerLabels.size ? { providerLabels } : {}),
+    skills,
+    generatesText,
+  };
+  if (!listed) return { ...read, presets: last?.presets ?? [], roles: last?.roles ?? [] };
   const { presets, roles } = listed;
   const underPresets = await Promise.all(
     presets.map(({ id: preset }) =>
@@ -85,11 +97,7 @@ export async function readLumeCatalog(
       ),
     ),
   );
-  return {
-    ...catalog,
-    presets,
-    roles: [...roles, ...underPresets.flat()],
-  };
+  return { ...read, presets, roles: [...roles, ...underPresets.flat()] };
 }
 
 function capabilities(catalog: LumeCatalog | undefined, levels: ReadonlyArray<string>) {

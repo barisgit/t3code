@@ -1,6 +1,7 @@
 import { ConnectError, type ConnectedClient } from "@repo/session-client";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { ServerProviderModel } from "@t3tools/contracts/server";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { isProviderTextGenerationCapable, ServerProviderModel } from "@t3tools/contracts/server";
 import { assert, describe, it } from "@effect/vitest";
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
@@ -32,7 +33,7 @@ import { makeLumeAdapterV2 } from "./adapter.ts";
 import type { LumeCatalog } from "./selection.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
 import { lumeProviderModels, lumeSelect, readLumeCatalog } from "./selection.ts";
-import { lumeSnapshotModels } from "./status.ts";
+import { buildInitialLumeProviderSnapshot, lumeSnapshotModels, withLumeCatalog } from "./status.ts";
 
 const decodeModel = Schema.decodeSync(ServerProviderModel);
 const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
@@ -499,6 +500,59 @@ describe("lume model selection", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("reads the catalogue again on a new Client while no thread is open", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
+      yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+        catalog,
+      });
+      const reads = (generatesText: boolean) =>
+        SubscriptionRef.changes(catalog).pipe(
+          Stream.filter((read) => read?.generatesText === generatesText),
+          Stream.runHead,
+        );
+      yield* reads(false);
+      host.extensionOperations = ["ai.generate"];
+      yield* Effect.promise(() => host.dropConnection());
+      yield* reads(true);
+      host.extensionOperations = [];
+      yield* Effect.promise(() => host.dropConnection());
+      yield* reads(false);
+      assert.deepEqual(host.opens, []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("offers lume for text generation unless its host lacks ai.generate", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      const base = {
+        ...(yield* buildInitialLumeProviderSnapshot(settings)),
+        instanceId: INSTANCE_ID,
+        driver: ProviderDriverKind.make("lume"),
+      };
+      const client = yield* Effect.acquireRelease(
+        Effect.promise(() => host.connector(new AbortController().signal)),
+        (connected) => Effect.promise(() => connected.close()),
+      );
+      const supported = Effect.promise(() => readLumeCatalog(client)).pipe(
+        Effect.map((read) =>
+          isProviderTextGenerationCapable(withLumeCatalog(base, settings, read)),
+        ),
+      );
+      // Until lume answered, T3 asks it rather than passing it over.
+      assert.isTrue(isProviderTextGenerationCapable(base));
+      host.extensionOperations = ["mcp.clientServers", "ai.models"];
+      assert.isFalse(yield* supported);
+      host.extensionOperations = ["ai.generate"];
+      assert.isTrue(yield* supported);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect(
     "dispatches normalized preset, parentless role and thinking independently of model",
     () =>
@@ -797,8 +851,10 @@ describe("lume model selection", () => {
       key: model.ref,
       value: { kind: "model", ...model },
     }));
+    const operations = [{ contract: "ai", operation: "generate" }];
     const client = {
       host: { list: () => answer("models", { items }) },
+      extensions: { describe: () => answer("extensions", { operations }) },
       roles: {
         catalogue: ({ preset }: { readonly preset?: string }) =>
           answer(preset ?? "roles", preset === undefined ? roles : { ...roles, presets: [] }),
@@ -815,17 +871,19 @@ describe("lume model selection", () => {
         ["scout", "lean"],
       ],
     );
-    for (const part of ["models", "roles", "lean"]) {
+    assert.isTrue(read.generatesText);
+    for (const part of ["models", "roles", "lean", "extensions"]) {
       failing.clear();
       failing.add(part);
       assert.deepEqual(await readLumeCatalog(client, read), read, part);
     }
-    failing.add("models").add("roles");
+    failing.add("models").add("roles").add("extensions");
     assert.deepEqual(await readLumeCatalog(client), {
       models: [],
       presets: [],
       roles: [],
       skills: [],
+      generatesText: undefined,
     });
   });
 
