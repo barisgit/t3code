@@ -757,9 +757,15 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       model = yield* context.select(turnInput);
       if (model !== undefined) records.setModel(model);
       if (focus === undefined) {
-        const text = yield* context
-          .messageText(turnInput.message, turnInput.inlineContextLength)
-          .pipe(Effect.tapError(() => Effect.sync(() => context.refusedAfterSelect(turnInput))));
+        // Stop ends a lume run. Like Copilot, continue in the same session with a prompt
+        // rather than replaying the interrupted request or adding a user row in T3.
+        const text = turnInput.resume
+          ? "Continue where you left off."
+          : yield* context
+              .messageText(turnInput.message, turnInput.inlineContextLength)
+              .pipe(
+                Effect.tapError(() => Effect.sync(() => context.refusedAfterSelect(turnInput))),
+              );
         const instructions = buildRuntimeInstructions({
           harness: "lume",
           model: records.session.model ?? undefined,
@@ -865,8 +871,11 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     }, context.eventPermit.withPermits(1));
     const ready = yield* lumeCall("session.send", async () => {
       const session = await registration.session();
-      // ACP does the same: an input sent behind a held run never runs, and T3 offers no choice.
-      if (message !== undefined) await cancelHeld(session);
+      // Only a new message can dismiss held work. Resume must not cancel a different run.
+      if (turnInput.resume || turnInput.manualContinuationOfRunId !== undefined) {
+        if ((await session.info()).status === "held")
+          throw new Error("Recover the held run in lume first. Sending a new message cancels it.");
+      } else if (message !== undefined) await cancelHeld(session);
       return session;
     }).pipe(
       // Nothing was sent yet.

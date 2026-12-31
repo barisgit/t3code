@@ -705,6 +705,8 @@ export interface ProviderAdapterTurnInput {
   readonly previousSelection?: ModelSelection;
   readonly providerTurnOrdinal: number;
   readonly restartContinuationOfRunId?: RunId;
+  /** The user's Resume action, even when pending context requires a prompted turn. */
+  readonly manualContinuationOfRunId?: RunId;
   readonly resume?: true;
   readonly attemptId: RunAttemptId;
   readonly rootNodeId: NodeId;

@@ -116,6 +116,7 @@ export const LumeProviderCapabilitiesV2 = {
     emitsTurnStarted: true,
     emitsTurnCompleted: true,
     supportsInterrupt: true,
+    supportsNativeResume: true,
     supportsActiveSteering: true,
     supportsSteeringByInterruptRestart: false,
     supportsQueuedMessages: true,
@@ -746,6 +747,8 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
           return records.session;
         },
         events: Stream.fromQueue(events),
+        // Keep watching for turns started by other lume clients after a reply ends.
+        idleTimeoutMs: 30 * 60 * 1000,
         // Keeps the session, and so the children it follows, while lume still runs them.
         hasPendingBackgroundWork: Effect.sync(
           () => runner.pendingBackgroundWork || children.running,
@@ -813,6 +816,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
           Effect.sync(() => runner.retryRestart(runId, retryRunId)),
         endRestartLoad: ({ runId }) => runner.endRestart(runId),
         startTurn,
+        resumeTurn: (input) => startTurn(ProviderAdapter.resumeTurnInput(input)),
         // A `/compact` message is a turn like any other, which the runner sends as a compaction.
         compactThread: startTurn,
         steerTurn: (args) =>

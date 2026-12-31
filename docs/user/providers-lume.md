@@ -58,6 +58,9 @@ runs on the session's current choice.
   MCP tool; other tools show as generic tool cards. Tool output appears when the call finishes.
 - **Stop** withdraws a message lume has not started, and stops a running turn. A Stop lume cannot
   take yet, such as while the connection is down, is applied once it can.
+- After **Stop**, **Resume** asks the same lume session to “Continue where you left off.”
+  T3 Code shows **Resumed thread** instead of another user message. This starts a new turn;
+  it does not restart a cancelled command or discard a run held for recovery.
 - Messages sent while lume works are steered into the running turn. One lume did not take is queued
   as the next message.
 - Threads reopen the same lume session after T3 Code restarts, and when you switch back to lume

@@ -868,6 +868,93 @@ describe("restarting T3 Code while lume runs on", () => {
       log.end(item, { failure: { kind: "aborted", message: "Stopped.", retryable: false } }),
     );
 
+  it.live.each([
+    { name: "reopens the idle session", held: false, watch: false },
+    { name: "leaves a held run alone", held: true, watch: false },
+    { name: "includes the note about a stopped watch", held: false, watch: true },
+    { name: "keeps held work even with a stopped watch note", held: true, watch: true },
+  ])("Resume after Stop $name", ({ held, watch }) =>
+    processes("lume-manual-resume", { continues: true }, (host) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* cutOff(host)(t);
+          const session = host.session();
+          if (watch) {
+            const pr = { threadId, host: "github.com", repository: "example/project", number: 7 };
+            yield* t.orchestrator.dispatch({
+              type: "thread.pull-request.link",
+              commandId: CommandId.make(`link:${++seq}`),
+              ...pr,
+              url: "https://github.com/example/project/pull/7",
+              source: "agent",
+            });
+            yield* t.orchestrator.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make(`watch:${++seq}`),
+              ...pr,
+              watching: true,
+            });
+          }
+          yield* t.stop;
+          yield* asked(host, () => session.aborted.length === 1);
+          endStopped(session, itemOf(session));
+          session.status = "idle";
+          const stopped = yield* t.settled(1);
+          assert.equal(stopped.status, "interrupted");
+          if (watch) yield* t.stop;
+          if (held) session.status = "held";
+          else if (!watch) yield* t.letGo;
+          yield* t.orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`resume:${++seq}`),
+            threadId,
+            messageId: MessageId.make(`message:${seq}`),
+            manualContinuationOfRunId: stopped.id,
+            text: "Continue where you left off.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          if (held) {
+            yield* Effect.raceFirst(
+              t.settled(2),
+              Effect.promise(() => session.firstRecover),
+            );
+            assert.deepEqual(session.recovers, []);
+            const errors = (yield* t.projection).turnItems.flatMap((item) =>
+              item.type === "error" ? [item.failure.message] : [],
+            );
+            assert.include(errors.join(), "held run");
+            assert.equal(session.sends.length, 1);
+            return;
+          }
+          const next = yield* asked(host, () => session.sends[1]);
+          assert.include(JSON.stringify(next.input), "Continue where you left off.");
+          assert.notInclude(JSON.stringify(next.input), "ONE");
+          if (watch)
+            assert.include(JSON.stringify(next.input), "stopped watching these pull requests");
+          const item = session.start(next.key);
+          say(session, item, "second", "After.");
+          end(session, item);
+          assert.equal((yield* t.settled(2)).status, "completed");
+          const thread = yield* t.projection;
+          const userMessages = thread.messages.filter((message) => message.createdBy === "user");
+          assert.deepEqual(
+            userMessages.map((message) => message.text),
+            ["ONE", ""],
+          );
+          assert.equal(userMessages[1]?.notification?.summary, "Resumed thread");
+          assert.deepEqual(shape(thread), [
+            { status: "interrupted", texts: ["Before."] },
+            { status: "completed", texts: ["After."] },
+          ]);
+          assert.equal(session.sends.length, 2);
+          assert.equal(host.sessions.size, 1);
+        }),
+    ]),
+  );
+
   it.live("Stop during a reply ends that reply, and a second Stop the work beside it", () =>
     processes("stop-reply", { continues: true }, (host, other) => [
       (t) =>
