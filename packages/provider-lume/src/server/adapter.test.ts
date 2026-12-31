@@ -1,6 +1,7 @@
 import { assert, describe, expect, it } from "@effect/vitest";
 import { recordedAt } from "@repo/transcript/testing";
-import { RemoteError } from "@repo/wire";
+import { MEDIA_READ_MAX_BYTES, SESSION_WIRE_MAX_FRAME_BYTES } from "@repo/session-model";
+import { jsonBytes, RemoteError } from "@repo/wire";
 import { MessageId, ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { ProviderAdapterTurnStartError } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -31,7 +32,68 @@ import { TestLumeHost } from "./lumeHost.testkit.ts";
 
 const settings = Schema.decodeSync(LumeSettings)({ enabled: true });
 
+const savedImage = Effect.fnUntraced(function* (id: string, sizeBytes: number) {
+  const provider = yield* ProviderHost;
+  const fs = yield* FileSystem.FileSystem;
+  const attachment = {
+    type: "image",
+    id,
+    name: `${id}.png`,
+    mimeType: "image/png",
+    sizeBytes,
+  } as const;
+  yield* fs.writeFile(provider.resolveAttachmentPath(attachment)!, Buffer.alloc(sizeBytes));
+  return attachment;
+});
+
 describe("LumeAdapterV2", () => {
+  it.effect("counts instructions and escaped user text against the image frame budget", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const image = yield* savedImage("edge", MEDIA_READ_MAX_BYTES);
+      yield* sendTurn(host, opened, 1, { text: '"'.repeat(600), attachments: [image] });
+      const [text, instructions] = inputTexts(host.session().sends[0]!.input);
+      assert.include(text, (yield* ProviderHost).resolveAttachmentPath(image)!);
+      assert.include(instructions, "<runtime_info>");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps oversized images as paths without requeuing a combined steer", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const provider = yield* ProviderHost;
+      const large = yield* savedImage("large", 7_000_000);
+      const { key, providerTurn } = yield* sendTurn(host, opened, 1, { attachments: [large] });
+      const session = host.session();
+      session.start(key);
+      const images = yield* Effect.forEach(["a", "b", "c"], (id) => savedImage(id, 2_200_000));
+      yield* opened.runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: runIdOf(1),
+        providerThread: opened.providerThread,
+        providerTurnId: providerTurn.id,
+        message: {
+          messageId: MessageId.make("message:large-steer"),
+          text: "Review these too",
+          attachments: images,
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const [ordinary, steer] = session.sends;
+      assert.isBelow(jsonBytes(ordinary!.input), SESSION_WIRE_MAX_FRAME_BYTES);
+      assert.include(inputTexts(ordinary!.input)[0], provider.resolveAttachmentPath(large)!);
+      assert.equal(steer!.delivery, "steer");
+      assert.isBelow(jsonBytes(steer!.input), SESSION_WIRE_MAX_FRAME_BYTES);
+      expect(steer!.input).toMatchObject({
+        content: [{ type: "text" }, { type: "image" }, { type: "image" }],
+      });
+      assert.include(inputTexts(steer!.input)[0], provider.resolveAttachmentPath(images[2]!)!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("lists the turn's workspace folders without changing the checkout", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();

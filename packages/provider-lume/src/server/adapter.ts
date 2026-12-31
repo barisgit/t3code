@@ -36,7 +36,7 @@ import {
   makeLumeLink,
 } from "./connection.ts";
 import { errorText, LUME_PROVIDER, lumeCall, lumeProtocolError } from "./errors.ts";
-import { lumeMessageParts } from "./message.ts";
+import { lumeMessage } from "./message.ts";
 import { enforceLumePolicy } from "./policy.ts";
 import { lumeConversation } from "./projection.ts";
 import { makeLumeBackground } from "./background.ts";
@@ -514,7 +514,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         refusedAfterSelect: ({ modelSelection }) => {
           if (offered !== undefined) offered = { ...offered, before: modelSelection };
         },
-        messageParts: Effect.fnUntraced(function* (message, inlineContextLength = 0) {
+        message: Effect.fnUntraced(function* (message, send, inlineContextLength = 0) {
           const context = message.text.slice(0, inlineContextLength);
           const skill = lumeSkillCommand(message.text.slice(inlineContextLength));
           if (skill !== undefined) {
@@ -528,7 +528,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
                 reason: `lume has no skill ${skill.name} for this thread's project and role.`,
               });
           }
-          return yield* lumeMessageParts({
+          return yield* lumeMessage({
+            session: sessionId(),
+            send,
             text: skill === undefined ? message.text : `${context}${lumeSkillPrompt(skill)}`,
             attachments: message.attachments,
             providerHost,

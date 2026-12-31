@@ -1,4 +1,4 @@
-import type { Message, UserPart } from "@repo/data";
+import type { Message } from "@repo/data";
 import { ConnectError } from "@repo/session-client";
 import type { AgentSession, SessionInfo } from "@repo/session-model";
 import type { PersistentList, TranscriptView, TurnPart, TurnView } from "@repo/transcript";
@@ -30,6 +30,7 @@ import {
   lumeTurnTokenUsage,
   type LumeTurnOutcome,
 } from "./projection.ts";
+import { userMessage, type LumeSend } from "./message.ts";
 import type { LumeRecords } from "./records.ts";
 import type { LumeRegistration } from "./registration.ts";
 import { lumeCompactFocus } from "./slashCommands.ts";
@@ -79,29 +80,15 @@ export interface LumeTurnRunnerContext extends Pick<
   readonly refusedAfterSelect: (
     input: Pick<ProviderAdapter.ProviderAdapterTurnInput, "modelSelection">,
   ) => void;
-  readonly messageParts: (
+  readonly message: (
     message: ProviderAdapter.ProviderAdapterTurnMessage,
+    send: LumeSend,
     inlineContextLength?: number,
   ) => Effect.Effect<
-    ReadonlyArray<UserPart>,
+    Message,
     ProviderAdapter.ProviderAdapterProtocolError | ProviderSelectionRefusedError
   >;
 }
-
-const userMessage = Effect.fnUntraced(function* (
-  parts: ReadonlyArray<UserPart>,
-  instructions?: string,
-) {
-  const message: Message = {
-    id: yield* randomUuidV4,
-    role: "user",
-    content: [
-      ...parts,
-      ...(instructions === undefined ? [] : [{ type: "text" as const, text: instructions }]),
-    ],
-  };
-  return message;
-});
 
 /** A run T3 did not send, by its place in the transcript. */
 type LumeWakeSource = Exclude<LumeSource, { kind: "sent" }>;
@@ -752,6 +739,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         ? yield* adoptRestarted()
         : undefined;
     wakes.delete(turnInput.message.messageId);
+    const sendKey = lumeSendKey(turnInput.attemptId, turnInput.message.messageId);
     let input: Message | undefined;
     let model: string | undefined;
     const focus = lumeCompactFocus(turnInput.message);
@@ -760,24 +748,30 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       model = yield* context.select(turnInput);
       if (model !== undefined) records.setModel(model);
       if (focus === undefined) {
-        // Stop ends a lume run. Like Copilot, continue in the same session with a prompt
-        // rather than replaying the interrupted request or adding a user row in T3.
-        const parts = turnInput.resume
-          ? [{ type: "text" as const, text: "Continue where you left off." }]
-          : yield* context
-              .messageParts(turnInput.message, turnInput.inlineContextLength)
-              .pipe(
-                Effect.tapError(() => Effect.sync(() => context.refusedAfterSelect(turnInput))),
-              );
         const instructions = buildRuntimeInstructions({
           harness: "lume",
           runtimePolicy: turnInput.runtimePolicy,
           model: records.session.model ?? undefined,
         });
-        input = yield* userMessage(parts, instructions);
+        // Stop ends a lume run. Like Copilot, continue in the same session with a prompt
+        // rather than replaying the interrupted request or adding a user row in T3.
+        input = turnInput.resume
+          ? userMessage(
+              yield* randomUuidV4,
+              [{ type: "text", text: "Continue where you left off." }],
+              instructions,
+            )
+          : yield* context
+              .message(
+                turnInput.message,
+                { key: sendKey, instructions },
+                turnInput.inlineContextLength,
+              )
+              .pipe(
+                Effect.tapError(() => Effect.sync(() => context.refusedAfterSelect(turnInput))),
+              );
       }
     }
-    const sendKey = lumeSendKey(turnInput.attemptId, turnInput.message.messageId);
     const done = yield* Deferred.make<void>();
     const startedAt = yield* DateTime.now;
     const key = turnInput.message.messageId;
@@ -947,9 +941,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       !registration.valid(args.providerThread)
     )
       return yield* lumeProtocolError("This lume turn cannot be steered");
-    const parts = yield* context.messageParts(args.message);
     const steerKey = `${LUME_T3_STEER}${yield* randomUuidV4}`;
-    const steerMessage = yield* userMessage(parts);
+    const steerMessage = yield* context.message(args.message, { key: steerKey, delivery: "steer" });
     const update = (status: "pending" | "completed" | "cancelled") =>
       emit({
         type: "steer.updated",

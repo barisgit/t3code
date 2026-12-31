@@ -74,7 +74,7 @@ describe("provider attachment prompts", () => {
       const text = yield* providerMessageTextWithAttachmentPaths({
         text: "Fix this.",
         attachments: [captured],
-        omitNativeImagePaths: true,
+        inlineImages: new Set([captured]),
         resolveAttachmentPath,
       });
 

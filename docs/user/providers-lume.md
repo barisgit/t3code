@@ -56,7 +56,8 @@ runs on the session's current choice.
 - In a multi-folder project, T3 Code tells lume which folders belong to the project. The thread
   stays in its primary checkout. Listing other folders does not grant extra file permissions.
 - Images go directly to lume, including when you steer a running turn. A model without image input
-  receives a notice instead of the image. Other attachments are listed by their saved paths.
+  receives a notice instead of the image. Images that do not fit in the message and other
+  attachments are listed by their saved paths.
 - Streamed answers, live reasoning and tool calls. lume's `bash` shows as a command card, `edit`
   and `write` as file changes with the text before and after, and `call_mcp` as the named server's
   MCP tool; other tools show as generic tool cards. Tool output appears when the call finishes.
