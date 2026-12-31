@@ -3,11 +3,13 @@ import type { UserPart } from "@repo/data";
 import { ConnectError } from "@repo/session-client";
 import { MEDIA_READ_MAX_BYTES } from "@repo/session-model";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
-import type { TextGenerationError } from "@t3tools/contracts/git";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import { INSTANCE_ID, layerTest, savedImage } from "./adapterHarness.testkit.ts";
@@ -28,6 +30,13 @@ const connected = Effect.fnUntraced(function* (host: TestLumeHost) {
 
 const title = (generation: ProviderTextGeneration, selection = modelSelection) =>
   generation.generateThreadTitle({ cwd, message: "Fix the invoice", modelSelection: selection });
+
+const encodeError = Schema.encodeSync(Schema.fromJsonString(TextGenerationError));
+/** Neither what T3 logs nor what it sends a client holds the injected path. */
+const assertNoPath = (error: TextGenerationError) => {
+  assert.notInclude(Cause.pretty(Cause.fail(error)), "/private");
+  assert.notInclude(encodeError(error), "/private");
+};
 
 describe("lume text generation", () => {
   it.effect.each<{
@@ -178,14 +187,7 @@ describe("lume text generation", () => {
         yield* detail,
         "This lume cannot generate text: its ai extension is missing or off. Update lume, turn the extension on, or choose another text generation model.",
       );
-      host.extensionFailure = { reason: "invalid-input", message: "prompt: refused" };
-      assert.equal(yield* detail, "lume refused the text generation request: prompt: refused");
       host.extensionFailure = undefined;
-      host.extensionReply = {
-        ok: false,
-        error: { kind: "rate_limit", message: "Rate limited.", retryable: true },
-      };
-      assert.equal(yield* detail, "lume text generation failed: Rate limited.");
       for (const reply of [
         { ok: true, text: "Fix totals" },
         { ok: true, output: { title: 1 } },
@@ -233,17 +235,59 @@ describe("lume text generation", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("tells T3 whether lume calls a failure worth another try", () =>
+  const general =
+    "lume could not generate the text. Try again, or choose another text generation model.";
+  it.effect.each([
+    { kind: "quota", retryable: false, detail: "The quota of lume's provider account is used up." },
+    {
+      kind: "rate_limit",
+      retryable: true,
+      detail: "lume's provider is limiting requests. Try again later.",
+    },
+    {
+      kind: "auth",
+      retryable: false,
+      detail: "lume's provider refused the sign-in, or there is none. Sign in to it in lume.",
+    },
+    {
+      kind: "invalid_request",
+      retryable: false,
+      detail:
+        "The request was rejected. Check that lume offers the chosen text generation model and thinking level.",
+    },
+    {
+      kind: "overflow",
+      retryable: false,
+      detail: "The request is too large for the chosen text generation model.",
+    },
+    { kind: "aborted", retryable: false, detail: "lume cancelled the text generation request." },
+    { kind: "provider", retryable: true, detail: general },
+  ])("words a $kind failure itself and passes no text of lume's on", (expected) =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const { kind, retryable, detail } = expected;
+      const message = "ENOENT: /private/project/key";
+      host.extensionReply = { ok: false, error: { kind, message, retryable } };
+      const error = yield* title(yield* connected(host)).pipe(Effect.flip);
+      assert.deepEqual([error.detail, error.retryable], [detail, retryable]);
+      assertNoPath(error);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("passes no text of a refused or malformed call on", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();
       const generation = yield* connected(host);
-      for (const [kind, retryable] of [
-        ["aborted", false],
-        ["overloaded", true],
-      ] as const) {
-        host.extensionReply = { ok: false, error: { kind, message: "Stopped.", retryable } };
-        assert.equal((yield* title(generation).pipe(Effect.flip)).retryable, retryable);
+      const message = "ai.generate: ENOENT: /private/project/key";
+      for (const reason of ["failed", "invalid-input", "unavailable"] as const) {
+        host.extensionFailure = { reason, message };
+        const error = yield* title(generation).pipe(Effect.flip);
+        if (reason !== "unavailable") assert.equal(error.detail, general);
+        assertNoPath(error);
       }
+      host.extensionFailure = undefined;
+      host.extensionReply = { ok: false, error: message };
+      assertNoPath(yield* title(generation).pipe(Effect.flip));
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

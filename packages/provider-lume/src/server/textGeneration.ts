@@ -21,10 +21,31 @@ const LumeReply = Schema.Union([
   Schema.Struct({ ok: Schema.Literal(true), output: Schema.Unknown }),
   Schema.Struct({
     ok: Schema.Literal(false),
-    error: Schema.Struct({ message: Schema.String, retryable: Schema.Boolean }),
+    error: Schema.Struct({ kind: Schema.String, retryable: Schema.Boolean }),
   }),
 ]);
 const decodeReply = Schema.decodeUnknownEffect(LumeReply);
+
+/** Lume's own messages can hold paths or provider text, and T3 logs these errors, so T3 words them. */
+function failureDetail(kind?: string) {
+  switch (kind) {
+    case "quota":
+      return "The quota of lume's provider account is used up.";
+    case "rate_limit":
+      return "lume's provider is limiting requests. Try again later.";
+    case "auth":
+      return "lume's provider refused the sign-in, or there is none. Sign in to it in lume.";
+    // Lume gives an unknown model or level no kind of its own.
+    case "invalid_request":
+      return "The request was rejected. Check that lume offers the chosen text generation model and thinking level.";
+    case "overflow":
+      return "The request is too large for the chosen text generation model.";
+    case "aborted":
+      return "lume cancelled the text generation request.";
+    default:
+      return "lume could not generate the text. Try again, or choose another text generation model.";
+  }
+}
 
 /** The model reference `raw` runs; lume resolves Auto as it would for a new Session. */
 async function modelReference(client: ConnectedClient, raw: ModelSelection) {
@@ -88,24 +109,23 @@ export const makeLumeTextGeneration = Effect.fn("makeLumeTextGeneration")(functi
         connected.extension.call("ai", "generate", input, { signal }),
       ).pipe(TextGenerationOperations.timeoutResponse(request));
       if ("failed" in outcome) {
-        const { reason, message } = outcome.failed;
+        const { reason } = outcome.failed;
         return yield* failure(
           reason === "unavailable" || reason === "no-such-operation"
             ? "This lume cannot generate text: its ai extension is missing or off. Update lume, turn the extension on, or choose another text generation model."
-            : `lume refused the text generation request: ${message}`,
+            : failureDetail(),
         );
       }
-      const invalid = (cause: unknown) =>
-        failure("lume returned invalid structured output.", cause);
-      const reply = yield* decodeReply(outcome.value).pipe(Effect.mapError(invalid));
+      const invalid = "lume returned invalid structured output.";
+      const reply = yield* decodeReply(outcome.value).pipe(Effect.mapError(() => failure(invalid)));
       if (!reply.ok)
         return yield* new TextGenerationError({
           operation,
-          detail: `lume text generation failed: ${reply.error.message}`,
+          detail: failureDetail(reply.error.kind),
           retryable: reply.error.retryable,
         });
       return yield* Schema.decodeUnknownEffect(outputSchema)(reply.output).pipe(
-        Effect.mapError(invalid),
+        Effect.mapError((cause) => failure(invalid, cause)),
       );
     },
     (effect, { operation }) =>
