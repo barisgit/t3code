@@ -37,27 +37,9 @@ interface LumeCallOutputContext extends Pick<LumeItemContext, "driver" | "emit">
 }
 
 /**
- * What `next` adds after `shown`, or `undefined` when it does not continue it. The texts are
- * compared because their secrets are masked, so `bytes`, the size before masking, does not say
- * where in the text the new part starts. Once lume gives only the output's end, which starts at a
- * line, `next` starts at a later line of `shown`.
- */
-function appendedText(shown: RunningOutput, next: RunningOutput): string | undefined {
-  if (next.bytes - shown.bytes > Buffer.byteLength(next.text)) return undefined;
-  if (next.text.startsWith(shown.text)) return next.text.slice(shown.text.length);
-  if (next.bytes <= RUNNING_OUTPUT_BYTES) return undefined;
-  let line = shown.text.indexOf("\n") + 1;
-  while (line > 0 && line < shown.text.length) {
-    const kept = shown.text.slice(line);
-    if (next.text.startsWith(kept)) return next.text.slice(kept.length);
-    line = shown.text.indexOf("\n", line) + 1;
-  }
-  return undefined;
-}
-
-/**
  * Shows what running commands write. lume only tells that a Call's output grew, so its tail is
- * read, one read per Call at a time, and only what T3 does not have yet is sent on.
+ * read, one read per Call at a time. What it adds is appended while lume gives the whole output and
+ * it still starts with what T3 has, which a secret masked since then changes; else it is replaced.
  */
 export function makeLumeCallOutput(context: LumeCallOutputContext) {
   const followed = new Map<OrchestrationV2TurnItem["id"], FollowedCall>();
@@ -70,19 +52,23 @@ export function makeLumeCallOutput(context: LumeCallOutputContext) {
     const output = records[0]?.output;
     // The command's row can have settled during the read, and has the final output then.
     if (output === undefined || followed.get(call.item.id) !== call) return;
-    const appended = call.shown === undefined ? undefined : appendedText(call.shown, output);
+    const { shown } = call;
+    if (output.bytes === shown?.bytes) return;
     call.shown = output;
-    if (appended === "") return;
+    const appends =
+      shown !== undefined &&
+      output.bytes <= RUNNING_OUTPUT_BYTES &&
+      output.text.startsWith(shown.text);
     yield* context.emit({
       type: "command_output.delta",
       driver: context.driver,
       threadId: call.item.threadId,
       itemId: call.item.id,
-      ...(appended === undefined
-        ? { chunk: output.text, replace: true }
-        : { chunk: appended, snapshot: () => output.text }),
+      ...(appends
+        ? { chunk: output.text.slice(shown.text.length), snapshot: () => output.text }
+        : { chunk: output.text, replace: true }),
     });
-    if (appended === undefined && output.text.length > LARGE_REPLACEMENT_CHARS)
+    if (!appends && output.text.length > LARGE_REPLACEMENT_CHARS)
       yield* Effect.sleep(REPLACE_INTERVAL);
   });
 

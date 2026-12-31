@@ -91,17 +91,57 @@ describe("lume live command output", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("appends to an output of which lume only gives the end", () =>
+  // Past its limit lume gives only the output's end, and where that continues what T3 has is unknown.
+  it.effect.each([
+    {
+      name: "a line after a long log",
+      before: lines(0, 10_000),
+      after: "last\n",
+      ends: "line 9999\nlast\n",
+    },
+    {
+      name: "a secret of several lines shown in part",
+      before: `${"x".repeat(64 * 1024)}\n=\nkey SEC\n=\n`,
+      after: "RET\n",
+      ends: "=\nkey *\n",
+    },
+    {
+      name: "more of the same lines",
+      before: "a\n".repeat(40_000),
+      after: "a\n".repeat(10),
+      ends: "a\n",
+    },
+    {
+      name: "many equal lines with another ending",
+      before: `${"a\n".repeat(40_000)}SEC\n=\n`,
+      after: "RET\n",
+      ends: "a\n*\n",
+    },
+  ])("replaces the end of a long output: $name", ({ before, after, ends }) =>
     Effect.gen(function* () {
-      const { opened, session, item } = yield* running(lines(0, 10_000));
-      const first = yield* opened.takeEvent(isOutput);
-      assert.isTrue(first.replace);
-      assert.isTrue(first.chunk.endsWith("line 9999\n"));
-      session.print(item, "t1", "SECRET\nlast\n");
-      session.secret = { text: "SECRET", mask: "*" };
+      const { opened, session, item } = yield* running(before);
+      session.secret = { text: "SEC\n=\nRET", mask: "*" };
+      yield* opened.takeEvent(isOutput);
+      session.print(item, "t1", after);
       yield* marker(opened, session, item);
       yield* TestClock.adjust("500 millis");
-      assert.equal(shown(yield* opened.takeEvent(isOutput)), "*\nlast\n");
+      const next = yield* opened.takeEvent(isOutput);
+      assert.isTrue(next.replace);
+      assert.isTrue(next.chunk.endsWith(ends));
+      assert.notInclude(next.chunk, "SEC");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows the end of a command without waiting for its next read", () =>
+    Effect.gen(function* () {
+      const { opened, session, item } = yield* running(lines(0, 10_000));
+      yield* opened.takeEvent(isOutput);
+      session.print(item, "t1", "last\n");
+      session.write((log) => log.settle(item, "t1", { status: "done", value: 0, text: "all" }));
+      const settled = yield* opened.takeEvent(itemOf("command_execution", "completed"));
+      assert.equal(settled.turnItem.output, "all");
+      yield* TestClock.adjust("1 second");
+      assert.equal(session.callReads.length, 1);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
