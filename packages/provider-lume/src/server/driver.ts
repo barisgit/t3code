@@ -1,4 +1,3 @@
-import { TextGenerationError } from "@t3tools/contracts/git";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { LumeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -25,16 +24,15 @@ import {
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { type LumeAdapterV2DriverEnv, makeLumeAdapterV2 } from "./adapter.ts";
+import { type LumeAdapterV2DriverEnv, makeLumeAdapterV2, makeLumeConnection } from "./adapter.ts";
 import type { LumeCatalog } from "./selection.ts";
-import { lumeSlashCommands } from "./slashCommands.ts";
 import {
   buildInitialLumeProviderSnapshot,
   checkLumeProviderStatus,
-  lumeSnapshotModels,
+  withLumeCatalog,
 } from "./status.ts";
+import { makeLumeTextGeneration } from "./textGeneration.ts";
 import { lumeUsageReader, type LumeUsageReaderEnv } from "./usage.ts";
 
 const DRIVER_KIND = ProviderDriverKind.make("lume");
@@ -43,24 +41,6 @@ const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
   provider: DRIVER_KIND,
   packageName: null,
 });
-
-const unsupportedTextGeneration: ProviderTextGeneration = (() => {
-  const unsupported = (operation: string) =>
-    Effect.fail(
-      new TextGenerationError({
-        operation,
-        detail: "Lume does not provide application text generation.",
-      }),
-    );
-  return {
-    generateCommitMessage: () => unsupported("generateCommitMessage"),
-    generatePrContent: () => unsupported("generatePrContent"),
-    generateBranchName: () => unsupported("generateBranchName"),
-    generateThreadTitle: () => unsupported("generateThreadTitle"),
-    generateReviewGuide: () => unsupported("generateReviewGuide"),
-    generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
-  };
-})();
 
 export type LumeDriverEnv =
   | LumeAdapterV2DriverEnv
@@ -120,11 +100,7 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
           Stream.runForEach((read) =>
             read === undefined
               ? Effect.void
-              : publishSnapshot({
-                  ...snapshot,
-                  models: lumeSnapshotModels(settings.provider, read),
-                  slashCommands: lumeSlashCommands(read.skills),
-                }),
+              : publishSnapshot(withLumeCatalog(snapshot, settings.provider, read)),
           ),
         ),
     }).pipe(
@@ -139,10 +115,15 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       ),
     );
 
+    const lumeLink = yield* makeLumeConnection({
+      settings: effectiveConfig,
+      environment: processEnv,
+    });
     const orchestrationAdapter = yield* makeLumeAdapterV2({
       instanceId,
       settings: effectiveConfig,
       environment: processEnv,
+      link: lumeLink,
       catalog,
       continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
     }).pipe(
@@ -166,7 +147,7 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       enabled,
       snapshot,
       orchestrationAdapter,
-      textGeneration: unsupportedTextGeneration,
+      textGeneration: makeLumeTextGeneration(() => lumeLink().client()),
     } satisfies ProviderInstance;
   }),
 };

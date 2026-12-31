@@ -1,4 +1,5 @@
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { LumeSettings } from "../settings.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as DateTime from "effect/DateTime";
@@ -25,6 +26,18 @@ export const lumeSnapshotModels = (settings: LumeSettings, catalog: LumeCatalog 
     settings.customModels,
     lumeCustomModelCapabilities(catalog),
   );
+
+/** `snapshot` with what the host's catalogue adds to it. */
+export const withLumeCatalog = (
+  snapshot: ServerProvider,
+  settings: LumeSettings,
+  catalog: LumeCatalog,
+): ServerProvider => ({
+  ...snapshot,
+  models: lumeSnapshotModels(settings, catalog),
+  slashCommands: lumeSlashCommands(catalog.skills),
+  ...(catalog.generatesText === false ? { supportsTextGeneration: false } : {}),
+});
 
 /** The models T3 offers; `checkProvider` opens no Session. */
 function snapshot(settings: LumeSettings, checkedAt: string, probe: ProviderProbeResult) {

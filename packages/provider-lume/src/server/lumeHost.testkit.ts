@@ -15,6 +15,7 @@ import {
   type EventsOptions,
   type Session,
   type NamedCheckout,
+  type OperationFailure,
   type SessionEvent,
   type SessionInfo,
   type Submission,
@@ -498,6 +499,12 @@ export class TestLumeHost {
   readonly extensionCalls: Array<{ contract: string; operation: string; input: Json }> = [];
   /** What an extension call answers: by default every MCP client server is served. */
   extensionReply: Json = { servers: [] };
+  /** Set by a test: why extension calls give no value. */
+  extensionFailure: OperationFailure | undefined;
+  /** The signal of the latest extension call, which aborts when its client cancels it. */
+  extensionSignal: AbortSignal | undefined;
+  /** The extension operations the host describes, as `contract.operation`. */
+  extensionOperations: ReadonlyArray<string> = [];
   /** Set by a test: extension calls answer once it resolves. */
   extensionHold: Promise<void> | undefined;
   watchHold?: Promise<void>;
@@ -600,12 +607,27 @@ export class TestLumeHost {
 
   readonly #extension: Backend["extension"] = {
     ...this.#fake.extension,
-    call: async (contract, operation, input) => {
+    call: async (contract, operation, input, options) => {
       this.extensionCalls.push({ contract, operation, input });
+      this.extensionSignal = options?.signal;
       this.#asks.notify();
       await this.extensionHold;
-      return { value: this.extensionReply };
+      return this.extensionFailure === undefined
+        ? { value: this.extensionReply }
+        : { failed: this.extensionFailure };
     },
+  };
+
+  readonly #extensions: Backend["extensions"] = {
+    ...this.#fake.extensions,
+    describe: async () => ({
+      ...(await this.#fake.extensions.describe()),
+      operations: this.extensionOperations.map((name) => {
+        const [contract = "", operation = ""] = name.split(".");
+        const schema = { jsonSchema: {} };
+        return { contract, operation, scope: "host", input: schema, output: schema };
+      }),
+    }),
   };
 
   readonly #actions: Backend["actions"] = {
@@ -624,6 +646,7 @@ export class TestLumeHost {
     get: (target, property) => {
       if (property === "sessions") return this.#sessions;
       if (property === "extension") return this.#extension;
+      if (property === "extensions") return this.#extensions;
       if (property === "host") return this.#host;
       if (property === "roles") return this.#roles;
       if (property === "actions") return this.#actions;

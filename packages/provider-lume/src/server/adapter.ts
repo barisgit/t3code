@@ -192,6 +192,8 @@ export interface LumeAdapterV2Options {
   readonly environment: NodeJS.ProcessEnv;
   /** Opens a connected Client for each link attempt; by default over a started `lu` stdio entry. */
   readonly connector?: LumeConnector;
+  /** The instance's link, when something besides the adapter uses it too. */
+  readonly link?: () => LumeLink;
   /** Where the adapter publishes the host's picker catalogue at startup and on thread open. */
   readonly catalog?: SubscriptionRef.SubscriptionRef<LumeCatalog | undefined>;
   /** Where runs T3 did not send are offered as continuations of their thread. */
@@ -206,14 +208,11 @@ type Inbox =
   | { readonly type: "open" }
   | { readonly type: "lost"; readonly detail: string };
 
-export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
-  options: LumeAdapterV2Options,
+/** The one link that serves the picker, text generation and every thread of an instance. */
+export const makeLumeConnection = Effect.fn("makeLumeConnection")(function* (
+  options: Pick<LumeAdapterV2Options, "settings" | "environment" | "connector">,
 ) {
-  const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const providerHost = yield* ProviderHost.ProviderHost;
-  const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-
-  // One link serves the picker and every thread of this instance.
   const stdio = options.connector
     ? undefined
     : yield* makeLumeStdio({
@@ -233,6 +232,16 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
   yield* Effect.addFinalizer(() =>
     link === undefined ? Effect.void : Effect.promise(() => link!.close()),
   );
+  return lumeLink;
+});
+
+export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
+  options: LumeAdapterV2Options,
+) {
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const providerHost = yield* ProviderHost.ProviderHost;
+  const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const lumeLink = options.link ?? (yield* makeLumeConnection(options));
   let catalogRead: { client: ConnectedClient; read: Promise<LumeCatalog> } | undefined;
   let catalogue: LumeCatalog | undefined;
   // Publish only the latest read when a thread opens during startup.
