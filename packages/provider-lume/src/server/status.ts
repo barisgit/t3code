@@ -1,5 +1,4 @@
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import type { UsageLimitSourceAccount } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { LumeSettings } from "../settings.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -19,8 +18,10 @@ import {
   spawnAndCollect,
   type ProviderProbeResult,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import type { LumeConnection, LumeListed } from "./connection.ts";
 import { type LumeCatalog, lumeCustomModelCapabilities, lumeProviderModels } from "./selection.ts";
 import { lumeSlashCommands } from "./slashCommands.ts";
+import { lumeUsageLimitAccounts } from "./usageLimits.ts";
 
 /** Auto and real models share the host's preset and role controls. */
 export const lumeSnapshotModels = (settings: LumeSettings, catalog: LumeCatalog | undefined) =>
@@ -30,51 +31,54 @@ export const lumeSnapshotModels = (settings: LumeSettings, catalog: LumeCatalog 
     lumeCustomModelCapabilities(catalog),
   );
 
-/** `snapshot` with what the host's catalogue adds to it. */
-export const withLumeCatalog = (
+/** `snapshot` with what lume listed on the instance's connection. */
+export const withLumeListed = (
   snapshot: ServerProvider,
   settings: LumeSettings,
-  catalog: LumeCatalog | undefined,
+  { catalog, accounts }: LumeListed,
 ): ServerProvider => ({
   ...snapshot,
   models: lumeSnapshotModels(settings, catalog),
   slashCommands: lumeSlashCommands(catalog?.skills ?? []),
   ...(catalog?.generatesText === false ? { supportsTextGeneration: false } : {}),
+  ...(accounts
+    ? { usageLimitAccounts: lumeUsageLimitAccounts(accounts, catalog?.providerLabels) }
+    : {}),
 });
 
-/**
- * Adds each catalogue read and the accounts read after it to `snapshot`. The catalogue does not
- * wait for the accounts: a probe's snapshot has none of the host's models until it is published.
- */
-export const enrichLumeSnapshot = (input: {
-  readonly settings: LumeSettings;
-  readonly snapshot: ServerProvider;
-  readonly getSnapshot: Effect.Effect<ServerProvider>;
-  readonly publishSnapshot: (snapshot: ServerProvider) => Effect.Effect<void>;
-  readonly signalEnriched: Effect.Effect<void>;
-  readonly catalog: SubscriptionRef.SubscriptionRef<LumeCatalog | undefined>;
-  readonly usageAccounts: Stream.Stream<ReadonlyArray<UsageLimitSourceAccount>>;
-}) =>
-  SubscriptionRef.changes(input.catalog).pipe(
-    Stream.switchMap((read) => {
-      const publish = (usageLimitAccounts: ServerProvider["usageLimitAccounts"]) =>
-        input.publishSnapshot({
-          ...withLumeCatalog(input.snapshot, input.settings, read),
-          ...(usageLimitAccounts === undefined ? {} : { usageLimitAccounts }),
-        });
-      const accounts = input.usageAccounts.pipe(
-        Stream.mapEffect((next) => publish(next).pipe(Effect.andThen(input.signalEnriched))),
+/** How an instance's snapshot is kept: `check` says whether lume runs, the connection the rest. */
+export const lumeSnapshotChecks = <E, R>(
+  connection: Pick<LumeConnection, "listed" | "refreshAccounts">,
+  settings: LumeSettings,
+  check: Effect.Effect<ServerProvider, E, R>,
+) => {
+  const complete = (snapshot: ServerProvider) =>
+    Effect.map(SubscriptionRef.get(connection.listed), (listed) =>
+      withLumeListed(snapshot, settings, listed),
+    );
+  return {
+    checkProvider: Effect.flatMap(check, complete),
+    // A refresh shows the accounts it asked for.
+    awaitEnrichmentOnRefresh: true,
+    enrichSnapshot: (pass: {
+      readonly snapshot: ServerProvider;
+      readonly publishSnapshot: (snapshot: ServerProvider) => Effect.Effect<void>;
+      readonly signalEnriched: Effect.Effect<void>;
+    }) => {
+      const publish = Effect.flatMap(complete(pass.snapshot), pass.publishSnapshot);
+      return Effect.all(
+        [
+          SubscriptionRef.changes(connection.listed).pipe(Stream.runForEach(() => publish)),
+          connection.refreshAccounts.pipe(
+            Effect.andThen(publish),
+            Effect.andThen(pass.signalEnriched),
+          ),
+        ],
+        { concurrency: "unbounded", discard: true },
       );
-      if (read === undefined) return accounts;
-      return Stream.unwrap(
-        input.getSnapshot.pipe(
-          Effect.flatMap((current) => publish(current.usageLimitAccounts)),
-          Effect.as(accounts),
-        ),
-      );
-    }),
-    Stream.runDrain,
-  );
+    },
+  };
+};
 
 /** The models T3 offers; `checkProvider` opens no Session. */
 function snapshot(settings: LumeSettings, checkedAt: string, probe: ProviderProbeResult) {

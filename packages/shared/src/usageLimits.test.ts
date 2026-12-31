@@ -1343,6 +1343,40 @@ describe("/usage-limits", () => {
   });
 });
 
+it("offers the limits of an instance's own accounts to that instance alone", () => {
+  const driver = ProviderDriverKind.make("lume");
+  const usageLimits = { checkedAt: "2026-09-03T12:00:00.000Z", windows: [] };
+  const withAccounts = provider({
+    driver,
+    usageLimitAccounts: [{ id: "work", driver, usageLimits }],
+  });
+  const without = provider({
+    driver,
+    instanceId: ProviderInstanceId.make("two"),
+    usageLimitAccounts: [],
+  });
+  const providers = [withAccounts, without];
+  expect(withUsageLimitsCommands(providers, []).map((entry) => entry.slashCommands.length)).toEqual(
+    [1, 0],
+  );
+  expect(
+    collectProviderUsageLimits(
+      without.instanceId,
+      providers,
+      [],
+      Date.parse(usageLimits.checkedAt),
+    ),
+  ).toBeNull();
+  expect(
+    collectProviderUsageLimits(
+      withAccounts.instanceId,
+      providers,
+      [],
+      Date.parse(usageLimits.checkedAt),
+    )?.accounts,
+  ).toHaveLength(1);
+});
+
 describe("sameUsageLimitCommandCoverage", () => {
   const codexAccount = {
     id: "a",

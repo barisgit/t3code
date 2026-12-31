@@ -577,6 +577,12 @@ export class TestLumeHost {
   startPreset?: string;
   accounts: ReadonlyArray<HostDataItem> = [];
   accountsUnavailable = false;
+  /** The page each account read asked for. */
+  readonly accountReads: Array<string | undefined> = [];
+  /** Set by a test: account reads answer once it resolves. */
+  accountHold: Promise<void> | undefined;
+  /** Set by a test: the page that follows an account page. */
+  accountNext?: (page: string | undefined) => string | undefined;
   accountWatch?: NonNullable<Backend["host"]>["watch"];
   projectSkills?: (folder: string) => ReadonlyArray<string>;
   /** The `models` host-data topic. */
@@ -641,12 +647,19 @@ export class TestLumeHost {
   };
 
   readonly #host: NonNullable<Backend["host"]> = {
-    list: async ({ topics }) => {
-      if (topics.includes("accounts") && this.accountsUnavailable)
-        throw new RemoteError("unavailable", "offline");
+    list: async ({ topics, page }) => {
+      const accounts = topics.includes("accounts");
+      if (accounts) {
+        this.accountReads.push(page);
+        this.#asks.notify();
+        await this.accountHold;
+        if (this.accountsUnavailable) throw new RemoteError("unavailable", "offline");
+      }
+      const next = accounts ? this.accountNext?.(page) : undefined;
       return {
         ...(this.accountWatch ? { cursor: "start" } : {}),
-        items: topics.includes("accounts")
+        ...(next === undefined ? {} : { next }),
+        items: accounts
           ? this.accounts
           : [
               ...this.providers,

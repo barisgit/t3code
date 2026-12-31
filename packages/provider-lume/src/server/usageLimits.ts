@@ -10,10 +10,10 @@ import {
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
-import * as Stream from "effect/Stream";
-import { LUME_PROVIDER } from "./errors.ts";
+import { LUME_PROVIDER, lumeCall } from "./errors.ts";
 
 function durationOf(minutes: number | undefined) {
   if (minutes === 300) return { kind: "session", label: "Session" } as const;
@@ -87,65 +87,108 @@ function accountLimits(
   };
 }
 
-/** A watch invalidates the paged listing, including when a login disappears or the feed resets. */
-export function lumeUsageAccounts(
-  connect: () => Promise<ConnectedClient>,
-  providers: () => ReadonlyMap<string, string> | undefined,
-) {
-  // One stream per adapter, restarted by catalogue and provider refreshes.
-  let accounts: UsageLimitSourceAccount[] = [];
-  return Stream.callback<readonly UsageLimitSourceAccount[]>((queue) =>
-    Effect.gen(function* () {
-      const now = DateTime.formatIso(yield* DateTime.now);
-      yield* Effect.promise(async (signal) => {
-        const topics = [ACCOUNTS_TOPIC];
-        try {
-          const client = await connect();
-          while (!signal.aborted) {
-            const rows: UsageLimitSourceAccount[] = [];
-            let page = await client.host.list({ topics });
-            const after = page.cursor;
-            for (;;) {
-              for (const item of page.items) {
-                if (item.key.startsWith("account:"))
-                  rows.push(accountLimits(item.value as unknown as AccountRow, now, providers()));
-              }
-              if (page.next === undefined) break;
-              page = await client.host.list({ topics, page: page.next });
-            }
-            if (signal.aborted) return;
-            // Notices have no reveal control. Number repeated labels in the same order as the list.
-            const counts = new Map<string, number>();
-            accounts = rows.map((row) => {
-              const name = row.label!;
-              const number = (counts.get(name) ?? 0) + 1;
-              counts.set(name, number);
-              return number > 1 || rows.some((other) => other !== row && other.label === name)
-                ? { ...row, label: `${name} ${number}` }
-                : row;
-            });
-            Queue.offerUnsafe(queue, accounts);
-            if (after === undefined) break;
-            let changed = false;
-            for await (const _change of client.host.watch({ topics, after, signal })) {
-              changed = true;
-              break;
-            }
-            if (!changed) break;
-          }
-        } catch {
-          if (signal.aborted) return;
-          Queue.offerUnsafe(
-            queue,
-            accounts.map((account) => ({
-              ...account,
-              usageLimits: makeUnavailableUsageLimits({ checkedAt: now, reason: "probeFailed" }),
-            })),
-          );
-        } finally {
-          Queue.endUnsafe(queue);
-        }
-      }).pipe(Effect.forkScoped);
-    }),
-  );
+/** The accounts lume listed last, and whether it could not be asked again since. */
+export interface LumeAccounts {
+  readonly rows: ReadonlyArray<AccountRow>;
+  readonly at: string;
+  readonly failed: boolean;
 }
+
+/** The accounts as T3 shows them, named by the catalogue's provider labels. */
+export function lumeUsageLimitAccounts(
+  { rows, at, failed }: LumeAccounts,
+  providers: ReadonlyMap<string, string> | undefined,
+): ReadonlyArray<UsageLimitSourceAccount> {
+  const accounts = rows.map((row) => accountLimits(row, at, providers));
+  // Notices have no reveal control. Number repeated labels in the same order as the list.
+  const counts = new Map<string, number>();
+  return accounts.map((account) => {
+    const name = account.label!;
+    const number = (counts.get(name) ?? 0) + 1;
+    counts.set(name, number);
+    return {
+      ...account,
+      label:
+        number > 1 || accounts.some((other) => other !== account && other.label === name)
+          ? `${name} ${number}`
+          : name,
+      ...(failed
+        ? { usageLimits: makeUnavailableUsageLimits({ checkedAt: at, reason: "probeFailed" }) }
+        : {}),
+    };
+  });
+}
+
+const topics = [ACCOUNTS_TOPIC];
+
+/**
+ * The one reader of lume's accounts. It lists them on each new Client, when asked and after each
+ * change: a change invalidates the paged listing, also when a login disappears or the feed resets.
+ */
+export const makeLumeAccountReader = Effect.fnUntraced(function* (
+  connect: () => Promise<ConnectedClient>,
+  publish: (accounts: LumeAccounts) => Effect.Effect<void>,
+) {
+  const wake = yield* Queue.sliding<void>(1);
+  /** The listing under way, or asked for. */
+  let listing: Deferred.Deferred<void> | undefined;
+  let rows: ReadonlyArray<AccountRow> = [];
+  const show = (failed: boolean) =>
+    DateTime.now.pipe(
+      Effect.flatMap((now) => publish({ rows, at: DateTime.formatIso(now), failed })),
+    );
+
+  /** Lists every page. Gives where its changes can be watched from, if lume can tell. */
+  const list = Effect.gen(function* () {
+    const client = yield* lumeCall("client", connect);
+    // This listing also answers what woke the reader while it connected.
+    yield* Queue.clear(wake);
+    let page = yield* lumeCall("host.list", () => client.host.list({ topics }));
+    const after = page.cursor;
+    const items = [...page.items];
+    while (page.next !== undefined) {
+      const next = page.next;
+      page = yield* lumeCall("host.list", () => client.host.list({ topics, page: next }));
+      items.push(...page.items);
+    }
+    rows = items
+      .filter(({ key }) => key.startsWith("account:"))
+      .map(({ value }) => value as unknown as AccountRow);
+    yield* show(false);
+    return after === undefined ? undefined : { client, after };
+  }).pipe(Effect.catch(() => show(true).pipe(Effect.as(undefined))));
+
+  /** Ends at the first change after a listing; a watch that ends without one never does. */
+  const change = ({ client, after }: { client: ConnectedClient; after: string }) =>
+    lumeCall("host.watch", async (signal) => {
+      for await (const _change of client.host.watch({ topics, after, signal })) return true;
+      return false;
+    }).pipe(
+      Effect.catch(() => show(true).pipe(Effect.as(false))),
+      Effect.flatMap((changed) => (changed ? Effect.void : Effect.never)),
+    );
+
+  yield* Effect.gen(function* () {
+    let watched: { client: ConnectedClient; after: string } | undefined;
+    while (true) {
+      yield* watched ? Effect.raceFirst(Queue.take(wake), change(watched)) : Queue.take(wake);
+      listing ??= Deferred.makeUnsafe<void>();
+      watched = yield* list;
+      const done = listing;
+      listing = undefined;
+      yield* Deferred.succeed(done, undefined);
+    }
+  }).pipe(Effect.forkScoped);
+
+  return {
+    /** Lists the accounts of a Client that just opened. */
+    clientOpened: Queue.offer(wake, undefined).pipe(Effect.asVoid),
+    refresh: Effect.suspend(() => {
+      if (listing === undefined) {
+        listing = Deferred.makeUnsafe<void>();
+        Queue.offerUnsafe(wake, undefined);
+      }
+      return Deferred.await(listing);
+    }),
+  };
+});

@@ -24,7 +24,7 @@ export const lumeProtocolError = (detail: string, payload?: unknown) =>
   });
 
 /** Runs one client request; a rejection becomes a protocol error naming the operation. */
-export const lumeCall = <A>(operation: string, run: () => Promise<A>) =>
+export const lumeCall = <A>(operation: string, run: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({
     try: run,
     catch: (cause) =>

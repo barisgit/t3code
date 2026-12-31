@@ -1125,17 +1125,28 @@ export function isUsageLimitsCommand(prompt: string): boolean {
 const unreadableHub = (source: UsageLimitSourceSnapshots[number]) =>
   source.kind === "cliproxy" && source.error !== undefined && source.accounts.length === 0;
 
-export function hasProviderUsageLimits(
+/** Instances of a driver pool their own limits, but not the accounts one of them lists. */
+const driverHasLimits = (
   driver: ServerProvider["driver"],
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+) =>
+  providersWithLimits(providers).some(
+    (provider) => provider.driver === driver && provider.usageLimits !== undefined,
+  ) ||
+  sources.some(
+    (source) =>
+      source.accounts.some((account) => account.driver === driver) || unreadableHub(source),
+  );
+
+export function hasProviderUsageLimits(
+  selected: ServerProvider,
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
 ): boolean {
   return (
-    providersWithLimits(providers).some((provider) => provider.driver === driver) ||
-    sources.some(
-      (source) =>
-        source.accounts.some((account) => account.driver === driver) || unreadableHub(source),
-    )
+    providersWithLimits([selected]).length > 0 ||
+    driverHasLimits(selected.driver, providers, sources)
   );
 }
 
@@ -1159,13 +1170,8 @@ export function withUsageLimitsCommands(
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
 ): ServerProvider[] {
-  const supportedDrivers = new Set([
-    ...providersWithLimits(providers).map((provider) => provider.driver),
-    ...sources.flatMap((source) => source.accounts.map((account) => account.driver)),
-  ]);
-  const unreadableSource = sources.some(unreadableHub);
   return providers.map((provider) => {
-    if (!unreadableSource && !supportedDrivers.has(provider.driver)) return provider;
+    if (!hasProviderUsageLimits(provider, providers, sources)) return provider;
     const commands = (items: readonly ServerProviderSlashCommand[]) => [
       ...items.filter((command) => command.name !== USAGE_LIMITS_COMMAND.name),
       USAGE_LIMITS_COMMAND,
@@ -1240,7 +1246,8 @@ export function collectProviderUsageLimits(
     shownHubs.flatMap((source) => source.accounts.filter(routes).map((account) => account.driver)),
   );
   if (drivers.size === 0) drivers.add(selected.driver);
-  if (![...drivers].some((driver) => hasProviderUsageLimits(driver, providers, sources))) {
+  const ownLimits = providersWithLimits([selected]).length > 0;
+  if (!ownLimits && ![...drivers].some((driver) => driverHasLimits(driver, providers, sources))) {
     return null;
   }
   const resolveKey = accountKeyResolver([
@@ -1341,7 +1348,7 @@ export function collectProviderUsageLimits(
       limits: shownCredits ? { ...orderedLimits, resetCredits: shownCredits } : orderedLimits,
     });
   }
-  if (providersWithLimits([selected]).length) {
+  if (ownLimits) {
     for (const account of selected.usageLimitAccounts ?? []) {
       if (account.usageLimits.notice)
         notices.push(`${account.label ?? account.driver}: ${account.usageLimits.notice}`);

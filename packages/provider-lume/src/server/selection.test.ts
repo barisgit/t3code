@@ -11,9 +11,11 @@ import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
+import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -27,22 +29,25 @@ import {
 } from "../modelSelection.ts";
 import { LumeSettings } from "../settings.ts";
 import {
+  connectionTo,
   INSTANCE_ID,
   isTerminal,
   layerTest,
+  listedOnce,
   open,
   type Opened,
   sendTurn,
 } from "./adapterHarness.testkit.ts";
 import { makeLumeAdapterV2 } from "./adapter.ts";
-import type { LumeCatalog } from "./selection.ts";
+import { lumeUsageLimitAccounts } from "./usageLimits.ts";
+import type { LumeConnection } from "./connection.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
 import { lumeProviderModels, lumeSelect, readLumeCatalog } from "./selection.ts";
 import {
   buildInitialLumeProviderSnapshot,
-  enrichLumeSnapshot,
+  lumeSnapshotChecks,
   lumeSnapshotModels,
-  withLumeCatalog,
+  withLumeListed,
 } from "./status.ts";
 
 const decodeModel = Schema.decodeSync(ServerProviderModel);
@@ -72,9 +77,10 @@ const turn = Effect.fnUntraced(function* (
   model: string,
   values: Record<string, string> = {},
 ) {
-  const caps = lumeSnapshotModels(settings, yield* SubscriptionRef.get(opened.catalog)).find(
-    (entry) => entry.slug === model,
-  )?.capabilities;
+  const caps = lumeSnapshotModels(
+    settings,
+    (yield* SubscriptionRef.get(opened.connection.listed)).catalog,
+  ).find((entry) => entry.slug === model)?.capabilities;
   const selections = Object.entries(values).map(([id, value]) => ({ id, value }));
   const options = caps
     ? buildExplicitProviderOptionSelectionsFromDescriptors(
@@ -95,6 +101,11 @@ const turn = Effect.fnUntraced(function* (
   yield* opened.takeEvent(isTerminal);
   return sent.providerTurn;
 });
+
+const accountsOf = (connection: LumeConnection) =>
+  listedOnce(connection, ({ accounts }) => accounts !== undefined).pipe(
+    Effect.map(({ accounts }) => lumeUsageLimitAccounts(accounts!, undefined)),
+  );
 
 describe("draft discovery", () => {
   it.effect("lists the selected folder without opening a session and tolerates older hosts", () =>
@@ -143,19 +154,11 @@ describe("draft discovery", () => {
         key: `account:${accountId}`,
         value: { provider, accountId, label },
       }));
-      const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
-      const adapter = yield* makeLumeAdapterV2({
-        instanceId: INSTANCE_ID,
-        settings,
-        environment: {},
-        connector: host.connector,
-        catalog,
-      });
-      yield* SubscriptionRef.changes(catalog).pipe(
-        Stream.filter((read) => read !== undefined),
-        Stream.runHead,
+      const { catalog, accounts: read } = yield* listedOnce(
+        yield* connectionTo(host.connector),
+        (listed) => listed.catalog !== undefined && listed.accounts !== undefined,
       );
-      const accounts = Option.getOrThrow(yield* adapter.usageAccounts.pipe(Stream.runHead));
+      const accounts = lumeUsageLimitAccounts(read!, catalog!.providerLabels);
       assert.deepEqual(
         accounts.map(({ label, email }) => [label, email]),
         [
@@ -182,13 +185,11 @@ describe("draft discovery", () => {
           },
         },
       ];
-      const adapter = yield* makeLumeAdapterV2({
-        instanceId: INSTANCE_ID,
-        settings,
-        environment: {},
-        connector: host.connector,
-      });
-      const read = adapter.usageAccounts.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+      const connection = yield* connectionTo(host.connector);
+      const read = connection.refreshAccounts.pipe(
+        Effect.andThen(SubscriptionRef.get(connection.listed)),
+        Effect.map(({ accounts }) => lumeUsageLimitAccounts(accounts!, undefined)),
+      );
       const first = yield* read;
       assert.equal(first[0]?.usageLimits.windows[0]?.usedPercent, 31);
       host.accountsUnavailable = true;
@@ -222,13 +223,7 @@ describe("draft discovery", () => {
           },
         },
       ];
-      const adapter = yield* makeLumeAdapterV2({
-        instanceId: INSTANCE_ID,
-        settings,
-        environment: {},
-        connector: host.connector,
-      });
-      const [account] = Option.getOrThrow(yield* adapter.usageAccounts.pipe(Stream.runHead));
+      const [account] = yield* accountsOf(yield* connectionTo(host.connector));
       assert.equal(account?.email, "a@example.com");
       assert.equal(account?.label, "openai");
       assert.deepEqual(
@@ -269,20 +264,21 @@ describe("draft discovery", () => {
           },
         })),
       ];
-      const adapter = yield* makeLumeAdapterV2({
-        instanceId: INSTANCE_ID,
-        settings,
-        environment: {},
-        connector: host.connector,
-      });
       host.accountWatch = async function* () {
         if (host.accounts.length === 0) return;
         host.accounts = [];
         yield { cursor: "next", reset: true };
       };
-      const updates = yield* adapter.usageAccounts.pipe(Stream.take(2), Stream.runCollect);
-      assert.deepEqual(updates[1], []);
-      const rows = updates[0]!;
+      const changed = Promise.withResolvers<void>();
+      const watch = host.accountWatch;
+      host.accountWatch = async function* (options) {
+        await changed.promise;
+        yield* watch(options);
+      };
+      const connection = yield* connectionTo(host.connector);
+      const rows = yield* accountsOf(connection);
+      changed.resolve();
+      yield* listedOnce(connection, ({ accounts }) => accounts?.rows.length === 0);
       assert.deepEqual(
         rows.map((row) => row.id),
         ["work", "home", "blocked"],
@@ -482,22 +478,12 @@ describe("lume model selection", () => {
       Effect.gen(function* () {
         const host = withCatalogue();
         let attempts = 0;
-        const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
-        yield* makeLumeAdapterV2({
-          instanceId: INSTANCE_ID,
-          settings,
-          environment: {},
-          connector: async (signal) => {
-            if (retry && ++attempts === 1) throw new ConnectError("unreachable", "Starting");
-            return host.connector(signal);
-          },
-          catalog,
+        const connection = yield* connectionTo(async (signal) => {
+          if (retry && ++attempts === 1) throw new ConnectError("unreachable", "Starting");
+          return host.connector(signal);
         });
-        const first = yield* SubscriptionRef.changes(catalog).pipe(
-          Stream.filter((read) => read !== undefined),
-          Stream.runHead,
-        );
-        const models = lumeSnapshotModels(settings, Option.getOrThrow(first));
+        const { catalog } = yield* listedOnce(connection, (listed) => listed.catalog !== undefined);
+        const models = lumeSnapshotModels(settings, catalog);
         assert.deepEqual(
           models.map((model) => model.slug),
           ["default", "anthropic/fast", "openai/plain"],
@@ -513,19 +499,9 @@ describe("lume model selection", () => {
   it.effect("reads the catalogue again on a new Client while no thread is open", () =>
     Effect.gen(function* () {
       const host = withCatalogue();
-      const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
-      yield* makeLumeAdapterV2({
-        instanceId: INSTANCE_ID,
-        settings,
-        environment: {},
-        connector: host.connector,
-        catalog,
-      });
+      const connection = yield* connectionTo(host.connector);
       const reads = (generatesText: boolean) =>
-        SubscriptionRef.changes(catalog).pipe(
-          Stream.filter((read) => read?.generatesText === generatesText),
-          Stream.runHead,
-        );
+        listedOnce(connection, ({ catalog }) => catalog?.generatesText === generatesText);
       yield* reads(false);
       host.extensionOperations = ["ai.generate"];
       yield* Effect.promise(() => host.dropConnection());
@@ -550,8 +526,8 @@ describe("lume model selection", () => {
         (connected) => Effect.promise(() => connected.close()),
       );
       const supported = Effect.promise(() => readLumeCatalog(client)).pipe(
-        Effect.map((read) =>
-          isProviderTextGenerationCapable(withLumeCatalog(base, settings, read)),
+        Effect.map((catalog) =>
+          isProviderTextGenerationCapable(withLumeListed(base, settings, { catalog })),
         ),
       );
       // Until lume answered, T3 asks it rather than passing it over.
@@ -563,46 +539,69 @@ describe("lume model selection", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("shows the catalogue and known accounts while an account read is pending", () =>
+  it.effect("keeps what lume listed through refreshes, which share one account read", () =>
     Effect.gen(function* () {
-      const base = {
+      const host = withCatalogue();
+      host.accounts = [
+        {
+          topic: "accounts",
+          key: "account:work",
+          value: { accountId: "work", label: "Work", provider: "openai" },
+        },
+      ];
+      host.accountNext = (page) => (page === undefined ? "two" : undefined);
+      const connection = yield* connectionTo(host.connector);
+      yield* listedOnce(
+        connection,
+        ({ catalog, accounts }) => catalog !== undefined && accounts !== undefined,
+      );
+      const probe = {
         ...(yield* buildInitialLumeProviderSnapshot(settings)),
         instanceId: INSTANCE_ID,
         driver: ProviderDriverKind.make("lume"),
+        status: "ready" as const,
+        installed: true,
       };
-      const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>({
-        models: [{ ref: "openai/plain", provider: "openai", name: "Plain", thinking: [] }],
-        presets: [],
-        roles: [],
-        skills: ["teach"],
-        generatesText: false,
+      const checks = lumeSnapshotChecks(connection, settings, Effect.succeed(probe));
+      const provider = yield* makeManagedServerProvider<LumeSettings>({
+        resolveMaintenance: () =>
+          Effect.succeed(
+            makeManualOnlyProviderMaintenanceCapabilities({
+              provider: probe.driver,
+              packageName: null,
+            }),
+          ),
+        getSettings: Effect.succeed(settings),
+        streamSettings: Stream.empty,
+        haveSettingsChanged: () => false,
+        initialSnapshot: () => Effect.succeed(probe),
+        refreshOnInterval: false,
+        ...checks,
       });
-      const usageLimitAccounts = [
-        {
-          id: "work",
-          driver: base.driver,
-          usageLimits: { checkedAt: base.checkedAt, windows: [] },
-        },
+      const shown = (snapshot: ServerProvider) => [
+        snapshot.models.length,
+        isProviderTextGenerationCapable(snapshot),
+        snapshot.usageLimitAccounts?.length,
       ];
-      const published = yield* Queue.unbounded<ServerProvider>();
-      let signalled = false;
-      yield* enrichLumeSnapshot({
-        settings,
-        snapshot: base,
-        getSnapshot: Effect.succeed({ ...base, usageLimitAccounts }),
-        publishSnapshot: (next) => Queue.offer(published, next).pipe(Effect.asVoid),
-        signalEnriched: Effect.sync(() => (signalled = true)),
-        catalog,
-        usageAccounts: Stream.never,
-      }).pipe(Effect.forkScoped);
-      const shown = yield* Queue.take(published);
-      assert.include(
-        shown.models.map(({ slug }) => slug),
-        "openai/plain",
+      // A periodic check publishes this as it is.
+      assert.deepEqual(shown(yield* checks.checkProvider), [3, false, 2]);
+      yield* provider.refresh;
+
+      const answered = Promise.withResolvers<void>();
+      host.accountHold = answered.promise;
+      const reads = host.accountReads.length;
+      const refreshing = yield* provider.refresh.pipe(Effect.forkScoped);
+      yield* Effect.promise(() => host.until(() => host.accountReads.length > reads));
+      const joining = yield* Effect.forEach([1, 2, 3], () =>
+        connection.refreshAccounts.pipe(Effect.forkScoped({ startImmediately: true })),
       );
-      assert.isFalse(isProviderTextGenerationCapable(shown));
-      assert.deepEqual(shown.usageLimitAccounts, usageLimitAccounts);
-      assert.isFalse(signalled);
+      yield* connection.readCatalog(yield* Effect.promise(connection.client), true);
+      assert.deepEqual(shown(yield* provider.getSnapshot), [3, false, 2]);
+      host.accounts = [];
+      answered.resolve();
+      yield* Fiber.joinAll(joining);
+      assert.deepEqual(shown(yield* Fiber.join(refreshing)), [3, false, 0]);
+      assert.deepEqual(host.accountReads.slice(reads), [undefined, "two"]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -613,11 +612,11 @@ describe("lume model selection", () => {
         const host = withCatalogue();
         host.startPreset = "lean";
         const opened = yield* open(host);
-        const catalog = yield* SubscriptionRef.changes(opened.catalog).pipe(
-          Stream.filter((read) => read !== undefined),
-          Stream.runHead,
+        const { catalog } = yield* listedOnce(
+          opened.connection,
+          (listed) => listed.catalog !== undefined,
         );
-        const models = lumeSnapshotModels(settings, Option.getOrUndefined(catalog));
+        const models = lumeSnapshotModels(settings, catalog);
         assert.deepEqual(
           models.map((model) => model.slug),
           ["default", "anthropic/fast", "openai/plain"],

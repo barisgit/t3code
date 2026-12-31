@@ -709,6 +709,13 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     }),
   );
 
+  /** Shows which servers lume left out, once until that changes. */
+  const showMcpNotice = Effect.fnUntraced(function* (turn: LumeTurn, notice: string | undefined) {
+    if (notice === shownMcpNotice) return;
+    shownMcpNotice = notice;
+    if (notice !== undefined) yield* items.warn(turn, "mcp-servers", notice);
+  });
+
   /**
    * Starts a T3 turn. A continuation turn adopts the wake its message names, and a restart
    * continuation the run of the turn T3 cut off, and shows that run; any other sends its message,
@@ -837,10 +844,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         firstRunOrdinal: turnInput.providerThread.firstRunOrdinal ?? turnInput.runOrdinal,
         lastRunOrdinal: turnInput.runOrdinal,
       });
-      if (input !== undefined && mcpNotice !== shownMcpNotice) {
-        shownMcpNotice = mcpNotice;
-        if (mcpNotice !== undefined) yield* items.warn(turn, "mcp-servers", mcpNotice);
-      }
+      if (input !== undefined) yield* showMcpNotice(turn, mcpNotice);
       // A continuation shows its run as it stands, and so does a message lume had before T3
       // crashed; a continuation whose wake is gone has nothing to show.
       const found = currentRun(source);
@@ -934,6 +938,26 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     );
   });
 
+  const steerDeclined = (args: ProviderAdapter.ProviderAdapterSteerInput) =>
+    new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+      driver,
+      providerThreadId: args.providerThread.id,
+      providerTurnId: args.providerTurnId,
+    });
+
+  /**
+   * Gives the Session what changed of the thread's MCP servers before a steer. T3 changes neither
+   * the thread's project nor its own tool choices while a turn runs, so the turn's thread stands.
+   */
+  const refreshMcp = Effect.fn("LumeTurnRunner.refreshMcp")(function* (
+    args: ProviderAdapter.ProviderAdapterSteerInput,
+  ) {
+    if (active?.providerTurn.id !== args.providerTurnId) return undefined;
+    return yield* registration
+      .refreshMcp(active.input.appThread)
+      .pipe(Effect.mapError(() => steerDeclined(args)));
+  });
+
   /**
    * Sends `args`' message into the running turn. Resolves with the wait for lume's answer: a steer
    * lume took joins the run at its next boundary, or opens the next turn; one it does not have is
@@ -941,6 +965,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
    */
   const steer = Effect.fn("LumeTurnRunner.steer")(function* (
     args: ProviderAdapter.ProviderAdapterSteerInput,
+    mcpNotice: string | undefined,
   ) {
     const turn = active;
     if (
@@ -960,11 +985,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         messageId: args.message.messageId,
         status,
       }).pipe(context.eventPermit.withPermits(1));
-    const declined = new ProviderAdapter.ProviderAdapterSteerDeclinedError({
-      driver,
-      providerThreadId: args.providerThread.id,
-      providerTurnId: args.providerTurnId,
-    });
+    const declined = steerDeclined(args);
+    yield* showMcpNotice(turn, mcpNotice).pipe(context.eventPermit.withPermits(1));
     yield* update("pending");
     const submission = yield* lumeCall("session.send", async () =>
       (await registration.session()).send(steerMessage, { key: steerKey, delivery: "steer" }),
@@ -1212,6 +1234,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       for (const view of turns ?? []) yield* offerWakes(view, false);
     }, context.eventPermit.withPermits(1)),
     start,
+    refreshMcp,
     steer,
     replyStopRefusal,
     interrupt,

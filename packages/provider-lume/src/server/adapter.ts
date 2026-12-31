@@ -1,4 +1,4 @@
-import { completeTranscript, type ConnectedClient } from "@repo/session-client";
+import { completeTranscript } from "@repo/session-client";
 import type { AgentSession } from "@repo/session-model";
 import { transcript, transcriptView } from "@repo/transcript";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
@@ -29,15 +29,9 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { LumeSettings } from "../settings.ts";
-import {
-  type LumeConnector,
-  type LumeLink,
-  lumeStdioConnector,
-  makeLumeLink,
-} from "./connection.ts";
+import { type LumeConnection, type LumeConnector, makeLumeConnection } from "./connection.ts";
 import { errorText, LUME_PROVIDER, lumeCall, lumeProtocolError } from "./errors.ts";
 import { lumeMessage } from "./message.ts";
-import { lumeUsageAccounts } from "./usageLimits.ts";
 import { enforceLumePolicy } from "./policy.ts";
 import { lumeConversation } from "./projection.ts";
 import { makeLumeBackground, stopLumeTask } from "./background.ts";
@@ -50,14 +44,7 @@ import {
   type LumeAttachment,
   makeLumeRegistration,
 } from "./registration.ts";
-import {
-  type LumeCatalog,
-  lumeContextWindow,
-  lumeSelect,
-  lumeSelectSince,
-  type LumeShown,
-  readLumeCatalog,
-} from "./selection.ts";
+import { lumeContextWindow, lumeSelect, lumeSelectSince, type LumeShown } from "./selection.ts";
 import { INHERIT, LUME_AUTO } from "../modelSelection.ts";
 import { pickerFacts, watchLumeSelection } from "./liveSelection.ts";
 import {
@@ -67,7 +54,6 @@ import {
   readLumeSkills,
   readProjectSkills,
 } from "./slashCommands.ts";
-import { makeLumeStdio } from "./stdio.ts";
 import { makeLumeTurnItems } from "./turn.ts";
 import { type LumeContinuations, makeLumeTurnRunner } from "./turnRunner.ts";
 import { makeLumeWaits } from "./waits.ts";
@@ -199,8 +185,6 @@ export interface LumeAdapterV2Options {
   readonly connector?: LumeConnector;
   /** The instance's connection, when something besides the adapter uses it too. */
   readonly connection?: LumeConnection;
-  /** Where the adapter publishes the host's picker catalogue, on each new Client and thread open. */
-  readonly catalog?: SubscriptionRef.SubscriptionRef<LumeCatalog | undefined>;
   /** Where runs T3 did not send are offered as continuations of their thread. */
   readonly continuationRequests?: LumeContinuations;
 }
@@ -213,45 +197,6 @@ type Inbox =
   | { readonly type: "open" }
   | { readonly type: "lost"; readonly detail: string };
 
-export interface LumeConnection {
-  readonly link: () => LumeLink;
-  /** The newest Client the link opened, until the adapter takes it. */
-  readonly opened: Queue.Dequeue<ConnectedClient>;
-}
-
-/** The one link that serves the picker, text generation and every thread of an instance. */
-export const makeLumeConnection = Effect.fn("makeLumeConnection")(function* (
-  options: Pick<LumeAdapterV2Options, "settings" | "environment" | "connector">,
-) {
-  const providerHost = yield* ProviderHost.ProviderHost;
-  const stdio = options.connector
-    ? undefined
-    : yield* makeLumeStdio({
-        command: options.settings.commandPath || "lu",
-        args: options.settings.commandArgs,
-        cwd: providerHost.paths.cwd,
-        env: options.environment,
-      });
-  const connectClient = options.connector ?? lumeStdioConnector(stdio!.open);
-  const opened = yield* Queue.sliding<ConnectedClient>(1);
-  const connector: LumeConnector = async (signal) => {
-    const client = await connectClient(signal);
-    Queue.offerUnsafe(opened, client);
-    return client;
-  };
-  let link: LumeLink | undefined;
-  // A refused link never connects again and holds no connection; the next use asks lume anew,
-  // which says whether the refusal still stands.
-  const lumeLink = () => {
-    if (link?.link.link.view.state === "failed") link = undefined;
-    return (link ??= makeLumeLink(connector, () => stdio?.diagnostic() ?? ""));
-  };
-  yield* Effect.addFinalizer(() =>
-    link === undefined ? Effect.void : Effect.promise(() => link!.close()),
-  );
-  return { link: lumeLink, opened } satisfies LumeConnection;
-});
-
 export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
   options: LumeAdapterV2Options,
 ) {
@@ -259,36 +204,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
   const providerHost = yield* ProviderHost.ProviderHost;
   const fileSystem = yield* FileSystem.FileSystem;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-  const { link: lumeLink, opened } = options.connection ?? (yield* makeLumeConnection(options));
-  let catalogRead: { client: ConnectedClient; read: Promise<LumeCatalog> } | undefined;
-  let catalogue: LumeCatalog | undefined;
-  // Publish only the latest read when a thread opens during startup.
-  const catalogFor = Effect.fnUntraced(function* (client: ConnectedClient, refresh = false) {
-    if (!refresh && catalogRead?.client === client) {
-      const { read } = catalogRead;
-      return yield* lumeCall("catalog.read", () => read);
-    }
-    const read = readLumeCatalog(client, catalogue).then((listed) => (catalogue = listed));
-    catalogRead = { client, read };
-    const catalog = yield* lumeCall("catalog.read", () => read);
-    if (options.catalog && catalogRead.read === read)
-      yield* SubscriptionRef.set(options.catalog, catalog);
-    return catalog;
-  });
-
-  // Drafts and text generation need the catalogue without a Session, and a new Client may reach
-  // an updated lume. A failed read must not block startup or the next Client's read.
-  if (options.settings.enabled && options.catalog) {
-    yield* Stream.fromQueue(opened).pipe(
-      Stream.runForEach((client) =>
-        catalogFor(client).pipe(
-          Effect.catch((error) => Effect.logDebug("Lume catalogue read failed", error)),
-        ),
-      ),
-      Effect.forkScoped,
-    );
-    lumeLink();
-  }
+  const connection = options.connection ?? (yield* makeLumeConnection(options));
+  const { link: lumeLink, client: lumeClient } = connection;
+  const catalogue = () => SubscriptionRef.getUnsafe(connection.listed).catalog;
 
   const adapter = ProviderAdapter.ProviderAdapter.of({
     instanceId: options.instanceId,
@@ -299,7 +217,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
     }),
     previewSelection: Effect.fn("LumeAdapter.previewSelection")((draft) =>
       lumeCall("roles.catalogue", async () => {
-        const client = await lumeLink().client();
+        const client = await lumeClient();
         const edit = lumeSelect(draft);
         const { preview } = await client.roles.catalogue({ preview: edit });
         if (!preview) throw new Error("This host cannot preview an opening selection.");
@@ -315,7 +233,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
     watchSelection: (id) => watchLumeSelection(lumeLink(), options.instanceId, id),
     editSelection: Effect.fn("LumeAdapter.editSelection")((session, field, value) =>
       lumeCall("sessions.select", async () => {
-        const client = await lumeLink().client();
+        const client = await lumeClient();
         const handle = await client.sessions.get(session);
         try {
           const auto =
@@ -360,7 +278,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       let shown: ReadonlyArray<LumeShown> = [];
       const refreshCatalog = () =>
         lumeCall("catalog.client", shared.client).pipe(
-          Effect.flatMap((client) => catalogFor(client, true)),
+          Effect.flatMap((client) => connection.readCatalog(client, true)),
           Effect.ignore,
           Effect.forkIn(scope),
         );
@@ -370,7 +288,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
        * it is read from is fetched first: the catalogue, and the model the Session runs.
        */
       const readWindow = Effect.gen(function* () {
-        yield* lumeCall("catalog.client", shared.client).pipe(Effect.flatMap(catalogFor));
+        yield* lumeCall("catalog.client", shared.client).pipe(
+          Effect.flatMap((client) => connection.readCatalog(client)),
+        );
         const session = yield* lumeCall("sessions.open", registration.session);
         const running = yield* lumeCall("session.running", () => session.running());
         if (running) records.setModel(running.model);
@@ -522,7 +442,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         cutRuns,
         records,
         registration,
-        contextWindow: (model) => lumeContextWindow(catalogue, model),
+        contextWindow: (model) => lumeContextWindow(catalogue(), model),
         select: Effect.fnUntraced(function* (turnInput) {
           const attachment = registration.attachment;
           if (!attachment) return yield* lumeProtocolError("This lume thread is not attached");
@@ -805,7 +725,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         releasedTasksAfterReplyInterrupt: (thread) =>
           registration.valid(thread) ? background.tasks : undefined,
         // Whatever T3 selected: the Session runs its own model until a pick reaches it.
-        getModelContextWindow: () => lumeContextWindow(catalogue, sessionModel()),
+        getModelContextWindow: () => lumeContextWindow(catalogue(), sessionModel()),
         compactsBeforePrompt: true,
         // A skill command is a prompt, so it carries T3's context; a compaction has nowhere to.
         runsSlashCommand: (message) => lumeCompactFocus(message) !== undefined,
@@ -869,9 +789,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         // A `/compact` message is a turn like any other, which the runner sends as a compaction.
         compactThread: startTurn,
         steerTurn: (args) =>
-          runner.steer(args).pipe(
-            commands.withPermits(1),
-            // lume's answer may wait out a reconnect, which must not hold a Stop.
+          runner.refreshMcp(args).pipe(
+            Effect.flatMap((notice) => runner.steer(args, notice).pipe(commands.withPermits(1))),
+            // lume's answers may wait out a reconnect, which must not hold a Stop.
             Effect.flatten,
             Effect.mapError((cause) =>
               cause._tag === "ProviderAdapterSteerDeclinedError"
@@ -956,13 +876,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
   });
   return {
     ...enforceLumePolicy(adapter),
-    usageAccounts: lumeUsageAccounts(
-      () => lumeLink().client(),
-      () => catalogue?.providerLabels,
-    ),
     skillsForCwd: (cwd: string) =>
       lumeCall("skill.list", async () =>
-        readProjectSkills(await lumeLink().client(), cwd, catalogue?.skills),
+        readProjectSkills(await lumeClient(), cwd, catalogue()?.skills),
       ),
   };
 });

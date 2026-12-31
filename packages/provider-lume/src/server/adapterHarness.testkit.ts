@@ -18,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -32,8 +33,13 @@ import { ProviderHost } from "@t3tools/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { LumeSettings } from "../settings.ts";
 import { makeLumeAdapterV2 } from "./adapter.ts";
+import {
+  type LumeConnection,
+  type LumeConnector,
+  type LumeListed,
+  makeLumeConnection,
+} from "./connection.ts";
 import type { TestLumeHost } from "./lumeHost.testkit.ts";
-import type { LumeCatalog } from "./selection.ts";
 
 // The adapter over a `TestLumeHost`, as the provider's tests drive it.
 
@@ -88,6 +94,18 @@ export const savedImage = Effect.fnUntraced(function* (id: string, sizeBytes: nu
 /** Lets a test's clock run on by itself, for what the provider asks lume again after a wait. */
 export const runClock = TestClock.adjust("1 second").pipe(Effect.forever, Effect.forkScoped);
 
+/** An enabled instance's connection, opened through `connector`. */
+export const connectionTo = (connector: LumeConnector) =>
+  makeLumeConnection({ settings, environment: {}, connector });
+
+/** What lume listed, once `ready` accepts it. */
+export const listedOnce = ({ listed }: LumeConnection, ready: (listed: LumeListed) => boolean) =>
+  SubscriptionRef.changes(listed).pipe(
+    Stream.filter(ready),
+    Stream.runHead,
+    Effect.map(Option.getOrThrow),
+  );
+
 export const open = Effect.fnUntraced(function* (
   host: TestLumeHost,
   existingProviderThread?: OrchestrationV2ProviderThread,
@@ -96,13 +114,12 @@ export const open = Effect.fnUntraced(function* (
 ) {
   const continuations =
     yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
-  const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
+  const connection = yield* connectionTo(host.connector);
   const adapter = yield* makeLumeAdapterV2({
     instanceId: INSTANCE_ID,
     settings,
     environment: {},
-    connector: host.connector,
-    catalog,
+    connection,
     continuationRequests: {
       offer: (request) => Queue.offer(continuations, request).pipe(Effect.asVoid),
     },
@@ -147,7 +164,7 @@ export const open = Effect.fnUntraced(function* (
         ...loads,
         ...(existingProviderThread === undefined ? {} : { existingProviderThread }),
       });
-  return { adapter, runtime, takeEvent, takeUntil, providerThread, continuations, catalog };
+  return { adapter, runtime, takeEvent, takeUntil, providerThread, continuations, connection };
 });
 
 export type Opened = Effect.Success<ReturnType<typeof open>>;

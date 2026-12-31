@@ -6,8 +6,18 @@ import {
   type ReconnectingClient,
 } from "@repo/session-client";
 import type { Connection } from "@repo/wire";
+import type { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import { errorText, lumeProtocolError } from "./errors.ts";
+import type { LumeSettings } from "../settings.ts";
+import { errorText, lumeCall, lumeProtocolError } from "./errors.ts";
+import { type LumeCatalog, readLumeCatalog } from "./selection.ts";
+import { makeLumeStdio } from "./stdio.ts";
+import { type LumeAccounts, makeLumeAccountReader } from "./usageLimits.ts";
 
 /**
  * Opens one connected lume Client: the seam the adapter's reconnecting link calls for every
@@ -60,32 +70,147 @@ export interface LumeLink {
 
 export function makeLumeLink(connector: LumeConnector, diagnostic: () => string): LumeLink {
   const link = createClient<ConnectedClient>({ connect: (signal) => connector(signal) });
-  const failure = (message: string) => {
+  const failure = () => {
+    const state = link.link.view;
+    if (state.state !== "waiting" && state.state !== "failed") return undefined;
+    const message = `lume is unreachable: ${state.failure.message}`;
     const detail = diagnostic();
-    return lumeProtocolError(
-      detail === ""
-        ? `lume is unreachable: ${message}`
-        : `lume is unreachable: ${message}\n${detail}`,
-    );
+    return lumeProtocolError(detail === "" ? message : `${message}\n${detail}`);
   };
+  /** What every caller waits on together. */
+  let waiting: PromiseWithResolvers<ConnectedClient> | undefined;
+  const settle = (how: (callers: PromiseWithResolvers<ConnectedClient>) => void) => {
+    const callers = waiting;
+    waiting = undefined;
+    if (callers) how(callers);
+  };
+  // The link's own wait outlasts a failed attempt, so one serves the callers of every attempt.
+  let asked = false;
+  link.link.subscribe(() => {
+    const failed = failure();
+    if (failed) settle(({ reject }) => reject(failed));
+  });
   return {
     link,
     // A link that is waiting out a retry would hold a T3 command until lume comes back; T3
     // shows the failure instead and the user retries.
-    client: () =>
-      new Promise<ConnectedClient>((resolve, reject) => {
-        const check = () => {
-          const state = link.link.view;
-          if (state.state !== "waiting" && state.state !== "failed") return false;
-          reject(failure(state.failure.message));
-          return true;
-        };
-        if (check()) return;
-        const unsubscribe = link.link.subscribe(() => {
-          if (check()) unsubscribe();
-        });
-        link.client().then(resolve, reject).finally(unsubscribe);
-      }),
+    client: () => {
+      const failed = failure();
+      if (failed) return Promise.reject(failed);
+      waiting ??= Promise.withResolvers<ConnectedClient>();
+      const { promise } = waiting;
+      if (!asked) {
+        asked = true;
+        link
+          .client()
+          .finally(() => (asked = false))
+          .then(
+            (client) => settle(({ resolve }) => resolve(client)),
+            (error) => settle(({ reject }) => reject(error)),
+          );
+      }
+      return promise;
+    },
     close: () => link.close(),
   };
 }
+
+/** What lume last listed that every thread shares; a part is absent until lume listed it. */
+export interface LumeListed {
+  readonly catalog?: LumeCatalog;
+  readonly accounts?: LumeAccounts;
+}
+
+export interface LumeConnection {
+  readonly link: () => LumeLink;
+  readonly client: () => Promise<ConnectedClient>;
+  readonly listed: SubscriptionRef.SubscriptionRef<LumeListed>;
+  /** The catalogue read on `client`, once unless `refresh` asks for another read. */
+  readonly readCatalog: (
+    client: ConnectedClient,
+    refresh?: boolean,
+  ) => Effect.Effect<LumeCatalog, ProviderAdapterProtocolError>;
+  /** Lists the accounts again, or waits for the listing under way. */
+  readonly refreshAccounts: Effect.Effect<void>;
+}
+
+/**
+ * The one link that serves the picker, text generation and every thread of an instance, and the
+ * one reader of what they share: the catalogue and accounts, read on each Client it opens.
+ */
+export const makeLumeConnection = Effect.fn("makeLumeConnection")(function* (options: {
+  readonly settings: LumeSettings;
+  readonly environment: NodeJS.ProcessEnv;
+  /** Opens a connected Client for each link attempt; by default over a started `lu` stdio entry. */
+  readonly connector?: LumeConnector;
+}) {
+  const providerHost = yield* ProviderHost.ProviderHost;
+  const stdio = options.connector
+    ? undefined
+    : yield* makeLumeStdio({
+        command: options.settings.commandPath || "lu",
+        args: options.settings.commandArgs,
+        cwd: providerHost.paths.cwd,
+        env: options.environment,
+      });
+  const connectClient = options.connector ?? lumeStdioConnector(stdio!.open);
+  const opened = yield* Queue.sliding<ConnectedClient>(1);
+  let link: LumeLink | undefined;
+  // A refused link never connects again and holds no connection; the next use asks lume anew,
+  // which says whether the refusal still stands.
+  const lumeLink = () => {
+    if (link?.link.link.view.state === "failed") link = undefined;
+    return (link ??= makeLumeLink(
+      async (signal) => {
+        const client = await connectClient(signal);
+        Queue.offerUnsafe(opened, client);
+        return client;
+      },
+      () => stdio?.diagnostic() ?? "",
+    ));
+  };
+  yield* Effect.addFinalizer(() =>
+    link === undefined ? Effect.void : Effect.promise(() => link!.close()),
+  );
+  const client = () => lumeLink().client();
+
+  const listed = yield* SubscriptionRef.make<LumeListed>({});
+  let catalogRead: { client: ConnectedClient; read: Promise<LumeCatalog> } | undefined;
+  const readCatalog = Effect.fnUntraced(function* (on: ConnectedClient, refresh = false) {
+    if (!refresh && catalogRead?.client === on) {
+      const { read } = catalogRead;
+      return yield* lumeCall("catalog.read", () => read);
+    }
+    const read = readLumeCatalog(on, SubscriptionRef.getUnsafe(listed).catalog);
+    catalogRead = { client: on, read };
+    const catalog = yield* lumeCall("catalog.read", () => read);
+    // Publish only the latest read when a thread opens during startup.
+    if (catalogRead.read === read)
+      yield* SubscriptionRef.update(listed, (before) => ({ ...before, catalog }));
+    return catalog;
+  });
+  const accounts = yield* makeLumeAccountReader(client, (read) =>
+    SubscriptionRef.update(listed, (before) => ({ ...before, accounts: read })),
+  );
+
+  // Drafts and text generation need the catalogue without a Session, and a new Client may reach
+  // an updated lume. A failed read must not block startup or the next Client's read.
+  yield* Stream.fromQueue(opened).pipe(
+    Stream.runForEach((next) =>
+      accounts.clientOpened.pipe(
+        Effect.andThen(readCatalog(next)),
+        Effect.catch((error) => Effect.logDebug("Lume catalogue read failed", error)),
+      ),
+    ),
+    Effect.forkScoped,
+  );
+  if (options.settings.enabled) lumeLink();
+
+  return {
+    link: lumeLink,
+    client,
+    listed,
+    readCatalog,
+    refreshAccounts: accounts.refresh,
+  } satisfies LumeConnection;
+});

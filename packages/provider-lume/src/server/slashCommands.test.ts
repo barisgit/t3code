@@ -4,8 +4,6 @@ import { RemoteError } from "@repo/wire";
 import { knownProviderFailureMessage } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Stream from "effect/Stream";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import {
   INSTANCE_ID,
@@ -13,6 +11,7 @@ import {
   isTerminal,
   itemOf,
   layerTest,
+  listedOnce,
   open,
   runClock,
   sendTurn,
@@ -31,13 +30,10 @@ const skilledHost = () => {
 describe("lume slash commands", () => {
   it.effect("lists compaction and the user's skills without a thread's turn", () =>
     Effect.gen(function* () {
-      const { catalog } = yield* open(skilledHost());
-      const read = yield* SubscriptionRef.changes(catalog).pipe(
-        Stream.filter((entry) => entry !== undefined),
-        Stream.runHead,
-      );
+      const { connection } = yield* open(skilledHost());
+      const { catalog } = yield* listedOnce(connection, (listed) => listed.catalog !== undefined);
       assert.deepEqual(
-        lumeSlashCommands(read._tag === "Some" ? read.value.skills : []).map(({ name }) => name),
+        lumeSlashCommands(catalog!.skills).map(({ name }) => name),
         ["compact", "skill:teach", "skill:report"],
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),

@@ -4,7 +4,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import type * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -24,13 +23,13 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { type LumeAdapterV2DriverEnv, makeLumeAdapterV2, makeLumeConnection } from "./adapter.ts";
-import type { LumeCatalog } from "./selection.ts";
+import { type LumeAdapterV2DriverEnv, makeLumeAdapterV2 } from "./adapter.ts";
+import { makeLumeConnection } from "./connection.ts";
 import { lumeSlashCommands } from "./slashCommands.ts";
 import {
   buildInitialLumeProviderSnapshot,
   checkLumeProviderStatus,
-  enrichLumeSnapshot,
+  lumeSnapshotChecks,
 } from "./status.ts";
 import { makeLumeTextGeneration } from "./textGeneration.ts";
 import { lumeUsageReader, type LumeUsageReaderEnv } from "./usage.ts";
@@ -80,7 +79,6 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       continuationGroupKey: continuationIdentity.continuationKey,
     });
     const effectiveConfig = { ...config, enabled } satisfies LumeSettings;
-    const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const connection = yield* makeLumeConnection({
       settings: effectiveConfig,
@@ -91,7 +89,6 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       settings: effectiveConfig,
       environment: processEnv,
       connection,
-      catalog,
       continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
     }).pipe(
       Effect.mapError(
@@ -112,20 +109,15 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
       initialSnapshot: (settings) =>
         buildInitialLumeProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
-      checkProvider: checkLumeProviderStatus(effectiveConfig, processEnv).pipe(
-        Effect.map(stampIdentity),
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.provideService(SecureRandom.SecureRandom, crypto),
+      ...lumeSnapshotChecks(
+        connection,
+        effectiveConfig,
+        checkLumeProviderStatus(effectiveConfig, processEnv).pipe(
+          Effect.map(stampIdentity),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(SecureRandom.SecureRandom, crypto),
+        ),
       ),
-      // Replay the latest catalogue even if the adapter finished warming up before the probe.
-      awaitEnrichmentOnRefresh: true,
-      enrichSnapshot: ({ settings, ...pass }) =>
-        enrichLumeSnapshot({
-          ...pass,
-          settings: settings.provider,
-          catalog,
-          usageAccounts: orchestrationAdapter.usageAccounts,
-        }),
     }).pipe(
       Effect.mapError(
         (cause) =>
@@ -170,7 +162,7 @@ export const LumeDriver: ProviderDriver<LumeSettings, LumeDriverEnv, LumeUsageRe
             )
           : snapshot.getSnapshot,
       orchestrationAdapter,
-      textGeneration: yield* makeLumeTextGeneration(() => connection.link().client()),
+      textGeneration: yield* makeLumeTextGeneration(connection.client),
     } satisfies ProviderInstance;
   }),
 };

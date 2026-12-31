@@ -144,11 +144,7 @@ export function useComposerLocalCommands(
     offersUsageLimits:
       !editingQueuedMessage &&
       provider !== null &&
-      hasProviderUsageLimits(
-        provider.driver,
-        config?.providers ?? [],
-        config?.usageLimitSources ?? [],
-      ),
+      hasProviderUsageLimits(provider, config?.providers ?? [], config?.usageLimitSources ?? []),
     hasCompactableConversation: hasThread && shell?.latestUserMessageAt != null,
     codexFeedback: hasThread && provider?.driver === "codex",
     activeProviderThreadId: shell?.activeProviderThreadId ?? null,

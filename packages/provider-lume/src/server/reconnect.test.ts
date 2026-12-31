@@ -8,8 +8,6 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
-import * as Stream from "effect/Stream";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
 import type {
@@ -26,6 +24,7 @@ import {
   isTerminal,
   itemOf,
   layerTest,
+  listedOnce,
   open,
   runtimePolicy,
   type Opened,
@@ -37,7 +36,9 @@ import {
   THREAD_ID,
 } from "./adapterHarness.testkit.ts";
 import { makeLumeLink } from "./connection.ts";
+import { lumeCall } from "./errors.ts";
 import { TestLumeHost } from "./lumeHost.testkit.ts";
+import { lumeUsageLimitAccounts } from "./usageLimits.ts";
 
 /** Drops the connection and waits until the Session's transcript reaches T3 on the next one. */
 const reconnect = Effect.fnUntraced(function* (host: TestLumeHost, opened: Opened, item: string) {
@@ -827,6 +828,61 @@ describe("lume writes after a reconnect", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("gives changed servers before a message that joins the running turn", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      let configured = userTools(DOCS);
+      yield* offerMcp("lume", "Bearer test", {
+        tools: configured,
+        refreshGatewayTools: () =>
+          Effect.gen(function* () {
+            const updated = { ...(yield* sessions.read(THREAD_ID))!, tools: configured };
+            yield* sessions.set(updated);
+            return updated;
+          }),
+      });
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const session = host.session();
+      const { key, providerTurn } = yield* sendTurn(host, opened);
+      session.start(key);
+      const steer = (id: string) =>
+        opened.runtime.steerTurn({
+          threadId: THREAD_ID,
+          runId: runIdOf(1),
+          providerThread: opened.providerThread,
+          providerTurnId: providerTurn.id,
+          message: {
+            messageId: MessageId.make(id),
+            text: "Also this",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+      yield* steer("message:unchanged");
+      assert.equal(host.extensionCalls.length, 1);
+
+      configured = userTools();
+      host.extensionReply = { servers: [{ id: "t3-code", reason: "Not reachable." }] };
+      const answered = Promise.withResolvers<void>();
+      host.extensionHold = answered.promise;
+      const steering = yield* steer("message:changed").pipe(Effect.forkScoped);
+      yield* Effect.promise(() => host.extensionCallsReach(2));
+      const early = yield* Effect.promise(() => host.until(() => session.sends.length > 2)).pipe(
+        Effect.timeoutOption("100 millis"),
+        TestClock.withLive,
+      );
+      assert.isTrue(Option.isNone(early));
+      answered.resolve();
+      yield* Fiber.join(steering);
+      assert.equal(session.sends.length, 3);
+      assert.deepEqual(offeredServers(host).at(-1), { servers: { "t3-code": T3_OFFERED } });
+      const { turnItem } = yield* opened.takeEvent(itemOf("system_notice"));
+      assert.include(turnItem.message, "t3-code");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect(
     "gives changed servers before a message with an image, and stops only its command",
     () =>
@@ -912,18 +968,14 @@ describe("lume writes after a reconnect", () => {
         await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
       };
       const opened = yield* open(host);
-      // As the driver does: each catalogue read reads the accounts again.
-      const used = yield* Queue.unbounded<number | undefined>();
-      yield* SubscriptionRef.changes(opened.catalog).pipe(
-        Stream.switchMap(() => opened.adapter.usageAccounts),
-        Stream.runForEach(([account]) =>
-          Queue.offer(used, account?.usageLimits.windows[0]?.usedPercent),
-        ),
-        Effect.forkScoped,
-      );
-      const usedReaches = Effect.fnUntraced(function* (percent: number) {
-        while ((yield* Queue.take(used)) !== percent);
-      });
+      const usedReaches = (percent: number) =>
+        listedOnce(
+          opened.connection,
+          ({ accounts }) =>
+            accounts !== undefined &&
+            lumeUsageLimitAccounts(accounts, undefined)[0]?.usageLimits.windows[0]?.usedPercent ===
+              percent,
+        );
       yield* usedReaches(31);
 
       const { key } = yield* sendTurn(host, opened);
@@ -1069,6 +1121,46 @@ describe("lume writes after a reconnect", () => {
         next.sessions.open({ checkout: { folder: "/workspace" } }),
       );
       assert.equal(session.id, "session-1");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // Live, as the link waits before its next connect on a clock of its own.
+  it.live("keeps one wait on the link however often lume is asked for while away", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.away = 2;
+      let waits = 0;
+      const add = AbortSignal.prototype.addEventListener;
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          AbortSignal.prototype.addEventListener = function (
+            this: AbortSignal,
+            ...args: Parameters<typeof add>
+          ) {
+            if (new Error("waiter").stack?.includes(".client (")) waits += 1;
+            return add.apply(this, args);
+          } as typeof add;
+        }),
+        () => Effect.sync(() => (AbortSignal.prototype.addEventListener = add)),
+      );
+      const link = makeLumeLink(host.connector, () => "");
+      yield* Effect.addFinalizer(() => Effect.promise(() => link.close()));
+      const reaches = (state: string) =>
+        Effect.callback<void>((resume) => {
+          const check = () => link.link.link.view.state === state && resume(Effect.void);
+          const off = link.link.link.subscribe(check);
+          check();
+          return Effect.sync(off);
+        });
+      for (let retry = 0; retry < 2; retry += 1) {
+        yield* reaches("connecting");
+        yield* Effect.forEach([1, 2, 3], () => Effect.flip(lumeCall("client", link.client)), {
+          concurrency: "unbounded",
+        });
+      }
+      assert.equal(waits, 1);
+      yield* reaches("open");
+      yield* Effect.promise(() => link.client());
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });
