@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import type { Message, UserPart } from "@repo/data";
 import { RemoteError } from "@repo/wire";
 import type { ResolvedMcpServer } from "@t3tools/contracts/agentTools";
 import { EnvironmentId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
@@ -6,6 +7,8 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
 import type {
@@ -27,6 +30,7 @@ import {
   type Opened,
   runClock,
   runIdOf,
+  savedImage,
   sendTurn,
   startTurn,
   THREAD_ID,
@@ -819,6 +823,130 @@ describe("lume writes after a reconnect", () => {
         { servers: { docs: DOCS_OFFERED, "t3-code": T3_OFFERED } },
         { servers: { "t3-code": T3_OFFERED } },
       ]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "gives changed servers before a message with an image, and stops only its command",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        let configured = userTools(DOCS);
+        yield* offerMcp("lume", "Bearer test", {
+          tools: configured,
+          refreshGatewayTools: () =>
+            Effect.gen(function* () {
+              const updated = { ...(yield* sessions.read(THREAD_ID))!, tools: configured };
+              yield* sessions.set(updated);
+              return updated;
+            }),
+        });
+        const host = new TestLumeHost();
+        const opened = yield* open(host);
+        const session = host.session();
+        const first = session.start((yield* sendTurn(host, opened)).key);
+        session.write((log) => log.end(first));
+        yield* opened.takeEvent(isTerminal);
+
+        configured = userTools(FILES);
+        const answered = Promise.withResolvers<void>();
+        host.extensionHold = answered.promise;
+        const image = yield* savedImage("shot", 3);
+        const sending = yield* sendTurn(host, opened, 2, { attachments: [image] }).pipe(
+          Effect.forkScoped,
+        );
+        yield* Effect.promise(() => host.extensionCallsReach(2));
+        assert.equal(session.sends.length, 1);
+        answered.resolve();
+        const { key } = yield* Fiber.join(sending);
+        assert.deepEqual(offeredServers(host).at(-1), {
+          servers: { files: FILES_OFFERED, "t3-code": T3_OFFERED },
+        });
+        const { content } = session.sends[1]!.input as Message;
+        assert.deepEqual(
+          (content as ReadonlyArray<UserPart>).map((part) => part.type),
+          ["text", "image", "text"],
+        );
+
+        const item = session.start(key);
+        session.write((log) => log.tool(item, "t1", "bash", { command: "sleep 45" }));
+        const { turnItem } = yield* opened.takeEvent(itemOf("command_execution", "running"));
+        yield* opened.runtime.stopTask!({
+          providerThread: opened.providerThread,
+          taskId: turnItem.nativeItemRef!.nativeId!,
+        });
+        yield* opened.takeEvent(itemOf("command_execution", "interrupted"));
+        session.write((log) => log.end(item));
+        assert.equal((yield* opened.takeEvent(isTerminal)).status, "completed");
+        assert.equal(host.extensionCalls.length, 2);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("brings output, servers, quota and a command's Stop back on the new Client", () =>
+    Effect.gen(function* () {
+      yield* offerMcp("lume", "Bearer test", { tools: userTools(DOCS) });
+      const host = new TestLumeHost();
+      const quota = (usedFraction: number) => {
+        host.accounts = [
+          {
+            topic: "accounts",
+            key: "account:a",
+            value: {
+              accountId: "a",
+              label: "Work",
+              provider: "openai",
+              quota: { status: "ok", windows: [{ id: "short", usedFraction }] },
+            },
+          },
+        ];
+      };
+      quota(0.31);
+      // eslint-disable-next-line require-yield -- nothing changes while the connection lasts.
+      host.accountWatch = async function* ({ signal }) {
+        await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+      };
+      const opened = yield* open(host);
+      // As the driver does: each catalogue read reads the accounts again.
+      const used = yield* Queue.unbounded<number | undefined>();
+      yield* SubscriptionRef.changes(opened.catalog).pipe(
+        Stream.switchMap(() => opened.adapter.usageAccounts),
+        Stream.runForEach(([account]) =>
+          Queue.offer(used, account?.usageLimits.windows[0]?.usedPercent),
+        ),
+        Effect.forkScoped,
+      );
+      const usedReaches = Effect.fnUntraced(function* (percent: number) {
+        while ((yield* Queue.take(used)) !== percent);
+      });
+      yield* usedReaches(31);
+
+      const { key } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      session.write((log) => log.tool(item, "t1", "bash", { command: "make" }));
+      const { turnItem } = yield* opened.takeEvent(itemOf("command_execution", "running"));
+      const nextOutput = opened.takeEvent(
+        (event): event is Extract<Event, { type: "command_output.delta" }> =>
+          event.type === "command_output.delta",
+      );
+      session.print(item, "t1", "before\n");
+      assert.equal((yield* nextOutput).chunk, "before\n");
+
+      quota(0.42);
+      yield* Effect.promise(() => host.dropConnection());
+      session.print(item, "t1", "during\n", false);
+      assert.equal((yield* nextOutput).chunk, "during\n");
+      yield* usedReaches(42);
+      yield* Effect.promise(() => host.extensionCallsReach(2));
+      const [before, after] = offeredServers(host);
+      assert.deepEqual(after, before);
+
+      yield* opened.runtime.stopTask!({
+        providerThread: opened.providerThread,
+        taskId: turnItem.nativeItemRef!.nativeId!,
+      });
+      yield* opened.takeEvent(itemOf("command_execution", "interrupted"));
+      assert.deepEqual([session.stops, session.aborted], [[], []]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

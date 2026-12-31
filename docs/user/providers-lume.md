@@ -60,9 +60,8 @@ runs on the session's current choice.
   attachments are listed by their saved paths.
 - Streamed answers, live reasoning and tool calls. lume's `bash` shows as a command card, `edit`
   and `write` as file changes with the text before and after, and `call_mcp` as the named server's
-  MCP tool; other tools show as generic tool cards. A command shows its
-  output while it runs, also in the background and in a subagent; other tools show theirs when they
-  finish.
+  MCP tool; other tools show as generic tool cards. A command shows its output while it runs, also
+  in the background and in a subagent; other tools show theirs when they finish.
 - **Stop** withdraws a message lume has not started, and stops a running turn. A Stop lume cannot
   take yet, such as while the connection is down, is applied once it can.
 - After **Stop**, **Resume** asks the same lume session to “Continue where you left off.”
@@ -88,8 +87,8 @@ runs on the session's current choice.
   are masked. When accounts share a provider name, numbers such as **Codex 1** and **Codex 2**
   match each login to its notices. Missing readings are unavailable, not zero usage. A blocked
   window without a percentage appears as a notice.
-  Use **Refresh limits** to reconnect after a failed read. T3 Code does not choose an account
-  based on the selected model.
+  T3 Code reads them again when it reconnects to lume; use **Refresh limits** after a failed read.
+  T3 Code does not choose an account based on the selected model.
 - T3 Code offers its MCP tools and the servers from [**Settings → Tools**](./tools.md) to the
   session, beside the servers lume loads from its own settings; lume owns tool execution. A changed
   server reaches the session with your next message.

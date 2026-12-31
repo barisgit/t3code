@@ -2,6 +2,7 @@
 
 These copies are lume code, not T3 Code's. They live on this fork's branch only; do not push them
 to the upstream repository or open an upstream PR.
+Blaz decided that the vendored client copies stay in this public fork.
 
 From the fork root:
 
