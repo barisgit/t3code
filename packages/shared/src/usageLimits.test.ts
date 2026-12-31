@@ -52,6 +52,36 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
   };
 }
 
+it("shows each provider account separately and scopes the command to the selected instance", () => {
+  const driver = ProviderDriverKind.make("lume");
+  const selected = provider({
+    driver,
+    instanceId: ProviderInstanceId.make("one"),
+    usageLimitAccounts: ["first", "second", "unknown"].map((id) => ({
+      id,
+      driver,
+      usageLimits: {
+        checkedAt: "2026-09-03T12:00:00.000Z",
+        windows: id === "unknown" ? [] : [window],
+      },
+    })),
+  });
+  const providers = [selected, { ...selected, instanceId: ProviderInstanceId.make("two") }];
+  const views = new Map([
+    [
+      EnvironmentId.make("env"),
+      { entry: { target: { label: "Laptop" } }, serverConfig: { providers } },
+    ],
+  ]);
+  expect(collectLimitAccounts(views)).toHaveLength(4);
+  expect(collectLimitNotices(views).join()).toContain("unknown");
+  expect(
+    collectProviderUsageLimits(selected.instanceId, providers, [], now)?.accounts.map(
+      (row) => row.label,
+    ),
+  ).toEqual(["first", "second", "unknown"]);
+});
+
 describe("new thread model fallback", () => {
   const selection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" };
   const fallback = { instanceId: ProviderInstanceId.make("claude"), model: "claude-fable-5-1" };

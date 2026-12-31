@@ -79,6 +79,7 @@ export const ProviderUsageLimitsUpdate = Schema.Struct({
 export type ProviderUsageLimitsUpdate = typeof ProviderUsageLimitsUpdate.Type;
 
 export const UsageLimitSourceAccount = Schema.Struct({
+  label: Schema.optional(TrimmedNonEmptyString),
   id: TrimmedNonEmptyString,
   driver: ProviderDriverKind,
   email: Schema.optional(TrimmedNonEmptyString),

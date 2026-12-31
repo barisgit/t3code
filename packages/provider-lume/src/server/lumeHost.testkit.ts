@@ -13,6 +13,7 @@ import {
   checkedEvents,
   type Delivery,
   type EventsOptions,
+  type HostDataItem,
   type Session,
   type NamedCheckout,
   type SessionEvent,
@@ -510,6 +511,9 @@ export class TestLumeHost {
   /** Set by a test: opens answer once it resolves. */
   openHold: Promise<void> | undefined;
   startPreset?: string;
+  accounts: ReadonlyArray<HostDataItem> = [];
+  accountWatch?: NonNullable<Backend["host"]>["watch"];
+  projectSkills?: (folder: string) => ReadonlyArray<string>;
   /** The `models` host-data topic. */
   models: ReadonlyArray<CatalogueModel> = [];
   roles: RoleCatalogue = { roles: [], presets: [] };
@@ -571,17 +575,17 @@ export class TestLumeHost {
   };
 
   readonly #host: NonNullable<Backend["host"]> = {
-    list: async () => ({
-      items: this.models.map((model) => ({
-        topic: "models",
-        key: `model:${model.ref}`,
-        value: { kind: "model", ...model },
-      })),
+    list: async ({ topics }) => ({
+      ...(this.accountWatch ? { cursor: "start" } : {}),
+      items: topics.includes("accounts")
+        ? this.accounts
+        : this.models.map((model) => ({
+            topic: "models",
+            key: `model:${model.ref}`,
+            value: { kind: "model", ...model },
+          })),
     }),
-    // eslint-disable-next-line require-yield -- the test host's catalogue never changes.
-    watch: async function* () {
-      return;
-    },
+    watch: (options) => this.accountWatch?.(options) ?? (async function* () {})(),
   };
 
   /** The preset each role catalogue read named. */
@@ -612,7 +616,20 @@ export class TestLumeHost {
     ...this.#fake.actions,
     run: (name, input, options) => {
       if (name !== "skill.list") return this.#fake.actions.run(name, input, options);
-      const names = options?.session === undefined ? this.skills.user : this.skills.session;
+      const checkout =
+        typeof input === "object" && input && "checkout" in input ? input.checkout : undefined;
+      const folder =
+        typeof checkout === "object" && checkout && "folder" in checkout
+          ? checkout.folder
+          : undefined;
+      if (typeof folder === "string" && !this.projectSkills)
+        throw new Error("Unrecognized checkout");
+      const names =
+        options?.session !== undefined
+          ? this.skills.session
+          : typeof folder === "string"
+            ? this.projectSkills!(folder)
+            : this.skills.user;
       return {
         output: (async function* () {})(),
         result: Promise.resolve(names.map((skill) => ({ name: skill }))),

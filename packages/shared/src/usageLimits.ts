@@ -242,7 +242,7 @@ function providersWithLimits(providers: readonly ServerProvider[]): readonly Ser
       provider.enabled &&
       provider.installed &&
       isProviderAvailable(provider) &&
-      provider.usageLimits !== undefined,
+      (provider.usageLimits !== undefined || !!provider.usageLimitAccounts?.length),
   );
 }
 
@@ -507,6 +507,22 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   for (const [environmentId, presentation] of presentations) {
     const label = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
+      for (const account of provider.usageLimitAccounts ?? []) {
+        if (limitsNotice(account.usageLimits) !== null) continue;
+        const key = `${environmentId}:${provider.instanceId}:${account.id}`;
+        merge(key, {
+          key,
+          driver: account.driver,
+          displayName: account.label ?? account.id,
+          email: account.email,
+          plan: account.plan,
+          accentColor: provider.accentColor,
+          environments: [{ environmentId, label }],
+          sourceLabel: provider.displayName ?? provider.instanceId,
+          redeem: null,
+          limits: account.usageLimits,
+        });
+      }
       if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
       merge(nativeRowKey(resolveKey, environmentId, provider), {
         key: `${environmentId}:${provider.instanceId}`,
@@ -969,6 +985,13 @@ export function collectLimitNotices(
   for (const presentation of presentations.values()) {
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
+      for (const account of provider.usageLimitAccounts ?? []) {
+        const notice = limitsNotice(account.usageLimits, copy);
+        if (notice)
+          notices.add(
+            `${label(environmentLabel, provider.displayName ?? provider.instanceId)} · ${account.label ?? account.id}: ${notice}`,
+          );
+      }
       const limits = provider.usageLimits;
       if (limits?.usageAccessDenied) continue;
       // A bare unsupported means the account has no limits; an external usage link shows its message.
@@ -1310,6 +1333,18 @@ export function collectProviderUsageLimits(
       ...(provider.auth.email ? { email: provider.auth.email } : {}),
       limits: shownCredits ? { ...orderedLimits, resetCredits: shownCredits } : orderedLimits,
     });
+  }
+  if (providersWithLimits([selected]).length) {
+    for (const account of selected.usageLimitAccounts ?? []) {
+      accounts.push({
+        id: `${instanceId}:${account.id}`,
+        driver: account.driver,
+        label: account.label ?? account.id,
+        displayName: account.label ?? account.id,
+        ...(account.plan ? { plan: account.plan } : {}),
+        limits: withOrderedWindows(account.driver, account.usageLimits),
+      });
+    }
   }
   for (const source of shownHubs) {
     const matching = source.accounts.filter(routes);

@@ -11,14 +11,18 @@ const COMPACT_COMMAND = /^\/compact(?:\s+([\s\S]*))?$/iu;
 
 /**
  * The names of the skills lume lists: those `session`'s role selects, its project's included, or
- * every user skill without a Session.
+ * the user skills plus any project skills in `folder` without a Session.
  */
 export async function readLumeSkills(
   client: Pick<ConnectedClient, "actions">,
   session?: string,
+  folder?: string,
 ): Promise<ReadonlyArray<string>> {
-  const rows = await client.actions.run(SKILL_LIST, {}, session === undefined ? {} : { session })
-    .result;
+  const rows = await client.actions.run(
+    SKILL_LIST,
+    folder === undefined ? {} : { checkout: { folder } },
+    session === undefined ? {} : { session },
+  ).result;
   if (!Array.isArray(rows)) return [];
   return rows.flatMap((row: unknown) =>
     typeof row === "object" && row !== null && "name" in row && typeof row.name === "string"

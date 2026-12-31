@@ -36,6 +36,7 @@ import {
   makeLumeLink,
 } from "./connection.ts";
 import { errorText, LUME_PROVIDER, lumeCall, lumeProtocolError } from "./errors.ts";
+import { lumeUsageAccounts } from "./usageLimits.ts";
 import { enforceLumePolicy } from "./policy.ts";
 import { lumeConversation } from "./projection.ts";
 import { makeLumeBackground } from "./background.ts";
@@ -901,7 +902,18 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       return runtime;
     }),
   });
-  return enforceLumePolicy(adapter);
+  return {
+    ...enforceLumePolicy(adapter),
+    usageAccounts: lumeUsageAccounts(() => lumeLink().client()),
+    skillsForCwd: (cwd: string) =>
+      lumeCall("skill.list", async () => {
+        const client = await lumeLink().client();
+        // Older hosts reject the checkout input, sometimes before warmup has finished.
+        return readLumeSkills(client, undefined, cwd).catch(
+          () => catalogue?.skills ?? readLumeSkills(client),
+        );
+      }),
+  };
 });
 
 export type LumeAdapterV2DriverEnv =

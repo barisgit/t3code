@@ -85,6 +85,90 @@ const turn = Effect.fnUntraced(function* (
   return sent.providerTurn;
 });
 
+describe("draft discovery", () => {
+  it.effect("lists the selected folder without opening a session and tolerates older hosts", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+      });
+      const user = ["teach"];
+      host.skills.user = user;
+      assert.deepEqual(yield* adapter.skillsForCwd("/app"), user);
+      host.projectSkills = (folder) => (folder === "/app" ? ["teach", "build"] : user);
+      assert.deepEqual(yield* adapter.skillsForCwd("/app"), ["teach", "build"]);
+      assert.deepEqual(yield* adapter.skillsForCwd("/other"), user);
+      assert.isEmpty(host.opens);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("keeps accounts separate and never turns unknown quota into zero", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.accounts = [
+        { topic: "accounts", key: "status", value: { available: true } },
+        ...["work", "home", "blocked"].map((accountId, index) => ({
+          topic: "accounts",
+          key: `account:${accountId}`,
+          value: {
+            accountId,
+            provider: "openai",
+            label: accountId,
+            identity: "private",
+            quota: {
+              status: index === 1 ? "unreadable" : "ok",
+              at: 1000,
+              windows: [
+                {
+                  id: "weekly",
+                  durationMinutes: 10080,
+                  resetsAt: 2000,
+                  ...(index === 2 ? { blocked: true } : { usedFraction: 0.31 }),
+                },
+              ],
+            },
+          },
+        })),
+      ];
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+      });
+      host.accountWatch = async function* () {
+        if (host.accounts.length === 0) return;
+        host.accounts = [];
+        yield { cursor: "next", reset: true };
+      };
+      const updates = yield* adapter.usageAccounts.pipe(Stream.take(2), Stream.runCollect);
+      assert.deepEqual(updates[1], []);
+      const rows = updates[0]!;
+      assert.deepEqual(
+        rows.map((row) => row.id),
+        ["work", "home", "blocked"],
+      );
+      assert.deepEqual(rows[0]?.usageLimits.windows, [
+        {
+          id: "weekly",
+          label: "weekly",
+          kind: "weekly",
+          usedPercent: 31,
+          windowDurationMins: 10080,
+          resetsAt: "1970-01-01T00:00:02.000Z",
+        },
+      ]);
+      for (const row of rows.slice(1)) {
+        assert.isEmpty(row.usageLimits.windows);
+        assert.equal(row.usageLimits.unavailable?.reason, "probeFailed");
+      }
+      assert.notInclude(JSON.stringify(rows), "private");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+});
+
 describe("lume model selection", () => {
   it("preserves preset-specific role defaults in the Auto snapshot only", () => {
     const { models } = withCatalogue();

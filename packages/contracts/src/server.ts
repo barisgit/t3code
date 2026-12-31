@@ -32,6 +32,7 @@ import { HostPressure } from "./resourceTelemetry.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import {
   ServerProviderUsageLimits,
+  UsageLimitSourceAccount,
   type UsageLimitSourceSnapshot,
   UsageLimitSourceSnapshots,
 } from "./providerUsageLimits.ts";
@@ -390,6 +391,8 @@ export const ServerProvider = Schema.Struct({
    */
   workspaceRescannedAt: Schema.optionalKey(IsoDateTime),
   usageLimits: Schema.optional(ServerProviderUsageLimits),
+  /** Separate logins managed by this instance, without inferring which one serves a model. */
+  usageLimitAccounts: Schema.optional(ForwardCompatibleArray(UsageLimitSourceAccount)),
   versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   compatibilityAdvisory: Schema.optionalKey(ServerProviderCompatibilityAdvisory),
   updateState: Schema.optionalKey(ServerProviderUpdateState),
