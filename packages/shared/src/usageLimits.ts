@@ -399,6 +399,13 @@ export interface LimitAccount {
   readonly limits: ServerProviderUsageLimits;
 }
 
+/** Inline pool labels cannot contain a reveal button; account details own the reveal. */
+export function limitAccountDisplayName(account: LimitAccount) {
+  return account.driver === "lume" && account.displayName && account.email
+    ? `${account.displayName} · ••••••@••••••`
+    : account.displayName;
+}
+
 export function collectHttpQuotaSources(presentations: Parameters<typeof collectLimitAccounts>[0]) {
   const sources = new Map<
     string,
@@ -513,7 +520,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         merge(key, {
           key,
           driver: account.driver,
-          displayName: account.email ? null : (account.label ?? account.id),
+          displayName: account.label ?? account.driver,
           email: account.email,
           plan: account.plan,
           accentColor: provider.accentColor,
@@ -989,7 +996,7 @@ export function collectLimitNotices(
         const notice = account.usageLimits.notice ?? limitsNotice(account.usageLimits, copy);
         if (notice)
           notices.add(
-            `${label(environmentLabel, provider.displayName ?? provider.instanceId)} · ${account.label ?? account.id}: ${notice}`,
+            `${label(environmentLabel, provider.displayName ?? provider.instanceId)} · ${account.label ?? account.driver}: ${notice}`,
           );
       }
       const limits = provider.usageLimits;
@@ -1337,14 +1344,13 @@ export function collectProviderUsageLimits(
   if (providersWithLimits([selected]).length) {
     for (const account of selected.usageLimitAccounts ?? []) {
       if (account.usageLimits.notice)
-        notices.push(`${account.label ?? account.id}: ${account.usageLimits.notice}`);
+        notices.push(`${account.label ?? account.driver}: ${account.usageLimits.notice}`);
       accounts.push({
         id: `${instanceId}:${account.id}`,
         driver: account.driver,
-        label: account.label ?? account.id,
-        ...(account.email
-          ? { email: account.email }
-          : { displayName: account.label ?? account.id }),
+        label: account.label ?? account.driver,
+        displayName: account.label ?? account.driver,
+        ...(account.email ? { email: account.email } : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         limits: withOrderedWindows(account.driver, account.usageLimits),
       });

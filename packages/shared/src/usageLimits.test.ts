@@ -57,14 +57,15 @@ it("shows each provider account separately and scopes the command to the selecte
   const selected = provider({
     driver,
     instanceId: ProviderInstanceId.make("one"),
-    usageLimitAccounts: ["first", "second", "unknown"].map((id) => ({
-      id,
+    usageLimitAccounts: ["Codex 1", "Claude", "Codex 2"].map((label, index) => ({
+      id: `acc_${index}`,
+      label,
       driver,
-      ...(id === "first" ? { email: "work@example.com" } : {}),
+      email: index === 2 ? "other@example.com" : "work@example.com",
       usageLimits: {
-        ...(id === "first" ? { notice: "Weekly: blocked" } : {}),
+        ...(index === 0 ? { notice: "Weekly: blocked" } : {}),
         checkedAt: "2026-09-03T12:00:00.000Z",
-        windows: id === "unknown" ? [] : [window],
+        windows: index === 2 ? [] : [window],
       },
     })),
   });
@@ -76,18 +77,25 @@ it("shows each provider account separately and scopes the command to the selecte
     ],
   ]);
   expect(collectLimitAccounts(views)).toHaveLength(4);
-  expect(collectLimitAccounts(views).find((a) => a.email)?.displayName).toBeNull();
+  expect(collectLimitAccounts(views).map((a) => a.displayName)).toEqual([
+    "Codex 1",
+    "Claude",
+    "Codex 1",
+    "Claude",
+  ]);
   expect(collectLimitNotices(views).join()).toContain("Weekly: blocked");
   expect(collectLimitNotices(views).join()).not.toContain("@");
   const report = collectProviderUsageLimits(selected.instanceId, providers, [], now);
   expect(report?.accounts[0]?.email).toBe("work@example.com");
   expect(report?.notices.join()).toContain("Weekly: blocked");
-  expect(collectLimitNotices(views).join()).toContain("unknown");
+  expect(collectLimitNotices(views).join()).toContain("Codex 2");
+  expect(report?.notices.join()).toContain("Codex 1: Weekly: blocked");
+  expect(collectLimitNotices(views).join()).not.toContain("acc_");
   expect(
     collectProviderUsageLimits(selected.instanceId, providers, [], now)?.accounts.map(
       (row) => row.label,
     ),
-  ).toEqual(["first", "second", "unknown"]);
+  ).toEqual(["Codex 1", "Claude", "Codex 2"]);
 });
 
 describe("new thread model fallback", () => {

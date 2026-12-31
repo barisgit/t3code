@@ -37,6 +37,7 @@ function windowName({ durationMinutes, meter, id }: AccountQuotaWindow) {
 function accountLimits(
   { accountId, provider, label, plan, quota }: AccountRow,
   now: string,
+  providers: ReadonlyMap<string, string> | undefined,
 ): UsageLimitSourceAccount {
   const checkedAt =
     quota?.at === undefined ? now : DateTime.formatIso(DateTime.makeUnsafe(quota.at));
@@ -63,10 +64,18 @@ function accountLimits(
     }
   }
   const notice = blocked.length ? `${blocked.join(", ")}: blocked` : undefined;
+  // An unnamed login's host label ends in its internal account id.
+  const login = label.endsWith(` ${accountId}`) ? label.slice(0, -accountId.length).trim() : label;
+  const email = login.includes("@") ? login : undefined;
+  const name = providers?.get(provider) ?? (login !== label && !email ? login : provider);
   return {
     id: accountId,
     driver: LUME_PROVIDER,
-    ...(label.includes("@") ? { email: label } : { label: `${provider} · ${label}` }),
+    label:
+      email || login !== label || login === accountId || login === name
+        ? name
+        : `${name} · ${login}`,
+    ...(email ? { email } : {}),
     ...(plan ? { plan } : {}),
     usageLimits: windows.length
       ? { ...makeUsageLimits({ checkedAt, windows }), ...(notice ? { notice } : {}) }
@@ -79,7 +88,10 @@ function accountLimits(
 }
 
 /** A watch invalidates the paged listing, including when a login disappears or the feed resets. */
-export function lumeUsageAccounts(connect: () => Promise<ConnectedClient>) {
+export function lumeUsageAccounts(
+  connect: () => Promise<ConnectedClient>,
+  providers: () => ReadonlyMap<string, string> | undefined,
+) {
   // One stream per adapter, restarted by catalogue and provider refreshes.
   let accounts: UsageLimitSourceAccount[] = [];
   return Stream.callback<readonly UsageLimitSourceAccount[]>((queue) =>
@@ -96,14 +108,23 @@ export function lumeUsageAccounts(connect: () => Promise<ConnectedClient>) {
             for (;;) {
               for (const item of page.items) {
                 if (item.key.startsWith("account:"))
-                  rows.push(accountLimits(item.value as unknown as AccountRow, now));
+                  rows.push(accountLimits(item.value as unknown as AccountRow, now, providers()));
               }
               if (page.next === undefined) break;
               page = await client.host.list({ topics, page: page.next });
             }
             if (signal.aborted) return;
-            accounts = rows;
-            Queue.offerUnsafe(queue, rows);
+            // Notices have no reveal control. Number repeated labels in the same order as the list.
+            const counts = new Map<string, number>();
+            accounts = rows.map((row) => {
+              const name = row.label!;
+              const number = (counts.get(name) ?? 0) + 1;
+              counts.set(name, number);
+              return number > 1 || rows.some((other) => other !== row && other.label === name)
+                ? { ...row, label: `${name} ${number}` }
+                : row;
+            });
+            Queue.offerUnsafe(queue, accounts);
             if (after === undefined) break;
             let changed = false;
             for await (const _change of client.host.watch({ topics, after, signal })) {

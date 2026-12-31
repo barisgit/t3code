@@ -109,6 +109,53 @@ describe("draft discovery", () => {
       assert.isEmpty(host.opens);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
+  it.effect("uses the host provider labels, never a fallback account id", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.providers = [
+        ["openai-codex", "Codex"],
+        ["anthropic", "Claude"],
+      ].map(([id, label]) => ({
+        topic: "models",
+        key: `provider:${id}`,
+        value: { kind: "provider", id: id!, label: label!, signIn: [] },
+      }));
+      host.accounts = (
+        [
+          ["openai-codex", "acc_codex1", "me@example.com"],
+          ["anthropic", "acc_claude1", "me@example.com"],
+          ["openai-codex", "acc_codex2", "other@example.com"],
+          ["custom", "acc_other", "Custom acc_other"],
+        ] as const
+      ).map(([provider, accountId, label]) => ({
+        topic: "accounts",
+        key: `account:${accountId}`,
+        value: { provider, accountId, label },
+      }));
+      const catalog = yield* SubscriptionRef.make<LumeCatalog | undefined>(undefined);
+      const adapter = yield* makeLumeAdapterV2({
+        instanceId: INSTANCE_ID,
+        settings,
+        environment: {},
+        connector: host.connector,
+        catalog,
+      });
+      yield* SubscriptionRef.changes(catalog).pipe(
+        Stream.filter((read) => read !== undefined),
+        Stream.runHead,
+      );
+      const accounts = Option.getOrThrow(yield* adapter.usageAccounts.pipe(Stream.runHead));
+      assert.deepEqual(
+        accounts.map(({ label, email }) => [label, email]),
+        [
+          ["Codex 1", "me@example.com"],
+          ["Claude", "me@example.com"],
+          ["Codex 2", "other@example.com"],
+          ["Custom", undefined],
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
   it.effect("keeps known logins during a failed restart and refreshes the same feed", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();
@@ -172,7 +219,7 @@ describe("draft discovery", () => {
       });
       const [account] = Option.getOrThrow(yield* adapter.usageAccounts.pipe(Stream.runHead));
       assert.equal(account?.email, "a@example.com");
-      assert.notInclude(account?.label ?? "", "@");
+      assert.equal(account?.label, "openai");
       assert.deepEqual(
         account?.usageLimits.windows.map((w) => [w.label, w.usedPercent]),
         [

@@ -905,7 +905,10 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
   });
   return {
     ...enforceLumePolicy(adapter),
-    usageAccounts: lumeUsageAccounts(() => lumeLink().client()),
+    usageAccounts: lumeUsageAccounts(
+      () => lumeLink().client(),
+      () => catalogue?.providerLabels,
+    ),
     skillsForCwd: (cwd: string) =>
       lumeCall("skill.list", async () =>
         readProjectSkills(await lumeLink().client(), cwd, catalogue?.skills),

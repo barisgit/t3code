@@ -29,12 +29,14 @@ function accountLabel(account: UsageLimitsReport["accounts"][number]): string {
 function AccountSummary({ account }: { readonly account: UsageLimitsReport["accounts"][number] }) {
   const gt = useGT();
   const label = accountLabel(account);
+  const email = account.driver === "lume" ? account.email : undefined;
   return (
     <>
-      {label.includes("@") ? (
+      {email ? `${label} · ` : null}
+      {email || label.includes("@") ? (
         <RedactedSensitiveText
-          key={label}
-          value={label}
+          key={email ?? label}
+          value={email ?? label}
           ariaLabel={gt`Toggle account label visibility`}
           revealTooltip={gt`Click to reveal account`}
           hideTooltip={gt`Click to hide account`}

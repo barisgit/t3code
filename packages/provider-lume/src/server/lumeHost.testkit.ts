@@ -517,6 +517,7 @@ export class TestLumeHost {
   projectSkills?: (folder: string) => ReadonlyArray<string>;
   /** The `models` host-data topic. */
   models: ReadonlyArray<CatalogueModel> = [];
+  providers: ReadonlyArray<HostDataItem> = [];
   roles: RoleCatalogue = { roles: [], presets: [] };
   /** The skills `skill.list` names without a Session, and for one. */
   skills: { user: ReadonlyArray<string>; session: ReadonlyArray<string> } = {
@@ -583,11 +584,14 @@ export class TestLumeHost {
         ...(this.accountWatch ? { cursor: "start" } : {}),
         items: topics.includes("accounts")
           ? this.accounts
-          : this.models.map((model) => ({
-              topic: "models",
-              key: `model:${model.ref}`,
-              value: { kind: "model", ...model },
-            })),
+          : [
+              ...this.providers,
+              ...this.models.map((model) => ({
+                topic: "models",
+                key: `model:${model.ref}`,
+                value: { kind: "model", ...model },
+              })),
+            ],
       };
     },
     watch: (options) => this.accountWatch?.(options) ?? (async function* () {})(),
