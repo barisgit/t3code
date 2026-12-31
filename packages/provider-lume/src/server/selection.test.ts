@@ -605,6 +605,23 @@ describe("lume model selection", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("shows a catalogue whose reader went away, before the accounts are listed", () =>
+    Effect.gen(function* () {
+      const host = withCatalogue();
+      host.accountHold = new Promise(() => {});
+      const connection = yield* connectionTo(host.connector);
+      const { accounts } = yield* listedOnce(connection, ({ catalog }) => catalog !== undefined);
+      assert.isUndefined(accounts);
+      const client = yield* Effect.promise(connection.client);
+      host.models = host.models.slice(1);
+      const reading = yield* connection
+        .readCatalog(client, true)
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Fiber.interrupt(reading);
+      yield* listedOnce(connection, ({ catalog }) => catalog?.models.length === 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect(
     "dispatches normalized preset, parentless role and thinking independently of model",
     () =>

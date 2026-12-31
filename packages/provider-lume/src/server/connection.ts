@@ -9,6 +9,7 @@ import type { Connection } from "@repo/wire";
 import type { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -175,19 +176,26 @@ export const makeLumeConnection = Effect.fn("makeLumeConnection")(function* (opt
   const client = () => lumeLink().client();
 
   const listed = yield* SubscriptionRef.make<LumeListed>({});
-  let catalogRead: { client: ConnectedClient; read: Promise<LumeCatalog> } | undefined;
+  const scope = yield* Effect.scope;
+  type CatalogRead = Fiber.Fiber<LumeCatalog, ProviderAdapterProtocolError>;
+  let catalogRead: { client: ConnectedClient; read: CatalogRead } | undefined;
   const readCatalog = Effect.fnUntraced(function* (on: ConnectedClient, refresh = false) {
-    if (!refresh && catalogRead?.client === on) {
-      const { read } = catalogRead;
-      return yield* lumeCall("catalog.read", () => read);
+    if (refresh || catalogRead?.client !== on) {
+      const read: CatalogRead = yield* lumeCall("catalog.read", () =>
+        readLumeCatalog(on, SubscriptionRef.getUnsafe(listed).catalog),
+      ).pipe(
+        // Publish only the latest read when a thread opens during startup.
+        Effect.tap((catalog) =>
+          catalogRead?.read === read
+            ? SubscriptionRef.update(listed, (before) => ({ ...before, catalog }))
+            : Effect.void,
+        ),
+        // Callers share the read, so it outlives the one that asked for it.
+        Effect.forkIn(scope),
+      );
+      catalogRead = { client: on, read };
     }
-    const read = readLumeCatalog(on, SubscriptionRef.getUnsafe(listed).catalog);
-    catalogRead = { client: on, read };
-    const catalog = yield* lumeCall("catalog.read", () => read);
-    // Publish only the latest read when a thread opens during startup.
-    if (catalogRead.read === read)
-      yield* SubscriptionRef.update(listed, (before) => ({ ...before, catalog }));
-    return catalog;
+    return yield* Fiber.join(catalogRead.read);
   });
   const accounts = yield* makeLumeAccountReader(client, (read) =>
     SubscriptionRef.update(listed, (before) => ({ ...before, accounts: read })),

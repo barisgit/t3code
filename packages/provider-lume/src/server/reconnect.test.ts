@@ -2,7 +2,12 @@ import { assert, describe, it } from "@effect/vitest";
 import type { Message, UserPart } from "@repo/data";
 import { RemoteError } from "@repo/wire";
 import type { ResolvedMcpServer } from "@t3tools/contracts/agentTools";
-import { EnvironmentId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  type ProviderTurnId,
+  RunId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -241,6 +246,21 @@ describe("lume after T3 restarted", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });
+
+const steerWith = (opened: Opened, providerTurnId: ProviderTurnId, id: string) =>
+  opened.runtime.steerTurn({
+    threadId: THREAD_ID,
+    runId: runIdOf(1),
+    providerThread: opened.providerThread,
+    providerTurnId,
+    message: {
+      messageId: MessageId.make(id),
+      text: "Also this",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+    },
+  });
 
 describe("lume writes after a reconnect", () => {
   it.effect("a snapshot requested during reconnect waits for the resumed watch", () =>
@@ -828,6 +848,32 @@ describe("lume writes after a reconnect", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("sends no message whose servers were still being given when T3 stopped its turn", () =>
+    Effect.gen(function* () {
+      yield* offerMcp("lume", "Bearer test", { tools: userTools(DOCS) });
+      const host = new TestLumeHost();
+      // A server lume left out is given again before each message.
+      host.extensionReply = { servers: [{ id: "docs", reason: "Not reachable." }] };
+      const opened = yield* open(host);
+      const { key, providerTurn } = yield* sendTurn(host, opened);
+      host.session().start(key);
+      const answered = Promise.withResolvers<void>();
+      host.extensionHold = answered.promise;
+      const steering = yield* steerWith(opened, providerTurn.id, "message:late").pipe(
+        Effect.flip,
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() => host.extensionCallsReach(2));
+      yield* opened.runtime
+        .interruptTurn({ providerThread: opened.providerThread, providerTurnId: providerTurn.id })
+        .pipe(Effect.forkScoped);
+      assert.equal(yield* Effect.promise(() => host.session().firstAbort), key);
+      answered.resolve();
+      assert.equal((yield* Fiber.join(steering))._tag, "ProviderAdapterSteerDeclinedError");
+      assert.equal(host.session().sends.length, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("gives changed servers before a message that joins the running turn", () =>
     Effect.gen(function* () {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
@@ -846,20 +892,7 @@ describe("lume writes after a reconnect", () => {
       const session = host.session();
       const { key, providerTurn } = yield* sendTurn(host, opened);
       session.start(key);
-      const steer = (id: string) =>
-        opened.runtime.steerTurn({
-          threadId: THREAD_ID,
-          runId: runIdOf(1),
-          providerThread: opened.providerThread,
-          providerTurnId: providerTurn.id,
-          message: {
-            messageId: MessageId.make(id),
-            text: "Also this",
-            attachments: [],
-            createdBy: "user",
-            creationSource: "web",
-          },
-        });
+      const steer = (id: string) => steerWith(opened, providerTurn.id, id);
       yield* steer("message:unchanged");
       assert.equal(host.extensionCalls.length, 1);
 

@@ -986,6 +986,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         status,
       }).pipe(context.eventPermit.withPermits(1));
     const declined = steerDeclined(args);
+    // A message sent after a Stop would start the run again.
+    if (turn.stop !== undefined) return yield* declined;
     yield* showMcpNotice(turn, mcpNotice).pipe(context.eventPermit.withPermits(1));
     yield* update("pending");
     const submission = yield* lumeCall("session.send", async () =>
