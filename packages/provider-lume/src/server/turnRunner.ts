@@ -945,64 +945,72 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       providerTurnId: args.providerTurnId,
     });
 
-  /**
-   * Gives the Session what changed of the thread's MCP servers before a steer. T3 changes neither
-   * the thread's project nor its own tool choices while a turn runs, so the turn's thread stands.
-   * Ends with the turn, since the next one waits behind it to give the servers again.
-   */
-  const refreshMcp = Effect.fn("LumeTurnRunner.refreshMcp")(function* (
-    args: ProviderAdapter.ProviderAdapterSteerInput,
-  ) {
-    if (active?.providerTurn.id !== args.providerTurnId) return undefined;
-    const { done, input } = active;
-    return yield* registration.refreshMcp(input.appThread).pipe(
-      Effect.mapError(() => steerDeclined(args)),
-      Effect.raceFirst(Deferred.await(done).pipe(Effect.andThen(steerDeclined(args)))),
-    );
+  const updateSteer = (
+    { threadId, runId, message }: ProviderAdapter.ProviderAdapterSteerInput,
+    status: "pending" | "completed" | "cancelled",
+  ) =>
+    emit({
+      type: "steer.updated",
+      driver,
+      threadId,
+      runId,
+      messageId: message.messageId,
+      status,
+    }).pipe(context.eventPermit.withPermits(1));
+
+  /** The turn `args` steers, unless it ended or was stopped: a message then would run anew. */
+  const steered = Effect.fnUntraced(function* (args: ProviderAdapter.ProviderAdapterSteerInput) {
+    if (active?.providerTurn.id !== args.providerTurnId || active.stop !== undefined)
+      return yield* steerDeclined(args);
+    return active;
   });
 
   /**
-   * Sends `args`' message into the running turn. Resolves with the wait for lume's answer: a steer
-   * lume took joins the run at its next boundary, or opens the next turn; one it does not have is
-   * declined, which has T3 queue it as the next message.
+   * Makes `args`' message ready to join the running turn, and gives the Session what changed of the
+   * thread's MCP servers. T3 changes neither the thread's project nor its own tool choices while a
+   * turn runs, so the turn's thread stands. The wait for lume's answer ends with the turn, since
+   * the next one waits behind it to give the servers again.
    */
-  const steer = Effect.fn("LumeTurnRunner.steer")(function* (
+  const prepareSteer = Effect.fn("LumeTurnRunner.prepareSteer")(function* (
     args: ProviderAdapter.ProviderAdapterSteerInput,
-    mcpNotice: string | undefined,
   ) {
     if (!registration.valid(args.providerThread))
       return yield* lumeProtocolError("This lume thread is not loaded");
-    const turn = active;
-    const declined = steerDeclined(args);
-    // A message sent after a Stop would start the run again.
-    if (turn?.providerTurn.id !== args.providerTurnId || turn.stop !== undefined)
-      return yield* declined;
-    const steerKey = `${LUME_T3_STEER}${yield* randomUuidV4}`;
-    const steerMessage = yield* context.message(args.message, { key: steerKey, delivery: "steer" });
-    const update = (status: "pending" | "completed" | "cancelled") =>
-      emit({
-        type: "steer.updated",
-        driver,
-        threadId: args.threadId,
-        runId: args.runId,
-        messageId: args.message.messageId,
-        status,
-      }).pipe(context.eventPermit.withPermits(1));
+    const { done, input } = yield* steered(args);
+    const key = `${LUME_T3_STEER}${yield* randomUuidV4}`;
+    const message = yield* context.message(args.message, { key, delivery: "steer" });
+    yield* updateSteer(args, "pending");
+    const mcpNotice = yield* registration.refreshMcp(input.appThread).pipe(
+      Effect.mapError(() => steerDeclined(args)),
+      Effect.raceFirst(Deferred.await(done).pipe(Effect.andThen(steerDeclined(args)))),
+    );
+    return { key, message, mcpNotice };
+  });
+
+  /**
+   * Sends a prepared message into the running turn. Resolves with the wait for lume's answer: a
+   * steer lume took joins the run at its next boundary, or opens the next turn; one it does not
+   * have is declined, which has T3 queue it as the next message.
+   */
+  const steer = Effect.fn("LumeTurnRunner.steer")(function* (
+    args: ProviderAdapter.ProviderAdapterSteerInput,
+    { key, message, mcpNotice }: Effect.Success<ReturnType<typeof prepareSteer>>,
+  ) {
+    const turn = yield* steered(args);
     yield* showMcpNotice(turn, mcpNotice).pipe(context.eventPermit.withPermits(1));
-    yield* update("pending");
     const submission = yield* lumeCall("session.send", async () =>
-      (await registration.session()).send(steerMessage, { key: steerKey, delivery: "steer" }),
-    ).pipe(Effect.mapError(() => declined));
+      (await registration.session()).send(message, { key, delivery: "steer" }),
+    ).pipe(Effect.mapError(() => steerDeclined(args)));
     return Effect.gen(function* () {
       let receipt = yield* Effect.promise(() => receiptOf(submission));
       // Sending again could deliver it twice, so an unknown receipt is looked up until the turn ends.
       while (receipt.status === "unknown" && active === turn) {
         yield* Effect.sleep(RECHECK);
-        receipt = yield* Effect.promise(() => lookUpReceipt(steerKey));
+        receipt = yield* Effect.promise(() => lookUpReceipt(key));
       }
-      if (receipt.status === "admitted") return yield* update("completed");
-      if (receipt.status === "unknown") return yield* update("cancelled");
-      return yield* declined;
+      if (receipt.status === "admitted") return yield* updateSteer(args, "completed");
+      if (receipt.status === "unknown") return yield* updateSteer(args, "cancelled");
+      return yield* steerDeclined(args);
     });
   });
 
@@ -1236,7 +1244,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       for (const view of turns ?? []) yield* offerWakes(view, false);
     }, context.eventPermit.withPermits(1)),
     start,
-    refreshMcp,
+    prepareSteer,
     steer,
     replyStopRefusal,
     interrupt,

@@ -595,7 +595,6 @@ describe("lume model selection", () => {
 
       const answered = Promise.withResolvers<void>();
       host.accountHold = answered.promise;
-      yield* connection.refreshAccounts.pipe(Effect.forkScoped({ startImmediately: true }));
       const reads = host.accountReads.length;
       const emptied = yield* next(({ usageLimitAccounts }) => usageLimitAccounts?.length === 0);
       // Neither refresh waits for lume to answer.

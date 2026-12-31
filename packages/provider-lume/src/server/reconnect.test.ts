@@ -859,11 +859,12 @@ describe("lume writes after a reconnect", () => {
       host.session().start(key);
       const answered = Promise.withResolvers<void>();
       host.extensionHold = answered.promise;
+      const given = host.extensionCalls.length;
       const steering = yield* steerWith(opened, providerTurn.id, "message:late").pipe(
         Effect.flip,
         Effect.forkScoped,
       );
-      yield* Effect.promise(() => host.extensionCallsReach(3));
+      yield* Effect.promise(() => host.extensionCallsReach(given + 1));
       yield* opened.runtime
         .interruptTurn({ providerThread: opened.providerThread, providerTurnId: providerTurn.id })
         .pipe(Effect.forkScoped);
@@ -884,11 +885,18 @@ describe("lume writes after a reconnect", () => {
       const session = host.session();
       const item = session.start(key);
       host.extensionHold = new Promise(() => undefined);
+      const given = host.extensionCalls.length;
       const steering = yield* steerWith(opened, providerTurn.id, "message:late").pipe(
         Effect.flip,
         Effect.forkScoped,
       );
-      yield* Effect.promise(() => host.extensionCallsReach(3));
+      yield* Effect.promise(() => host.extensionCallsReach(given + 1));
+      // Until lume has it, T3 must know to deliver it again.
+      const { status } = yield* opened.takeEvent(
+        (event): event is Extract<Event, { type: "steer.updated" }> =>
+          event.type === "steer.updated",
+      );
+      assert.equal(status, "pending");
       session.write((log) => log.end(item));
       yield* opened.takeEvent(isTerminal);
       assert.equal((yield* Fiber.join(steering))._tag, "ProviderAdapterSteerDeclinedError");
@@ -898,7 +906,7 @@ describe("lume writes after a reconnect", () => {
       host.extensionHold = undefined;
       yield* sendTurn(host, opened, 2);
       assert.equal(session.sends.length, 2);
-      assert.equal(host.extensionCalls.length, 4);
+      assert.equal(host.extensionCalls.length, given + 2);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

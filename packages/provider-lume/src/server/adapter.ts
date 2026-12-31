@@ -789,8 +789,8 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         // A `/compact` message is a turn like any other, which the runner sends as a compaction.
         compactThread: startTurn,
         steerTurn: (args) =>
-          runner.refreshMcp(args).pipe(
-            Effect.flatMap((notice) => runner.steer(args, notice).pipe(commands.withPermits(1))),
+          runner.prepareSteer(args).pipe(
+            Effect.flatMap((ready) => runner.steer(args, ready).pipe(commands.withPermits(1))),
             // lume's answers may wait out a reconnect, which must not hold a Stop.
             Effect.flatten,
             Effect.mapError((cause) =>
