@@ -56,7 +56,7 @@ export const lumeMessage = Effect.fnUntraced(function* ({
       .pipe(Effect.mapError((cause) => lumeProtocolError(detail, cause)));
     // The host stores inline images as media before admitting the send. Avoid encoding excess bytes.
     const encoded = 4 * Math.ceil(bytes.length / 3);
-    if (bytes.length > MEDIA_READ_MAX_BYTES || encoded > remaining) continue;
+    if (bytes.length > MEDIA_READ_MAX_BYTES || encoded > remaining) break;
     remaining -= encoded;
     const mediaType = imageMimeTypeFromBytes(bytes) ?? attachment.mimeType;
     images.set(attachment, {

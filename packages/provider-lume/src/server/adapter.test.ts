@@ -68,20 +68,22 @@ describe("LumeAdapterV2", () => {
       const { key, providerTurn } = yield* sendTurn(host, opened, 1, { attachments: [large] });
       const session = host.session();
       session.start(key);
+      const steerImages = (id: string, attachments: (typeof large)[]) =>
+        opened.runtime.steerTurn({
+          threadId: THREAD_ID,
+          runId: runIdOf(1),
+          providerThread: opened.providerThread,
+          providerTurnId: providerTurn.id,
+          message: {
+            messageId: MessageId.make(id),
+            text: "Review these too",
+            attachments,
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
       const images = yield* Effect.forEach(["a", "b", "c"], (id) => savedImage(id, 2_200_000));
-      yield* opened.runtime.steerTurn({
-        threadId: THREAD_ID,
-        runId: runIdOf(1),
-        providerThread: opened.providerThread,
-        providerTurnId: providerTurn.id,
-        message: {
-          messageId: MessageId.make("message:large-steer"),
-          text: "Review these too",
-          attachments: images,
-          createdBy: "user",
-          creationSource: "web",
-        },
-      });
+      yield* steerImages("message:large-steer", images);
       const [ordinary, steer] = session.sends;
       assert.isBelow(jsonBytes(ordinary!.input), SESSION_WIRE_MAX_FRAME_BYTES);
       assert.include(inputTexts(ordinary!.input)[0], provider.resolveAttachmentPath(large)!);
@@ -91,6 +93,16 @@ describe("LumeAdapterV2", () => {
         content: [{ type: "text" }, { type: "image" }, { type: "image" }],
       });
       assert.include(inputTexts(steer!.input)[0], provider.resolveAttachmentPath(images[2]!)!);
+
+      const first = yield* savedImage("first", 1_000_000);
+      const middle = yield* savedImage("middle", 6_000_000);
+      const last = yield* savedImage("last", 1_000_000);
+      yield* steerImages("message:ordered-steer", [first, middle, last]);
+      const ordered = session.sends[2]!.input;
+      const [text] = inputTexts(ordered);
+      assert.include(text, provider.resolveAttachmentPath(middle)!);
+      assert.include(text, provider.resolveAttachmentPath(last)!);
+      expect(ordered).toMatchObject({ content: [{ type: "text" }, { type: "image" }] });
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
