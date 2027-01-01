@@ -112,6 +112,19 @@ export interface LumeTurn extends LumeItemTurn {
   hold: object | undefined;
   /** T3's Stop: asked for until lume took it. */
   stop: "asked" | "taken" | undefined;
+  /** The steers sent into it that T3 was not told the end of; undefined once it takes no more. */
+  steers: Set<LumeSteer> | undefined;
+}
+
+/** What lume answers for an input sent to it: `unknown` while it could not be asked. */
+export type LumeReceipt =
+  | { readonly status: "admitted" }
+  | { readonly status: "refused" | "absent" | "unknown"; readonly reason: string };
+
+/** A message sent into a running turn. */
+export interface LumeSteer {
+  readonly args: ProviderAdapter.ProviderAdapterSteerInput;
+  readonly receipt: Deferred.Deferred<LumeReceipt>;
 }
 
 export interface LumeItemContext<T extends LumeItemTurn = LumeTurn> {

@@ -260,6 +260,54 @@ describe("T3's context beside a lume prompt", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("sends messages while a reconnected host never lists its models and roles", () =>
+    Effect.gen(function* () {
+      const host = contextHost();
+      const opened = yield* open(host);
+      const { key, providerTurn } = yield* sendTurn(host, opened, 1);
+      const session = host.session();
+      const item = session.start(key);
+      session.write((log) => log.step(item, "first", ["Looking."]));
+      yield* opened.takeEvent(itemOf("assistant_message"));
+      host.catalogueHold = new Promise(() => {});
+      yield* Effect.promise(() => host.dropConnection());
+      const steering = yield* steer(opened, providerTurn.id, "after the drop").pipe(
+        Effect.forkChild,
+      );
+      yield* Effect.promise(() => host.until(() => session.sends.length === 2));
+      assert.equal(sentAt(host, 1).prompt.content[0]!.text, "after the drop");
+      session.write((log) => log.end(item));
+      yield* opened.takeEvent(isTerminal);
+      yield* Fiber.interrupt(steering);
+      yield* sendTurn(host, opened, 2);
+      assert.lengthOf(session.sends, 3);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("declines a steer whose turn ends while the host never describes itself", () =>
+    Effect.gen(function* () {
+      const host = contextHost();
+      const opened = yield* open(host);
+      const { key, providerTurn } = yield* sendTurn(host, opened, 1);
+      const session = host.session();
+      const item = session.start(key);
+      session.write((log) => log.step(item, "first", ["Looking."]));
+      yield* opened.takeEvent(itemOf("assistant_message"));
+      host.describeHold = new Promise(() => {});
+      const described = host.describes;
+      yield* Effect.promise(() => host.dropConnection());
+      const steering = yield* steer(opened, providerTurn.id, "too late").pipe(
+        Effect.flip,
+        Effect.forkChild,
+      );
+      yield* Effect.promise(() => host.until(() => host.describes > described));
+      session.write((log) => log.end(item));
+      const error = yield* Fiber.join(steering);
+      assert.equal(error._tag, "ProviderAdapterSteerDeclinedError");
+      assert.lengthOf(session.sends, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("keeps a skill command as typed", () =>
     Effect.gen(function* () {
       const host = contextHost();

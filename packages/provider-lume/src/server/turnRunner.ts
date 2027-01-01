@@ -7,6 +7,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import type * as Semaphore from "effect/Semaphore";
@@ -42,6 +43,8 @@ import {
   type LumeRun,
   type LumeSource,
   type LumeTurn,
+  type LumeReceipt,
+  type LumeSteer,
   type LumeTurnItems,
   lumeRunOf,
   OPENING_INPUT,
@@ -137,6 +140,9 @@ const STARTED: ReadonlySet<LumeRun["state"]> = new Set(["running", "done", "fail
 
 /** How often a request lume could not take, or a run it holds, is looked at again. */
 const RECHECK = "1 second";
+
+/** How long an ended run's turn stays open for the answer to a steer, which T3 takes only then. */
+const LATE_RECEIPT = "5 seconds";
 /** The reason lume shows for what a Stop ended. */
 const STOPPED = "Stopped from T3 Code.";
 /** How many times in a row lume says it holds a run before its turn stops waiting for it. */
@@ -147,11 +153,6 @@ const HISTORY_TIMEOUT = "30 seconds";
 /** Whether lume will not resume the run it holds by itself: it says why, or it already tried. */
 const needsPerson = (info: SessionInfo) =>
   info.heldReason !== undefined || info.heldProgress === false;
-
-/** What lume answers for an input sent to it: `unknown` while it could not be asked. */
-type LumeReceipt =
-  | { readonly status: "admitted" }
-  | { readonly status: "refused" | "absent" | "unknown"; readonly reason: string };
 
 type LumeSubmission = Pick<Awaited<ReturnType<AgentSession["send"]>>, "key" | "accepted">;
 
@@ -231,6 +232,25 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       nativeTurnId: `${context.instanceId}:${registration.attachment?.sessionId ?? "none"}:${key}`,
     });
 
+  /**
+   * Tells T3 what became of `turn`'s steers while it still listens: it sends one left pending again
+   * once the turn ended, which would deliver it twice if lume has it.
+   */
+  const settleSteers = Effect.fnUntraced(function* (turn: LumeTurn, waits: boolean) {
+    const steers = [...(turn.steers ?? [])];
+    turn.steers = undefined;
+    if (waits)
+      yield* Effect.forEach(steers, ({ receipt }) => Deferred.await(receipt), {
+        concurrency: "unbounded",
+        discard: true,
+      }).pipe(Effect.timeoutOption(LATE_RECEIPT));
+    for (const { args, receipt } of steers) {
+      yield* Deferred.succeed(receipt, { status: "unknown", reason: "the turn ended first" });
+      const status = steerStatus(yield* Deferred.await(receipt));
+      if (status !== undefined) yield* emit(steerUpdate(args, status));
+    }
+  });
+
   const finish = Effect.fnUntraced(function* (
     turn: LumeTurn,
     /** `promptDropped` says lume does not have the turn's message, so T3 delivers it again. */
@@ -239,6 +259,9 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     view?: TranscriptView,
   ) {
     if (active !== turn) return;
+    const waits =
+      disposition === "reusable" && (outcome.status === "completed" || outcome.status === "failed");
+    yield* settleSteers(turn, waits);
     active = undefined;
     const completedAt = yield* DateTime.now;
     if (disposition === "broken") yield* items.abandon(turn, terminalItemStatus(outcome.status));
@@ -515,6 +538,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       view: undefined,
       hold: undefined,
       stop: undefined,
+      steers: undefined,
       providerTurn,
       nextOrdinal: providerTurn.ordinal * 100 + cut.items.length + 1,
     };
@@ -868,6 +892,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       view: undefined,
       hold: undefined,
       stop: undefined,
+      steers: new Set(),
       providerTurn: {
         id: providerTurnId,
         providerThreadId: turnInput.providerThread.id,
@@ -1006,24 +1031,30 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       providerTurnId: args.providerTurnId,
     });
 
-  const updateSteer = (
+  const steerUpdate = (
     { threadId, runId, message }: ProviderAdapter.ProviderAdapterSteerInput,
     status: "pending" | "completed" | "cancelled",
   ) =>
-    emit({
+    ({
       type: "steer.updated",
       driver,
       threadId,
       runId,
       messageId: message.messageId,
       status,
-    }).pipe(context.eventPermit.withPermits(1));
+    }) as const;
+
+  /** What T3 shows for a receipt. It sends a steer lume does not have itself, so none for that. */
+  const steerStatus = ({ status }: LumeReceipt) =>
+    status === "admitted" ? "completed" : status === "unknown" ? "cancelled" : undefined;
 
   /** The turn `args` steers, unless it ended or was stopped: a message then would run anew. */
   const steered = Effect.fnUntraced(function* (args: ProviderAdapter.ProviderAdapterSteerInput) {
     if (active?.providerTurn.id !== args.providerTurnId || active.stop !== undefined)
       return yield* steerDeclined(args);
-    return active;
+    const { steers } = active;
+    if (steers === undefined) return yield* steerDeclined(args);
+    return { turn: active, steers };
   });
 
   /**
@@ -1037,20 +1068,20 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   ) {
     if (!registration.valid(args.providerThread))
       return yield* lumeProtocolError("This lume thread is not loaded");
-    const turn = yield* steered(args);
-    const { done, input } = turn;
-    const ended = Deferred.await(done).pipe(Effect.andThen(steerDeclined(args)));
-    const key = `${LUME_T3_STEER}${yield* randomUuidV4}`;
-    const added = (yield* context.takesContext)
-      ? { context: yield* standingFor(input.runtimePolicy).pipe(Effect.raceFirst(ended)) }
-      : { inline: undefined };
-    const message = yield* context.message(args.message, { key, delivery: "steer" }, added);
-    yield* updateSteer(args, "pending");
-    const mcpNotice = yield* registration.refreshMcp(input.appThread).pipe(
-      Effect.mapError(() => steerDeclined(args)),
-      Effect.raceFirst(ended),
-    );
-    return { key, message, mcpNotice };
+    const { done, input } = (yield* steered(args)).turn;
+    return yield* Effect.gen(function* () {
+      const key = `${LUME_T3_STEER}${yield* randomUuidV4}`;
+      // Nothing was sent yet, so without lume T3 can queue it.
+      const added = (yield* context.takesContext.pipe(Effect.mapError(() => steerDeclined(args))))
+        ? { context: yield* standingFor(input.runtimePolicy) }
+        : { inline: undefined };
+      const message = yield* context.message(args.message, { key, delivery: "steer" }, added);
+      yield* emit(steerUpdate(args, "pending")).pipe(context.eventPermit.withPermits(1));
+      const mcpNotice = yield* registration
+        .refreshMcp(input.appThread)
+        .pipe(Effect.mapError(() => steerDeclined(args)));
+      return { key, message, mcpNotice };
+    }).pipe(Effect.raceFirst(Deferred.await(done).pipe(Effect.andThen(steerDeclined(args)))));
   });
 
   /**
@@ -1062,21 +1093,43 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     args: ProviderAdapter.ProviderAdapterSteerInput,
     { key, message, mcpNotice }: Effect.Success<ReturnType<typeof prepareSteer>>,
   ) {
-    const turn = yield* steered(args);
-    yield* showMcpNotice(turn, mcpNotice).pipe(context.eventPermit.withPermits(1));
-    const submission = yield* lumeCall("session.send", async () =>
-      (await registration.session()).send(message, { key, delivery: "steer" }),
-    ).pipe(Effect.mapError(() => steerDeclined(args)));
+    yield* showMcpNotice((yield* steered(args)).turn, mcpNotice).pipe(
+      context.eventPermit.withPermits(1),
+    );
+    const { turn, steers } = yield* steered(args);
+    const receipt = Deferred.makeUnsafe<LumeReceipt>();
+    const steer: LumeSteer = { args, receipt };
+    steers.add(steer);
+    const submission = yield* lumeCall("session.send", async (signal) => {
+      const session = await registration.session();
+      signal.throwIfAborted();
+      return session.send(message, { key, delivery: "steer" });
+    }).pipe(
+      Effect.tapError(({ detail }) =>
+        Deferred.succeed(receipt, { status: "absent", reason: detail }),
+      ),
+      Effect.option,
+      Effect.raceFirst(Deferred.await(receipt).pipe(Effect.as(Option.none()))),
+    );
     return Effect.gen(function* () {
-      let receipt = yield* Effect.promise(() => receiptOf(submission));
-      // Sending again could deliver it twice, so an unknown receipt is looked up until the turn ends.
-      while (receipt.status === "unknown" && active === turn) {
-        yield* Effect.sleep(RECHECK);
-        receipt = yield* Effect.promise(() => lookUpReceipt(key));
-      }
-      if (receipt.status === "admitted") return yield* updateSteer(args, "completed");
-      if (receipt.status === "unknown") return yield* updateSteer(args, "cancelled");
-      return yield* steerDeclined(args);
+      if (submission._tag === "Some")
+        yield* Effect.gen(function* () {
+          let answer = yield* Effect.promise(() => receiptOf(submission.value));
+          // Sending again could deliver it twice, so an unknown receipt is looked up until the turn ends.
+          while (answer.status === "unknown") {
+            yield* Effect.sleep(RECHECK);
+            answer = yield* Effect.promise(() => lookUpReceipt(key));
+          }
+          yield* Deferred.succeed(receipt, answer);
+        }).pipe(Effect.raceFirst(Deferred.await(receipt)));
+      const status = steerStatus(yield* Deferred.await(receipt));
+      // The end of the turn told T3 itself.
+      yield* Effect.suspend(() =>
+        turn.steers?.delete(steer) && status !== undefined
+          ? emit(steerUpdate(args, status))
+          : Effect.void,
+      ).pipe(context.eventPermit.withPermits(1));
+      if (status === undefined) return yield* steerDeclined(args);
     });
   });
 

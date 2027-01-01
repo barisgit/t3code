@@ -1075,7 +1075,6 @@ describe("lume model selection", () => {
       roles: [],
       skills: [],
       generatesText: undefined,
-      promptContext: false,
     });
   });
 

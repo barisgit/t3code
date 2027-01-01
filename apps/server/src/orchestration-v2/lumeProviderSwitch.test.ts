@@ -510,4 +510,80 @@ describe("switching a thread between providers", () => {
       }),
     ),
   );
+
+  it.live.each([
+    { name: "never answers", admitted: true, late: () => {}, runs: 1, status: "cancelled" },
+    {
+      name: "answers after the run ended",
+      admitted: true,
+      late: (host: TestLumeHost) => host.dropConnection(),
+      runs: 1,
+      status: "completed",
+    },
+    {
+      name: "refuses after the run ended",
+      admitted: false,
+      late: () => Promise.reject(new RemoteError("refused", "Refused by the fixture")),
+      runs: 2,
+      status: "completed",
+    },
+  ])("a steer lume $name reaches lume once", ({ name, admitted, late, runs, status }) =>
+    scenario(`steer ${name}`, (t, { lume }) =>
+      Effect.gen(function* () {
+        yield* t.send("FIRST", select(LUME));
+        const session = yield* asked(lume, () => [...lume.sessions.values()][0]);
+        const first = yield* asked(lume, () => session.sends[0]);
+        const item = session.start(first.key);
+        const target = yield* t.followed(1);
+        const reached = Promise.withResolvers<void>();
+        const ended = Promise.withResolvers<void>();
+        session.sendDrops = {
+          admitted,
+          drop: async () => {
+            reached.resolve();
+            await ended.promise;
+            await late(lume);
+          },
+        };
+        const messageId = MessageId.make(`message:steer:${++seq}`);
+        yield* t.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`steer:${seq}`),
+          threadId,
+          messageId,
+          text: "STEER",
+          attachments: [],
+          modelSelection: select(LUME),
+          dispatchMode: { type: "steer_active", targetRunId: target.id },
+          createdBy: "user",
+          creationSource: "web",
+        } as never);
+        yield* Effect.promise(() => reached.promise);
+        session.write((log) => {
+          log.step(item, "reply", ["done"]);
+          log.end(item);
+        });
+        // The reply reaches T3 with the run's end.
+        yield* t.until(({ turnItems }) =>
+          turnItems.find((entry) => entry.type === "assistant_message" && entry.text === "done"),
+        );
+        ended.resolve();
+        yield* t.settled(1);
+        if (runs === 2) {
+          const queued = yield* asked(lume, () => session.sends[1]);
+          assert.equal(promptOf(queued), "STEER");
+          answer(session, queued, "reply-steer");
+          yield* t.settled(2);
+        }
+        const next = yield* t.turn(lume, runs + 1, "NEXT", select(LUME));
+        assert.equal(next.prompt, "NEXT");
+        assert.deepEqual(session.sends.map(promptOf), ["FIRST", "STEER", "NEXT"]);
+        const { turnItems } = yield* t.projection;
+        const shown = turnItems.find(
+          (entry) => entry.type === "user_message" && entry.messageId === messageId,
+        );
+        assert.equal(shown?.status, status);
+      }),
+    ),
+  );
 });

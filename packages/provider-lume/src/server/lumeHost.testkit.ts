@@ -611,6 +611,12 @@ export class TestLumeHost {
   extensionOperations: ReadonlyArray<string> = [];
   /** Whether the host takes context beside a prompt, which the lume in use today does not. */
   promptContext = false;
+  /** Set by a test: model and role reads answer once it resolves. */
+  catalogueHold: Promise<void> | undefined;
+  /** Set by a test: what the host describes of itself answers once it resolves. */
+  describeHold: Promise<void> | undefined;
+  /** How often clients asked the host to describe itself. */
+  describes = 0;
   /** Set by a test: extension calls answer once it resolves. */
   extensionHold: Promise<void> | undefined;
   watchHold?: Promise<void>;
@@ -709,7 +715,7 @@ export class TestLumeHost {
         this.#asks.notify();
         await this.accountHold;
         if (this.accountsUnavailable) throw new RemoteError("unavailable", "offline");
-      }
+      } else await this.catalogueHold;
       const next = accounts ? this.accountNext?.(page) : undefined;
       return {
         ...(this.accountWatch ? { cursor: "start" } : {}),
@@ -739,6 +745,7 @@ export class TestLumeHost {
     catalogue: async (options) => {
       this.catalogueReads.push(options?.preset);
       if (options.preview) this.previews.push(options.preview);
+      await this.catalogueHold;
       return this.roles;
     },
   };
@@ -758,15 +765,20 @@ export class TestLumeHost {
 
   readonly #extensions: Backend["extensions"] = {
     ...this.#fake.extensions,
-    describe: async () => ({
-      ...(await this.#fake.extensions.describe()),
-      ...(this.promptContext ? { promptContext: true as const } : {}),
-      operations: this.extensionOperations.map((name) => {
-        const [contract = "", operation = ""] = name.split(".");
-        const schema = { jsonSchema: {} };
-        return { contract, operation, scope: "host", input: schema, output: schema };
-      }),
-    }),
+    describe: async () => {
+      this.describes += 1;
+      this.#asks.notify();
+      await this.describeHold;
+      return {
+        ...(await this.#fake.extensions.describe()),
+        ...(this.promptContext ? { promptContext: true as const } : {}),
+        operations: this.extensionOperations.map((name) => {
+          const [contract = "", operation = ""] = name.split(".");
+          const schema = { jsonSchema: {} };
+          return { contract, operation, scope: "host", input: schema, output: schema };
+        }),
+      };
+    },
   };
 
   readonly #actions: Backend["actions"] = {

@@ -486,7 +486,11 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         },
         takesContext: Effect.gen(function* () {
           const { client } = yield* lumeCall("sessions.open", registration.opened);
-          return (yield* connection.readCatalog(client)).promptContext === true;
+          // Asked on its own: a message must not wait for the whole catalogue.
+          return yield* lumeCall("extensions.describe", () => client.extensions.describe()).pipe(
+            Effect.map(({ promptContext }) => promptContext === true),
+            Effect.orElseSucceed(() => false),
+          );
         }),
         message: Effect.fnUntraced(function* (message, send, added, inlineContextLength = 0) {
           const beside = "context" in added;
@@ -499,10 +503,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
                 };
           const skill = lumeSkillCommand(prompt);
           if (skill !== undefined) {
-            const { client } = yield* lumeCall("sessions.open", registration.opened);
             // A host that cannot list them leaves it to the agent to find the skill.
-            const known = yield* lumeCall("skill.list", () =>
-              readLumeSkills(client, sessionId()),
+            const known = yield* lumeCall("skill.list", async () =>
+              readLumeSkills((await registration.opened()).client, sessionId()),
             ).pipe(Effect.option);
             if (known._tag === "Some" && !known.value.includes(skill.name))
               return yield* new ProviderSelectionRefusedError({

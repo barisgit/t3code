@@ -247,7 +247,12 @@ describe("lume after T3 restarted", () => {
   );
 });
 
-const steerWith = (opened: Opened, providerTurnId: ProviderTurnId, id: string) =>
+const steerWith = (
+  opened: Opened,
+  providerTurnId: ProviderTurnId,
+  id: string,
+  text = "Also this",
+) =>
   opened.runtime.steerTurn({
     threadId: THREAD_ID,
     runId: runIdOf(1),
@@ -255,7 +260,7 @@ const steerWith = (opened: Opened, providerTurnId: ProviderTurnId, id: string) =
     providerTurnId,
     message: {
       messageId: MessageId.make(id),
-      text: "Also this",
+      text,
       attachments: [],
       createdBy: "user",
       creationSource: "web",
@@ -674,6 +679,47 @@ describe("lume writes after a reconnect", () => {
       }
       assert.equal(session.sends.length, admitted ? 2 : 1, "never sent again");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("gives up on a steer lume never answers once its turn has ended", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const opened = yield* open(host);
+      const { key, providerTurn } = yield* sendTurn(host, opened);
+      const session = host.session();
+      const item = session.start(key);
+      yield* runClock;
+      session.sendDrops = { admitted: true, drop: async () => {} };
+      const steering = yield* steerWith(opened, providerTurn.id, "message:unanswered").pipe(
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() => host.until(() => session.sends.length === 2));
+      session.write((log) => log.end(item));
+      yield* Fiber.join(steering);
+      const updates = yield* opened.takeUntil(
+        (event) => event.type === "steer.updated" && event.status !== "pending",
+      );
+      assert.propertyVal(updates.at(-1), "status", "cancelled");
+      assert.lengthOf(session.sends, 2, "never sent again");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["Also this", "/skill:teach joins"])(
+    "declines a steer sent while lume is away, which T3 queues as the next message: %s",
+    (text) =>
+      Effect.gen(function* () {
+        const host = new TestLumeHost();
+        const opened = yield* open(host);
+        const { key, providerTurn } = yield* sendTurn(host, opened);
+        const session = host.session();
+        session.start(key);
+        host.away = Number.POSITIVE_INFINITY;
+        yield* Effect.promise(() => host.dropConnection());
+        yield* Effect.promise(() => host.firstMiss);
+        const error = yield* Effect.flip(steerWith(opened, providerTurn.id, "message:away", text));
+        assert.equal(error._tag, "ProviderAdapterSteerDeclinedError");
+        assert.lengthOf(session.sends, 1);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("aborts on the next Client when the connection ends before the abort is answered", () =>
