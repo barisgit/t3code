@@ -89,14 +89,14 @@ describe("accounts an instance lists", () => {
   const router = (key: string, usageLimits: Listed["usageLimits"]): Listed => ({
     id: `acc_${key}`,
     driver: LUME,
-    service: "OpenRouter",
+    service: { id: "openrouter", label: "OpenRouter" },
     label: `sk-…${key}`,
     usageLimits: { ...usageLimits, credentialFingerprint: `openrouter:sk-…${key}` },
   });
   const unread = (service: string): Listed => ({
     id: `env:${service}`,
     driver: LUME,
-    service,
+    service: { id: service.toLowerCase(), label: service },
     usageLimits: limits(0),
   });
   const lume = (...usageLimitAccounts: Listed[]) =>
@@ -155,7 +155,7 @@ describe("accounts an instance lists", () => {
     expect(
       pools.map(({ driver, service, windows, accounts }) => [
         driver,
-        service,
+        service?.label,
         accounts.map(({ environments }) => environments.length),
         windows.map(({ id, members }) => [
           id,
@@ -212,12 +212,74 @@ describe("accounts an instance lists", () => {
     expect(rows([own], [lume(max("Max 20x"))])).toEqual([[2, 30]]);
     expect(rows([own], [lume(max("Max 20x"))], [lume(max("Max 5x"))])).toHaveLength(3);
     expect(rows([own], [lume(max("Pro"))])).toHaveLength(2);
-    // No plan at all: the email's only account, but not one of two.
-    const bare = codex("acc_c", undefined, 5);
-    expect(rows([lume(codex("acc_a", "Plus", 10, 1))], [lume(bare)])).toEqual([[2, 10]]);
-    expect(
-      rows([lume(codex("acc_a", "Plus", 10), codex("acc_b", "Business", 20))], [lume(bare)]),
-    ).toHaveLength(3);
+    // T3's own login can name the size its label leaves out.
+    const small = { ...own, auth: { ...own.auth, type: "max5" } };
+    expect(rows([small], [lume(max("Max 20x"))])).toHaveLength(2);
+    expect(rows([small], [lume(max("Max 5x"))])).toHaveLength(1);
+  });
+
+  it("joins an account without a plan only to one without a plan", () => {
+    const bare = lume(codex("acc_c", undefined, 5));
+    expect(rows([bare], [bare])).toEqual([[2, 5]]);
+    expect(rows([lume(codex("acc_a", "Plus", 10))], [bare])).toHaveLength(2);
+    expect(rows([native(CODEX, "ChatGPT Business Subscription", 30)], [bare])).toHaveLength(2);
+  });
+
+  it("groups services by id, whatever each machine calls them", () => {
+    const named = (id: string, label: string, key: string, left: number) => ({
+      ...router(key, limits(0, ["key", left])),
+      service: { id, label },
+    });
+    const pools = collectLimitPools(
+      collectLimitAccounts(
+        views(
+          [lume(named("one", "one", "1234", 10), named("two", "Router", "5678", 80))],
+          [lume(named("one", "Router", "1234", 10))],
+        ),
+      ),
+      now,
+    );
+    expect(pools.map(({ service, accounts }) => [service, accounts.length])).toEqual([
+      [{ id: "one", label: "one" }, 1],
+      [{ id: "two", label: "Router" }, 1],
+    ]);
+  });
+
+  it("keeps the accounts of servers that name no service apart", () => {
+    const old = (id: string, label: string, usageLimits: Listed["usageLimits"]): Listed => ({
+      id,
+      driver: LUME,
+      label,
+      email,
+      usageLimits,
+    });
+    const legacy = lume(
+      old("acc_a", "Codex 1", limits(0, ["secondary", 10])),
+      old("acc_b", "xAI", failed),
+    );
+    const claudeOnly = lume(old("acc_c", "Claude", limits(0, ["7d", 80])));
+    expect(rows([legacy], [claudeOnly])).toHaveLength(2);
+    expect(collectLimitNotices(views([legacy]))).toEqual(["Lume · xAI: Could not read limits."]);
+  });
+
+  it("lists every machine of an account, also one whose reading shows nothing", () => {
+    const unreadable = lume(claude(failed));
+    expect(rows([lume(claude(limits(0, ["seven_day", 50])))], [unreadable])).toEqual([[2, 50]]);
+    const own = {
+      ...native(CLAUDE, "Claude Max 20x Subscription", 0),
+      usageLimits: failed,
+    };
+    expect(collectLimitNotices(views([own, unreadable]))).toHaveLength(1);
+  });
+
+  it("keeps a Codex meter of one model out of the pool but in the thread's report", () => {
+    const spark = lume({
+      ...codex("acc_a", "Plus", 0),
+      usageLimits: limits(0, ["spark/primary", 65]),
+    });
+    expect(rows([spark])).toEqual([]);
+    const report = collectProviderUsageLimits(spark.instanceId, [spark], [], now);
+    expect(report?.accounts[0]?.limits.windows).toHaveLength(1);
   });
 
   it("never joins two accounts of one listing, whatever the other machines show", () => {

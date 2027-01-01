@@ -46,7 +46,8 @@ export const withLumeListed = (
   ...(accounts
     ? {
         usageLimitAccounts: lumeUsageLimitAccounts(accounts, catalog?.providerLabels),
-        ...(accounts.failed ? { usageLimitAccountsFailed: true as const } : {}),
+        // `snapshot` can carry the flag of an earlier listing.
+        usageLimitAccountsFailed: accounts.failed ? (true as const) : undefined,
       }
     : {}),
 });

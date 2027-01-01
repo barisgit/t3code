@@ -143,7 +143,9 @@ function AccountName({
   }
   return (
     <span className={className}>
-      {account.service ?? providerClients.get(account.driver)?.label ?? String(account.driver)}
+      {account.service?.label ??
+        providerClients.get(account.driver)?.label ??
+        String(account.driver)}
     </span>
   );
 }
@@ -197,7 +199,7 @@ function SegmentPopover({
           <AccountAvatar account={account} badgeText={badgeText} />
           <span dir="auto" className="truncate">
             {account.displayName ??
-              account.service ??
+              account.service?.label ??
               providerClients.get(account.driver)?.label ??
               account.driver}
           </span>
@@ -427,7 +429,7 @@ function SegmentTriggers({
   const gt = useGT();
   const name =
     account.displayName ??
-    (account.email ? accountInitials(account.email) : (account.service ?? account.driver));
+    (account.email ? accountInitials(account.email) : (account.service?.label ?? account.driver));
   const segmentLabel = [
     showUsed
       ? gt`${{ name }}: ${{ used: displayed }}% used`
@@ -887,7 +889,7 @@ export function UsageLimitsPooled({
       ) : null}
       <SegmentPopoverContext value={segmentPopover}>
         {pools.map((pool) => (
-          <Fragment key={`${pool.driver}:${pool.service ?? ""}`}>
+          <Fragment key={`${pool.driver}:${pool.service?.id ?? ""}`}>
             <PoolSection
               pool={pool}
               now={now}

@@ -48,14 +48,12 @@ const SUBSCRIPTIONS = new Map([
   ["anthropic-oauth", { driver: ProviderDriverKind.make("claudeAgent"), product: "Claude" }],
 ]);
 
-/** The name and id T3's own driver gives a window; undefined for one its section has no place for. */
+/** `window` with the name and id T3's own driver gives it. */
 function nativeWindow(
   provider: string,
   window: ServerProviderUsageWindow,
   meter: string | undefined,
-): ServerProviderUsageWindow | undefined {
-  // Codex meters some models apart from the plan; T3 pools only the plan's windows.
-  if (provider === "openai-codex") return window.id.includes("/") ? undefined : window;
+): ServerProviderUsageWindow {
   if (provider !== "anthropic-oauth") return window;
   if (window.id === "5h") return { ...window, id: "five_hour" };
   if (window.id === "7d") return { ...window, id: "seven_day" };
@@ -81,21 +79,22 @@ function accountLimits(
       const label = names.indexOf(name) === names.lastIndexOf(name) ? name : `${name} · ${id}`;
       if (window.blocked) blocked.push(label);
       if (usedFraction === undefined || !Number.isFinite(usedFraction)) continue;
-      const shown = nativeWindow(
-        provider,
-        {
-          id,
-          label,
-          kind: durationOf(durationMinutes).kind,
-          usedPercent: clampPercent(usedFraction * 100),
-          ...(durationMinutes === undefined ? {} : { windowDurationMins: durationMinutes }),
-          ...(resetsAt === undefined
-            ? {}
-            : { resetsAt: DateTime.formatIso(DateTime.makeUnsafe(resetsAt)) }),
-        },
-        window.meter,
+      windows.push(
+        nativeWindow(
+          provider,
+          {
+            id,
+            label,
+            kind: durationOf(durationMinutes).kind,
+            usedPercent: clampPercent(usedFraction * 100),
+            ...(durationMinutes === undefined ? {} : { windowDurationMins: durationMinutes }),
+            ...(resetsAt === undefined
+              ? {}
+              : { resetsAt: DateTime.formatIso(DateTime.makeUnsafe(resetsAt)) }),
+          },
+          window.meter,
+        ),
       );
-      if (shown) windows.push(shown);
     }
   }
   const subscription = SUBSCRIPTIONS.get(provider);
@@ -113,7 +112,7 @@ function accountLimits(
   return {
     id: accountId,
     driver: subscription?.driver ?? LUME_PROVIDER,
-    ...(subscription ? {} : { service }),
+    ...(subscription ? {} : { service: { id: provider, label: service } }),
     ...(label ? { label } : {}),
     ...(email ? { email } : {}),
     ...(plan ? { plan: subscription ? `${subscription.product} ${plan} Subscription` : plan } : {}),

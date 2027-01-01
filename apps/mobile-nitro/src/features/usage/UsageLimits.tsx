@@ -116,7 +116,7 @@ export function useRefreshLimits(
 export function accountName(account: LimitAccount, resolve: MessageResolver): string {
   if (account.displayName) return account.displayName;
   if (!account.email)
-    return account.service ?? providerClients.get(account.driver)?.label ?? account.driver;
+    return account.service?.label ?? providerClients.get(account.driver)?.label ?? account.driver;
   return (
     emailInitials(account.email) || resolve(msg({ context: "fallback account name" })`Account`)
   );
@@ -676,7 +676,7 @@ export function useUsageLimitBlocks(props: {
     }
     for (const pool of pools) {
       blocks.push({
-        key: `limits:pool:${pool.driver}:${pool.service ?? ""}`,
+        key: `limits:pool:${pool.driver}:${pool.service?.id ?? ""}`,
         signature: JSON.stringify([pool, now, environmentIds]),
         node: <LimitPoolCard pool={pool} now={now} environmentIds={environmentIds} />,
       });

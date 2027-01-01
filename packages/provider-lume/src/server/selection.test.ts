@@ -169,7 +169,7 @@ describe("draft discovery", () => {
       const accounts = lumeUsageLimitAccounts(read!, catalog!.providerLabels);
       assert.deepEqual(
         accounts.map(({ driver, service, label, email, plan }) =>
-          [driver, service, label, email, plan].map((part) => part ?? null),
+          [driver, service?.label, label, email, plan].map((part) => part ?? null),
         ),
         [
           ["codex", null, null, "me@example.com", "ChatGPT Pro 200 Subscription"],
@@ -252,7 +252,10 @@ describe("draft discovery", () => {
             ["seven_day", "Weekly"],
             ["seven_day_opus", "Opus"],
           ],
-          [["secondary", "Weekly"]],
+          [
+            ["spark/primary", "Session · GPT Spark"],
+            ["secondary", "Weekly"],
+          ],
         ],
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
@@ -267,6 +270,11 @@ describe("draft discovery", () => {
       yield* connection.refreshAccounts;
       const listed = yield* SubscriptionRef.get(connection.listed);
       assert.isTrue(listed.accounts?.failed);
+      const shown = (accounts: NonNullable<typeof listed.accounts>) =>
+        withLumeListed({ usageLimitAccountsFailed: true } as never, settings, { accounts })
+          .usageLimitAccountsFailed;
+      assert.isTrue(shown(listed.accounts!));
+      assert.isUndefined(shown({ ...listed.accounts!, failed: false }));
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
   it.effect("separates email from labels and keeps blocked meters beside readable windows", () =>
@@ -294,7 +302,7 @@ describe("draft discovery", () => {
       ];
       const [account] = yield* accountsOf(yield* connectionTo(host.connector));
       assert.equal(account?.email, "a@example.com");
-      assert.equal(account?.service, "openai");
+      assert.deepEqual(account?.service, { id: "openai", label: "openai" });
       assert.isUndefined(account?.label);
       assert.deepEqual(
         account?.usageLimits.windows.map((w) => [w.label, w.usedPercent]),

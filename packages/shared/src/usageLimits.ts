@@ -297,10 +297,10 @@ function accountKey(
   driver: ServerProvider["driver"],
   email: string | undefined,
   limits?: ServerProviderUsageLimits,
-  service?: string,
+  service?: UsageLimitSourceAccount["service"],
 ): string | null {
   const normalizedEmail = email?.trim().toLowerCase();
-  const owner = service === undefined ? driver : `${driver}:${service}`;
+  const owner = service === undefined ? driver : `${driver}:${service.id}`;
   if (normalizedEmail) return `${owner}:${normalizedEmail}`;
   return limits?.credentialFingerprint
     ? `${owner}:credential:${limits.credentialFingerprint}`
@@ -309,7 +309,7 @@ function accountKey(
 
 interface AccountReport {
   readonly driver: ServerProvider["driver"];
-  readonly service?: string | undefined;
+  readonly service?: UsageLimitSourceAccount["service"];
   readonly email?: string | undefined;
   readonly workspaceId?: string | undefined;
   readonly usageLimits?: ServerProviderUsageLimits | undefined;
@@ -363,6 +363,10 @@ function planName(label: string | undefined): string | undefined {
   return name === "ultra" ? "max 20x" : name || undefined;
 }
 
+/** The plan of T3's own login. Claude's label drops the size of a Max plan its type can name. */
+const nativePlanName = ({ auth }: ServerProvider) =>
+  /^max_?5x?$/i.test(auth.type ?? "") ? "max 5x" : planName(auth.label);
+
 /** Claude Code may say only "Max" for a plan lume knows as "Max 5x" or "Max 20x". */
 const mayBeSamePlan = (left: string, right: string) =>
   left === right ||
@@ -390,9 +394,9 @@ const listedAccounts = (presentations: LimitPresentations): readonly ListedAccou
   );
 
 /**
- * The row of each listed account, by its `listedAccountKey`. A listing names no workspace, so an email alone proves nothing:
- * its plan has to single out one native or hub row, or the same plan on another machine. Two
- * accounts of one listing are never one row.
+ * The row of each listed account, by its `listedAccountKey`. A listing names no workspace, so an email
+ * alone proves nothing: its plan has to single out one native or hub row, or the same plan on
+ * another machine. Two accounts of one listing are never one row.
  */
 function listedRowKeys(
   presentations: LimitPresentations,
@@ -402,12 +406,11 @@ function listedRowKeys(
     accountKey(report.driver, report.email, report.usageLimits, report.service);
   /** The plans named for each native or hub row, by what the row's reports share. */
   const rows = new Map<string, Map<string, Set<string>>>();
-  const addRow = (report: AccountReport, plan: string | undefined, key: string) => {
+  const addRow = (report: AccountReport, name: string | undefined, key: string) => {
     const base = baseOf(report);
     if (base === null) return;
     const known = rows.get(base) ?? new Map<string, Set<string>>();
     const names = known.get(key) ?? new Set();
-    const name = planName(plan);
     if (name) names.add(name);
     rows.set(base, known.set(key, names));
   };
@@ -416,13 +419,17 @@ function listedRowKeys(
       if (provider.enabled)
         addRow(
           nativeReport(provider),
-          provider.auth.label,
+          nativePlanName(provider),
           nativeRowKey(resolveKey, environmentId, provider),
         );
     }
     for (const source of serverConfig?.usageLimitSources ?? []) {
       for (const account of source.accounts)
-        addRow(account, account.plan, hubRowKey(resolveKey, environmentId, source, account));
+        addRow(
+          account,
+          planName(account.plan),
+          hubRowKey(resolveKey, environmentId, source, account),
+        );
     }
   }
   const listed = listedAccounts(presentations);
@@ -436,7 +443,7 @@ function listedRowKeys(
     const known = [...(rows.get(base) ?? [])];
     const exact = known.filter(([, names]) => names.size === 1 && names.has(plan));
     const fits = (names: ReadonlySet<string>, candidate: string) =>
-      [...names].every((name) => mayBeSamePlan(name, candidate));
+      names.size > 0 && [...names].every((name) => mayBeSamePlan(name, candidate));
     const possible = exact.length > 0 ? exact : known.filter(([, names]) => fits(names, plan));
     const [only] = possible;
     const singledOut =
@@ -450,15 +457,16 @@ function listedRowKeys(
     listedAccountKey(environmentId, provider, account);
   const sharedKey = (entry: ListedAccount) => {
     const base = baseOf(entry.account);
-    if (base === null) return ownKey(entry);
+    // Servers before `service` list accounts of every service as their own driver's.
+    const unclear = !entry.account.service && entry.account.driver === entry.provider.driver;
+    if (base === null || unclear) return ownKey(entry);
     const plan = planName(entry.account.plan);
     if (plan) return plannedKey(base, plan);
-    const known = new Set([
-      ...(rows.get(base)?.keys() ?? []),
-      ...[...(plans.get(base) ?? [])].map((name) => plannedKey(base, name)),
-    ]);
-    if (known.size > 1) return ownKey(entry);
-    return [...known][0] ?? `${base}:plan:`;
+    // Without a plan it can only be the login that nothing names a plan for.
+    const known = [...(rows.get(base) ?? [])];
+    if (plans.has(base) || known.length > 1 || known.some(([, names]) => names.size > 0))
+      return ownKey(entry);
+    return known[0]?.[0] ?? `${base}:plan:`;
   };
   const counts = new Map<string, number>();
   const contested = new Set<string>();
@@ -482,7 +490,9 @@ function listedAccountNames(
 ): ReadonlyMap<UsageLimitSourceAccount, string> {
   const accounts = provider.usageLimitAccounts ?? [];
   const names = accounts.map(({ driver, service, label }) => {
-    const home = service ?? PROVIDER_DISPLAY_NAMES[driver] ?? driver;
+    // Servers before `service` put its name in the label.
+    if (!service && label && driver === provider.driver) return label;
+    const home = service?.label ?? PROVIDER_DISPLAY_NAMES[driver] ?? driver;
     return label && label !== home ? `${home} · ${label}` : home;
   });
   return new Map(
@@ -524,7 +534,7 @@ export interface LimitAccount {
   readonly key: string;
   readonly driver: ServerProvider["driver"];
   /** The upstream service when `driver` reaches several, such as OpenRouter through lume. */
-  readonly service?: string | undefined;
+  readonly service?: UsageLimitSourceAccount["service"];
   readonly displayName: string | null;
   /** The instance `displayName` came from; merged reports can span several. Absent for hub names. */
   readonly namedBy?:
@@ -655,8 +665,13 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     const label = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       for (const account of provider.usageLimitAccounts ?? []) {
-        if (limitsNotice(account.usageLimits) !== null) continue;
         const key = listedAccountKey(environmentId, provider, account);
+        // Codex meters some models apart from the plan, which T3's own login does not report.
+        const windows = account.usageLimits.windows.filter(
+          ({ id }) => account.driver !== "codex" || !id.includes("/"),
+        );
+        const limits = { ...account.usageLimits, windows };
+        if (limitsNotice(limits) !== null) continue;
         merge(rowKeys.get(key)!, {
           key,
           driver: account.driver,
@@ -668,7 +683,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           environments: [{ environmentId, label }],
           sourceLabel: null,
           redeem: null,
-          limits: account.usageLimits,
+          limits,
         });
       }
       if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
@@ -722,6 +737,18 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         });
       }
     }
+  }
+  // A machine that uses the account belongs to its row, also when its own reading shows nothing.
+  for (const { environmentId, provider, account } of listedAccounts(presentations)) {
+    const row = rowKeys.get(listedAccountKey(environmentId, provider, account))!;
+    const shown = accounts.get(row);
+    if (!shown || shown.environments.some((seen) => seen.environmentId === environmentId)) continue;
+    const { label } = presentations.get(environmentId)!.entry.target;
+    accounts.set(row, {
+      ...shown,
+      environments: [...shown.environments, { environmentId, label }],
+      sourceLabel: null,
+    });
   }
   return [...accounts.values()];
 }
@@ -793,7 +820,7 @@ export interface LimitPoolWindow {
 
 export interface LimitPool {
   readonly driver: ServerProvider["driver"];
-  readonly service?: string | undefined;
+  readonly service?: UsageLimitSourceAccount["service"];
   readonly accounts: readonly LimitAccount[];
   readonly windows: readonly LimitPoolWindow[];
 }
@@ -907,12 +934,20 @@ export function collectLimitPools(
   // Services of one driver stay beside each other.
   const byDriver = new Map<ServerProvider["driver"], Map<string | undefined, LimitAccount[]>>();
   for (const account of accounts) {
+    const id = account.service?.id;
     const services = byDriver.get(account.driver) ?? new Map<string | undefined, LimitAccount[]>();
     byDriver.set(account.driver, services);
-    services.set(account.service, [...(services.get(account.service) ?? []), account]);
+    services.set(id, [...(services.get(id) ?? []), account]);
   }
   const groups = [...byDriver].flatMap(([driver, services]) =>
-    [...services].map(([service, members]) => ({ driver, service, members })),
+    [...services.values()].map((members) => ({
+      driver,
+      // A server that has not read the service's name yet gives its id.
+      service:
+        members.find(({ service }) => service && service.label !== service.id)?.service ??
+        members[0]!.service,
+      members,
+    })),
   );
   return groups.map(({ driver, service, members }) => {
     const orderWindow = members
@@ -939,7 +974,7 @@ export function collectLimitPools(
 
 /** Names a pool: a service behind its client, else the client alone. */
 export const limitPoolLabel = ({ service }: Pick<LimitPool, "service">, client: string) =>
-  service ? `${client} · ${service}` : client;
+  service ? `${client} · ${service.label}` : client;
 
 function accountSortName(account: LimitAccount): string {
   return (account.displayName ?? account.email ?? account.key).toLowerCase();
@@ -1206,16 +1241,22 @@ function listedAccountNotices(presentations: LimitPresentations, copy: LimitNoti
   const rowKeys = listedRowKeys(presentations, resolveKey);
   /** When each row was last read. */
   const readAt = new Map<string, number>();
+  /** Rows whose failed read T3's own login or a hub already reports. */
+  const reported = new Set<string>();
+  const readOwn = (key: string, limits: ServerProviderUsageLimits | undefined) => {
+    if (limits?.unavailable?.reason === "probeFailed") reported.add(key);
+    read(key, limits);
+  };
   const read = (key: string, limits: ServerProviderUsageLimits | undefined) => {
     if (limits && (limits.notice || limitsNotice(limits) === null))
       readAt.set(key, Math.max(readAt.get(key) ?? 0, Date.parse(limits.checkedAt)));
   };
   for (const [environmentId, { serverConfig }] of presentations) {
     for (const provider of providersWithLimits(serverConfig?.providers ?? []))
-      read(nativeRowKey(resolveKey, environmentId, provider), provider.usageLimits);
+      readOwn(nativeRowKey(resolveKey, environmentId, provider), provider.usageLimits);
     for (const source of serverConfig?.usageLimitSources ?? [])
       for (const account of source.accounts)
-        read(hubRowKey(resolveKey, environmentId, source, account), account.usageLimits);
+        readOwn(hubRowKey(resolveKey, environmentId, source, account), account.usageLimits);
   }
   const listed = listedAccounts(presentations);
   const rowOf = ({ environmentId, provider, account }: ListedAccount) =>
@@ -1232,7 +1273,9 @@ function listedAccountNotices(presentations: LimitPresentations, copy: LimitNoti
     const latest = readAt.get(key);
     const notice =
       latest === undefined
-        ? limits.unavailable?.reason === "probeFailed" && !provider.usageLimitAccountsFailed
+        ? limits.unavailable?.reason === "probeFailed" &&
+          !provider.usageLimitAccountsFailed &&
+          !reported.has(key)
           ? limitsNotice(limits, copy)
           : null
         : Date.parse(limits.checkedAt) === latest

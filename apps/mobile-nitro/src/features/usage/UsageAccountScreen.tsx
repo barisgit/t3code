@@ -186,7 +186,8 @@ export function UsageAccountScreen() {
   const account = accounts.find((candidate) => candidate.key === accountKey);
   const pool = collectLimitPools(accounts, now)
     .find(
-      (candidate) => candidate.driver === account?.driver && candidate.service === account.service,
+      (candidate) =>
+        candidate.driver === account?.driver && candidate.service?.id === account.service?.id,
     )
     ?.windows.find((candidate) => candidate.id === windowId && candidate.kind === windowKind);
   const window = pool?.members.find((member) => member.account.key === accountKey)?.window;
@@ -210,7 +211,7 @@ export function UsageAccountScreen() {
           <View layout={{ gap: 8 }}>
             <Text fontSize={20} fontWeight="bold" color={theme.foreground}>
               {account.displayName ??
-                account.service ??
+                account.service?.label ??
                 providerClients.get(account.driver)?.label ??
                 account.driver}
             </Text>

@@ -50,7 +50,7 @@ const PACE_LABEL = {
 function accountName(account: LimitAccount, resolve: MessageResolver) {
   if (account.displayName) return account.displayName;
   if (!account.email)
-    return account.service ?? providerClients.get(account.driver)?.label ?? account.driver;
+    return account.service?.label ?? providerClients.get(account.driver)?.label ?? account.driver;
   return (
     emailInitials(account.email) || resolve(msg({ context: "fallback account name" })`Account`)
   );
@@ -635,7 +635,7 @@ export function UsageLimitsSection({
           providerClients.get(pool.driver)?.label ?? pool.driver,
         );
         const account = single && accountName(single, m);
-        const sameName = account === provider || account === pool.service;
+        const sameName = account === provider || account === pool.service?.label;
         const count = single?.limits.resetCredits?.availableCount ?? 0;
         const credits =
           count > 0
@@ -671,7 +671,7 @@ export function UsageLimitsSection({
         const inlineHeading = rows.length === 1 && rows[0]?.details?.label === null;
         return (
           <View
-            key={`${pool.driver}:${pool.service ?? ""}`}
+            key={`${pool.driver}:${pool.service?.id ?? ""}`}
             className="gap-4 rounded-[24px] border-continuous bg-grouped-card p-4"
           >
             {inlineHeading ? null : heading}
@@ -771,7 +771,8 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
   const account = accounts.find((candidate) => candidate.key === accountKey);
   const pool = collectLimitPools(accounts, now)
     .find(
-      (candidate) => candidate.driver === account?.driver && candidate.service === account.service,
+      (candidate) =>
+        candidate.driver === account?.driver && candidate.service?.id === account.service?.id,
     )
     ?.windows.find((candidate) => candidate.id === windowId && candidate.kind === windowKind);
   const window = pool?.members.find((member) => member.account.key === accountKey)?.window;
@@ -797,7 +798,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                 <ProviderIcon provider={account.driver} size={24} />
                 <Text className="flex-1 text-xl font-t3-bold text-foreground">
                   {account.displayName ??
-                    account.service ??
+                    account.service?.label ??
                     providerClients.get(account.driver)?.label ??
                     account.driver}
                 </Text>

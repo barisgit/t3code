@@ -115,14 +115,14 @@ it("shows lume's accounts in their own service's section, joined with T3's own l
       {
         id: "acc_router",
         driver: lume,
-        service: "OpenRouter",
+        service: { id: "openrouter", label: "OpenRouter" },
         label: "sk-…1234",
         usageLimits: { ...own.usageLimits!, credentialFingerprint: "openrouter:sk-…1234" },
       },
       {
         id: "env:acc_unread",
         driver: lume,
-        service: "xAI",
+        service: { id: "xai", label: "xAI" },
         usageLimits: { checkedAt: own.usageLimits!.checkedAt, windows: [] },
       },
     ],
