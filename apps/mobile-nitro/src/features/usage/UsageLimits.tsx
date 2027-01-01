@@ -8,7 +8,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
-  limitAccountDisplayName,
+  limitPoolLabel,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
@@ -114,9 +114,9 @@ export function useRefreshLimits(
 }
 
 export function accountName(account: LimitAccount, resolve: MessageResolver): string {
-  const name = limitAccountDisplayName(account);
-  if (name) return name;
-  if (!account.email) return providerClients.get(account.driver)?.label ?? account.driver;
+  if (account.displayName) return account.displayName;
+  if (!account.email)
+    return account.service ?? providerClients.get(account.driver)?.label ?? account.driver;
   return (
     emailInitials(account.email) || resolve(msg({ context: "fallback account name" })`Account`)
   );
@@ -426,8 +426,7 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
   const colors = useProviderColors();
   const m = useMessages();
   const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
-  const label = providerClients.get(pool.driver)?.label ?? pool.driver;
-  const singleName = single && limitAccountDisplayName(single);
+  const label = limitPoolLabel(pool, providerClients.get(pool.driver)?.label ?? pool.driver);
   const heading = (
     <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
       <ProviderIcon driver={pool.driver} size={20} />
@@ -435,9 +434,9 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
         <Text fontSize={16} fontWeight="medium" color={theme.foreground} numberOfLines={2}>
           {label}
         </Text>
-        {singleName && singleName !== label ? (
+        {single?.displayName && single.displayName !== label ? (
           <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
-            {singleName}
+            {single.displayName}
           </Text>
         ) : null}
       </View>
@@ -677,7 +676,7 @@ export function useUsageLimitBlocks(props: {
     }
     for (const pool of pools) {
       blocks.push({
-        key: `limits:pool:${pool.driver}`,
+        key: `limits:pool:${pool.driver}:${pool.service ?? ""}`,
         signature: JSON.stringify([pool, now, environmentIds]),
         node: <LimitPoolCard pool={pool} now={now} environmentIds={environmentIds} />,
       });

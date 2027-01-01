@@ -4,7 +4,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
-  limitAccountDisplayName,
+  limitPoolLabel,
   type LimitAccount,
   type LimitPool,
   type LimitPoolMember,
@@ -133,8 +133,7 @@ function AccountName({
   readonly account: LimitAccount;
   readonly className?: string;
 }) {
-  const name = limitAccountDisplayName(account);
-  if (name) return <span className={className}>{name}</span>;
+  if (account.displayName) return <span className={className}>{account.displayName}</span>;
   if (account.email) {
     return (
       <span className={cn("inline-flex min-w-0 items-center", className)}>
@@ -144,7 +143,7 @@ function AccountName({
   }
   return (
     <span className={className}>
-      {providerClients.get(account.driver)?.label ?? String(account.driver)}
+      {account.service ?? providerClients.get(account.driver)?.label ?? String(account.driver)}
     </span>
   );
 }
@@ -197,7 +196,10 @@ function SegmentPopover({
         <span className="flex items-center gap-2 text-sm font-medium text-foreground">
           <AccountAvatar account={account} badgeText={badgeText} />
           <span dir="auto" className="truncate">
-            {account.displayName ?? providerClients.get(account.driver)?.label ?? account.driver}
+            {account.displayName ??
+              account.service ??
+              providerClients.get(account.driver)?.label ??
+              account.driver}
           </span>
         </span>
         {account.email ? (
@@ -424,8 +426,8 @@ function SegmentTriggers({
   const credits = account.limits.resetCredits?.availableCount ?? 0;
   const gt = useGT();
   const name =
-    limitAccountDisplayName(account) ??
-    (account.email ? accountInitials(account.email) : account.driver);
+    account.displayName ??
+    (account.email ? accountInitials(account.email) : (account.service ?? account.driver));
   const segmentLabel = [
     showUsed
       ? gt`${{ name }}: ${{ used: displayed }}% used`
@@ -813,7 +815,10 @@ function PoolSection({
   readonly links: readonly ExternalUsageLink[];
 }) {
   const color = barColor(pool.driver);
-  const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
+  const label = limitPoolLabel(
+    pool,
+    providerClients.get(pool.driver)?.label ?? String(pool.driver),
+  );
   const windows = displayLimitWindows(pool);
   const m = useMessages();
   return (
@@ -829,12 +834,6 @@ function PoolSection({
           />
           {label}
         </h2>
-        {pool.driver === "lume" && pool.accounts.length === 1 ? (
-          <AccountName
-            account={pool.accounts[0]!}
-            className="min-w-0 truncate text-xs text-muted-foreground"
-          />
-        ) : null}
         {links.map((link) => (
           <ExternalUsageInfo key={`${link.driver}:${link.url}`} link={link} />
         ))}
@@ -888,7 +887,7 @@ export function UsageLimitsPooled({
       ) : null}
       <SegmentPopoverContext value={segmentPopover}>
         {pools.map((pool) => (
-          <Fragment key={pool.driver}>
+          <Fragment key={`${pool.driver}:${pool.service ?? ""}`}>
             <PoolSection
               pool={pool}
               now={now}

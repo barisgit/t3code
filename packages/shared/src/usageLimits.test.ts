@@ -52,50 +52,241 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
   };
 }
 
-it("shows each provider account separately and scopes the command to the selected instance", () => {
-  const driver = ProviderDriverKind.make("lume");
-  const selected = provider({
-    driver,
-    instanceId: ProviderInstanceId.make("one"),
-    usageLimitAccounts: ["Codex 1", "Claude", "Codex 2"].map((label, index) => ({
-      id: `acc_${index}`,
-      label,
-      driver,
-      email: index === 2 ? "other@example.com" : "work@example.com",
-      usageLimits: {
-        ...(index === 0 ? { notice: "Weekly: blocked" } : {}),
-        checkedAt: "2026-09-03T12:00:00.000Z",
-        windows: index === 2 ? [] : [window],
-      },
+describe("accounts an instance lists", () => {
+  const LUME = ProviderDriverKind.make("lume");
+  const CODEX = ProviderDriverKind.make("codex");
+  const CLAUDE = ProviderDriverKind.make("claudeAgent");
+  const email = "alex@example.com";
+  type Listed = NonNullable<ServerProvider["usageLimitAccounts"]>[number];
+  const limits = (minute: number, ...windows: readonly (readonly [string, number])[]) => ({
+    checkedAt: `2026-09-03T11:${String(minute).padStart(2, "0")}:00.000Z`,
+    windows: windows.map(([id, left]) => ({
+      id,
+      kind: id === "five_hour" ? ("session" as const) : ("weekly" as const),
+      label: id === "five_hour" ? "Session" : "Weekly",
+      usedPercent: 100 - left,
     })),
   });
-  const providers = [selected, { ...selected, instanceId: ProviderInstanceId.make("two") }];
-  const views = new Map([
-    [
-      EnvironmentId.make("env"),
-      { entry: { target: { label: "Laptop" } }, serverConfig: { providers } },
-    ],
-  ]);
-  expect(collectLimitAccounts(views)).toHaveLength(4);
-  expect(collectLimitAccounts(views).map((a) => a.displayName)).toEqual([
-    "Codex 1",
-    "Claude",
-    "Codex 1",
-    "Claude",
-  ]);
-  expect(collectLimitNotices(views).join()).toContain("Weekly: blocked");
-  expect(collectLimitNotices(views).join()).not.toContain("@");
-  const report = collectProviderUsageLimits(selected.instanceId, providers, [], now);
-  expect(report?.accounts[0]?.email).toBe("work@example.com");
-  expect(report?.notices.join()).toContain("Weekly: blocked");
-  expect(collectLimitNotices(views).join()).toContain("Codex 2");
-  expect(report?.notices.join()).toContain("Codex 1: Weekly: blocked");
-  expect(collectLimitNotices(views).join()).not.toContain("acc_");
-  expect(
-    collectProviderUsageLimits(selected.instanceId, providers, [], now)?.accounts.map(
-      (row) => row.label,
-    ),
-  ).toEqual(["Codex 1", "Claude", "Codex 2"]);
+  const failed = {
+    checkedAt: "2026-09-03T12:00:00.000Z",
+    windows: [],
+    unavailable: { reason: "probeFailed" as const },
+  };
+  const claude = (usageLimits: Listed["usageLimits"], plan = "Claude Max 20x Subscription") => ({
+    id: "acc_claude",
+    driver: CLAUDE,
+    email,
+    plan,
+    usageLimits,
+  });
+  const codex = (id: string, plan: string | undefined, left: number, minute = 0): Listed => ({
+    id,
+    driver: CODEX,
+    email,
+    ...(plan ? { plan: `ChatGPT ${plan} Subscription` } : {}),
+    usageLimits: limits(minute, ["secondary", left]),
+  });
+  const router = (key: string, usageLimits: Listed["usageLimits"]): Listed => ({
+    id: `acc_${key}`,
+    driver: LUME,
+    service: "OpenRouter",
+    label: `sk-…${key}`,
+    usageLimits: { ...usageLimits, credentialFingerprint: `openrouter:sk-…${key}` },
+  });
+  const unread = (service: string): Listed => ({
+    id: `env:${service}`,
+    driver: LUME,
+    service,
+    usageLimits: limits(0),
+  });
+  const lume = (...usageLimitAccounts: Listed[]) =>
+    provider({
+      driver: LUME,
+      instanceId: ProviderInstanceId.make("lume"),
+      displayName: "Lume",
+      auth: { status: "unknown" },
+      usageLimitAccounts,
+    });
+  const native = (driver: ServerProvider["driver"], label: string, left: number, minute = 59) =>
+    provider({
+      driver,
+      instanceId: ProviderInstanceId.make(driver),
+      auth: { status: "authenticated", email, label },
+      usageLimits: {
+        ...limits(minute, [driver === CLAUDE ? "seven_day" : "secondary", left]),
+        resetCredits: { availableCount: 1, nextCreditId: "credit" },
+      },
+    });
+  const views = (...machines: ReadonlyArray<readonly ServerProvider[]>) =>
+    new Map(
+      machines.map((providers, index) => [
+        EnvironmentId.make(`m${index}`),
+        { entry: { target: { label: `Machine ${index}` } }, serverConfig: { providers } },
+      ]),
+    );
+  const rows = (...machines: ReadonlyArray<readonly ServerProvider[]>) =>
+    collectLimitAccounts(views(...machines)).map(({ environments, limits: { windows } }) => [
+      environments.length,
+      100 - windows[0]!.usedPercent,
+    ]);
+
+  const fleet = views(
+    ...[0, 1, 2, 3].map((machine) => [
+      ...(machine === 3 ? [native(CLAUDE, "Claude Max Subscription", 22)] : []),
+      lume(
+        claude(
+          limits(
+            [0, 50, 40, 30][machine]!,
+            ["five_hour", [71, 77, 77, 77][machine]!],
+            ["seven_day", [41, 22, 22, 23][machine]!],
+          ),
+        ),
+        codex("acc_a", "Pro 200", [98, 98, 98, 87][machine]!, machine),
+        ...(machine < 2 ? [codex("acc_b", "Business", [86, 87][machine]!, machine)] : []),
+        router("1234", limits(machine, ["key", 100])),
+        unread("Command Code"),
+        unread("xAI"),
+      ),
+    ]),
+  );
+
+  it("shows each account once, in its own service, from its latest reading", () => {
+    const pools = collectLimitPools(collectLimitAccounts(fleet), now);
+    expect(
+      pools.map(({ driver, service, windows, accounts }) => [
+        driver,
+        service,
+        accounts.map(({ environments }) => environments.length),
+        windows.map(({ id, members }) => [
+          id,
+          members.map((member) => 100 - member.window.usedPercent),
+        ]),
+      ]),
+    ).toEqual([
+      [CLAUDE, undefined, [4], [["seven_day", [22]]]],
+      [CODEX, undefined, [4, 2], [["weekly", [87, 87]]]],
+      [LUME, "OpenRouter", [4], [["key", [100]]]],
+    ]);
+    // Every block has a reading, so none leaves a gap in the row.
+    for (const pool of pools)
+      for (const { columns } of pool.windows) expect(columns.every((c) => c.window)).toBe(true);
+    expect(collectLimitNotices(fleet)).toEqual([]);
+  });
+
+  it("keeps T3's own reset credit on a row lume joined", () => {
+    const [account] = collectLimitAccounts(
+      views(
+        [lume(codex("acc_a", "Pro 200", 50, 59))],
+        [native(CODEX, "ChatGPT Pro 200 Subscription", 60, 1)],
+      ),
+    );
+    expect(account).toMatchObject({
+      environments: [{ label: "Machine 0" }, { label: "Machine 1" }],
+      limits: { windows: [{ usedPercent: 50 }], resetCredits: { nextCreditId: "credit" } },
+      redeem: { environmentId: "m1", input: { instanceId: "codex" } },
+    });
+  });
+
+  it("keeps two plans under one email apart", () => {
+    const pro = codex("acc_a", "Pro 200", 10, 1);
+    const business = codex("acc_b", "Business", 20, 1);
+    const own = native(CODEX, "ChatGPT Pro 200 Subscription", 30);
+    expect(rows([lume(pro, business)])).toEqual([
+      [1, 10],
+      [1, 20],
+    ]);
+    expect(rows([lume(pro)], [lume(business)])).toHaveLength(2);
+    expect(rows([own, lume(pro, business)])).toEqual([
+      [1, 30],
+      [1, 20],
+    ]);
+    expect(rows([own], [lume(business)])).toHaveLength(2);
+  });
+
+  it("joins an unclear plan only when one account can be meant", () => {
+    const own = native(CLAUDE, "Claude Max Subscription", 30);
+    const max = (plan: string, id = plan) => ({
+      ...claude(limits(1, ["seven_day", 10]), `Claude ${plan} Subscription`),
+      id,
+    });
+    expect(rows([own], [lume(max("Max 20x"))])).toEqual([[2, 30]]);
+    expect(rows([own], [lume(max("Max 20x"))], [lume(max("Max 5x"))])).toHaveLength(3);
+    expect(rows([own], [lume(max("Pro"))])).toHaveLength(2);
+    // No plan at all: the email's only account, but not one of two.
+    const bare = codex("acc_c", undefined, 5);
+    expect(rows([lume(codex("acc_a", "Plus", 10, 1))], [lume(bare)])).toEqual([[2, 10]]);
+    expect(
+      rows([lume(codex("acc_a", "Plus", 10), codex("acc_b", "Business", 20))], [lume(bare)]),
+    ).toHaveLength(3);
+  });
+
+  it("never joins two accounts of one listing, whatever the other machines show", () => {
+    const twins = lume(codex("acc_a", "Plus", 10), codex("acc_b", "Plus", 20));
+    expect(rows([twins])).toHaveLength(2);
+    expect(rows([twins], [lume(codex("acc_a", "Plus", 10))])).toHaveLength(3);
+    const own = native(CODEX, "ChatGPT Plus Subscription", 30);
+    expect(rows([own, twins])).toHaveLength(3);
+  });
+
+  it("keeps accounts without an identity on their machine", () => {
+    const nameless = { ...unread("xAI"), usageLimits: limits(0, ["key", 50]) };
+    expect(rows([lume(nameless)], [lume(nameless)])).toHaveLength(2);
+  });
+
+  it("warns once for an account nothing could read, and not for one without quota", () => {
+    const broken = router("9876", failed);
+    const mended = router("9876", limits(1, ["key", 50]));
+    expect(collectLimitNotices(views([lume(broken, unread("xAI"))], [lume(broken)]))).toEqual([
+      "Machine 0, Machine 1 · Lume · OpenRouter · sk-…9876: Could not read limits.",
+    ]);
+    expect(collectLimitNotices(views([lume(broken)], [lume(mended)]))).toEqual([]);
+  });
+
+  it("warns of a blocked window while that is the account's latest reading", () => {
+    const blocked = (minute: number) =>
+      lume(claude({ ...limits(minute), notice: "Weekly: blocked" }));
+    const open = lume(claude(limits(30, ["seven_day", 50])));
+    const warning = "Lume · Claude: Weekly: blocked";
+    expect(collectLimitNotices(views([blocked(40)], [blocked(40)], [open]))).toEqual([
+      `Machine 0, Machine 1 · ${warning}`,
+    ]);
+    expect(collectLimitNotices(views([blocked(20)], [open]))).toEqual([]);
+  });
+
+  it("warns once per instance that cannot list its accounts", () => {
+    const unlisted = (...accounts: Listed[]) => ({
+      ...lume(...accounts),
+      usageLimitAccountsFailed: true as const,
+    });
+    expect(
+      collectLimitNotices(views([unlisted()], [unlisted(claude(failed), router("1", failed))])),
+    ).toEqual([
+      "Machine 0 · Lume: Could not read limits.",
+      "Machine 1 · Lume: Could not read limits.",
+    ]);
+  });
+
+  it("names a report's accounts without email or id, and leaves other instances' reports alone", () => {
+    const selected = lume(
+      codex("acc_a", "Plus", 10),
+      codex("acc_b", "Business", 20),
+      router("1234", failed),
+      unread("xAI"),
+    );
+    const own = native(CODEX, "ChatGPT Plus Subscription", 30);
+    const providers = [own, selected];
+    const report = collectProviderUsageLimits(selected.instanceId, providers, [], now);
+    expect(report?.accounts.map(({ label }) => label)).toEqual([
+      "Codex 1",
+      "Codex 2",
+      "OpenRouter · sk-…1234",
+      "xAI",
+    ]);
+    expect(report?.accounts.slice(2).map(({ limits }) => limits.windows)).toEqual([[], []]);
+    const ownReport = (all: readonly ServerProvider[]) =>
+      collectProviderUsageLimits(own.instanceId, all, [], now);
+    expect(ownReport(providers)).toEqual(ownReport([own]));
+  });
 });
 
 describe("new thread model fallback", () => {

@@ -738,9 +738,13 @@ describe("makeManagedServerProvider", () => {
           enrichSnapshot: ({ snapshot, publishSnapshot, signalEnriched }) =>
             Effect.gen(function* () {
               const count = yield* Ref.updateAndGet(checks, (n) => n + 1);
-              if (count > 1) assert.equal(snapshot.usageLimitAccounts?.[0]?.id, "work");
+              if (count > 1) {
+                assert.equal(snapshot.usageLimitAccounts?.[0]?.id, "work");
+                assert.isTrue(snapshot.usageLimitAccountsFailed);
+              }
               yield* publishSnapshot({
                 ...snapshot,
+                usageLimitAccountsFailed: true,
                 usageLimitAccounts: [
                   {
                     id: "work",

@@ -44,7 +44,10 @@ export const withLumeListed = (
     ? {}
     : { supportsTextGeneration: catalog.generatesText }),
   ...(accounts
-    ? { usageLimitAccounts: lumeUsageLimitAccounts(accounts, catalog?.providerLabels) }
+    ? {
+        usageLimitAccounts: lumeUsageLimitAccounts(accounts, catalog?.providerLabels),
+        ...(accounts.failed ? { usageLimitAccountsFailed: true as const } : {}),
+      }
     : {}),
 });
 

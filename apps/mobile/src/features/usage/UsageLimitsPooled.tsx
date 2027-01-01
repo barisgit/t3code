@@ -9,7 +9,7 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   displayLimitWindows,
-  limitAccountDisplayName,
+  limitPoolLabel,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
@@ -48,9 +48,9 @@ const PACE_LABEL = {
 } as const;
 
 function accountName(account: LimitAccount, resolve: MessageResolver) {
-  const name = limitAccountDisplayName(account);
-  if (name) return name;
-  if (!account.email) return providerClients.get(account.driver)?.label ?? account.driver;
+  if (account.displayName) return account.displayName;
+  if (!account.email)
+    return account.service ?? providerClients.get(account.driver)?.label ?? account.driver;
   return (
     emailInitials(account.email) || resolve(msg({ context: "fallback account name" })`Account`)
   );
@@ -235,10 +235,7 @@ function PoolWindowRow({
   const [barWidth, setBarWidth] = useState(0);
   // Each segment needs room for its account, percent and reset to label itself.
   const segmentWidth = barWidth / Math.max(pool.columns.length, 1);
-  const inlineLabels =
-    wide &&
-    segmentWidth >=
-      (pool.columns.some(({ account }) => account.driver === "lume" && account.email) ? 220 : 96);
+  const inlineLabels = wide && segmentWidth >= 96;
   const inlineReset = wide && segmentWidth >= 150;
   const inlineName = wide && segmentWidth >= 220;
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
@@ -633,14 +630,18 @@ export function UsageLimitsSection({
       {pools.map((pool) => {
         const windows = displayLimitWindows(pool);
         const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
-        const provider = providerClients.get(pool.driver)?.label ?? pool.driver;
+        const provider = limitPoolLabel(
+          pool,
+          providerClients.get(pool.driver)?.label ?? pool.driver,
+        );
         const account = single && accountName(single, m);
+        const sameName = account === provider || account === pool.service;
         const count = single?.limits.resetCredits?.availableCount ?? 0;
         const credits =
           count > 0
             ? gt`${plural({ count }, { one: part`${{ count }} reset credit banked`, other: part`${{ count }} reset credits banked` })}`
             : undefined;
-        const accountLabel = [provider, account === provider ? null : account, credits]
+        const accountLabel = [provider, sameName ? null : account, credits]
           .filter(Boolean)
           .join(", ");
         const heading = (
@@ -648,7 +649,7 @@ export function UsageLimitsSection({
             <ProviderIcon provider={pool.driver} size={20} />
             <View className="min-w-0 flex-1">
               <Text className="text-base font-t3-medium text-foreground">{provider}</Text>
-              {account && account !== provider ? (
+              {account && !sameName ? (
                 <Text numberOfLines={1} className="text-sm text-foreground-muted">
                   {account}
                 </Text>
@@ -670,7 +671,7 @@ export function UsageLimitsSection({
         const inlineHeading = rows.length === 1 && rows[0]?.details?.label === null;
         return (
           <View
-            key={pool.driver}
+            key={`${pool.driver}:${pool.service ?? ""}`}
             className="gap-4 rounded-[24px] border-continuous bg-grouped-card p-4"
           >
             {inlineHeading ? null : heading}
@@ -769,7 +770,9 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
   const accounts = collectLimitAccounts(selected);
   const account = accounts.find((candidate) => candidate.key === accountKey);
   const pool = collectLimitPools(accounts, now)
-    .find((candidate) => candidate.driver === account?.driver)
+    .find(
+      (candidate) => candidate.driver === account?.driver && candidate.service === account.service,
+    )
     ?.windows.find((candidate) => candidate.id === windowId && candidate.kind === windowKind);
   const window = pool?.members.find((member) => member.account.key === accountKey)?.window;
   const evenPace = window ? paceRemainingPercent(window, now) : null;
@@ -794,6 +797,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                 <ProviderIcon provider={account.driver} size={24} />
                 <Text className="flex-1 text-xl font-t3-bold text-foreground">
                   {account.displayName ??
+                    account.service ??
                     providerClients.get(account.driver)?.label ??
                     account.driver}
                 </Text>

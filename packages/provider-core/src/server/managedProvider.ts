@@ -400,7 +400,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             usageSnapshot.auth.status !== "unauthenticated" &&
             usageSnapshot.usageLimitAccounts === undefined &&
             state.snapshot.usageLimitAccounts !== undefined
-              ? { ...usageSnapshot, usageLimitAccounts: state.snapshot.usageLimitAccounts }
+              ? {
+                  ...usageSnapshot,
+                  usageLimitAccounts: state.snapshot.usageLimitAccounts,
+                  usageLimitAccountsFailed: state.snapshot.usageLimitAccountsFailed,
+                }
               : usageSnapshot;
           const next = input.enrichSnapshot
             ? keepKnownLatestVersion(state.snapshot, retained)

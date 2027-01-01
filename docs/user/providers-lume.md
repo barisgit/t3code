@@ -84,11 +84,14 @@ runs on the session's current choice.
 - A turn that fails in lume fails in the thread with lume's reason, and the thread stays usable.
 - If the connection to lume drops, T3 Code reconnects and the running turn continues where lume
   is; the turn fails only when lume cannot be reached again.
-- Token usage shows what lume recorded for each turn. The usage limits panel and `/usage-limits`
-  show subscription windows and reset times separately for each lume account. Email addresses
-  are masked. When accounts share a provider name, numbers such as **Codex 1** and **Codex 2**
-  match each login to its notices. Missing readings are unavailable, not zero usage. A blocked
-  window without a percentage appears as a notice.
+- Token usage shows what lume recorded for each turn. The **Limits** page shows each lume account
+  once, with every machine that uses it and the latest reading. Claude and Codex subscriptions are
+  in the Claude and Codex sections, as one block with T3 Code's own login when it is the same
+  account; other services have a section each, such as **lume · OpenRouter**. Accounts that share an
+  email but have different plans stay separate. Accounts that never reported a limit aren't listed.
+- `/usage-limits` in a lume thread lists that instance's own accounts. Email addresses are masked,
+  and numbers such as **Codex 1** and **Codex 2** match each login to its notices. Missing readings
+  are unavailable, not zero usage. A blocked window without a percentage appears as a notice.
   T3 Code reads them again when it reconnects to lume; use **Refresh limits** after a failed read.
   T3 Code does not choose an account based on the selected model.
 - T3 Code offers its MCP tools and the servers from [**Settings → Tools**](./tools.md) to the

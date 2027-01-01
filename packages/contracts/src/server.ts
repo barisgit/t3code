@@ -393,6 +393,8 @@ export const ServerProvider = Schema.Struct({
   usageLimits: Schema.optional(ServerProviderUsageLimits),
   /** Separate logins managed by this instance, without inferring which one serves a model. */
   usageLimitAccounts: Schema.optional(ForwardCompatibleArray(UsageLimitSourceAccount)),
+  /** Set while this instance cannot list its accounts, also when none is known. */
+  usageLimitAccountsFailed: Schema.optional(Schema.Literal(true)),
   versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   compatibilityAdvisory: Schema.optionalKey(ServerProviderCompatibilityAdvisory),
   updateState: Schema.optionalKey(ServerProviderUpdateState),

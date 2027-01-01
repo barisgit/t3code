@@ -90,44 +90,68 @@ it.each([
   }).toEqual({ default: defaultBadge, second: secondBadge });
 });
 
-it("names the Lume provider alongside a masked login even when only one account reports", async () => {
-  const { usageLimits, ...base } = claude("lume", 31, "2026-01-03T00:00:00.000Z");
-  const driver = ProviderDriverKind.make("lume");
-  const providers = [
-    {
-      ...base,
-      driver,
-      displayName: "lume",
-      usageLimitAccounts: [
-        {
-          id: "acc_codex1",
-          label: "Codex",
-          driver,
-          email: "work@example.com",
-          usageLimits: usageLimits!,
-        },
-      ],
+it("shows lume's accounts in their own service's section, joined with T3's own login", async () => {
+  const own = claude("claudeAgent", 31, "2026-01-03T00:00:00.000Z");
+  const lume = ProviderDriverKind.make("lume");
+  const machine = (label: string, ...providers: readonly object[]) =>
+    [
+      EnvironmentId.make(label.toLowerCase()),
+      { entry: { target: { label } }, serverConfig: { providers } },
+    ] as const;
+  const listing = {
+    ...claude("lume", 0, "2026-01-03T00:00:00.000Z"),
+    driver: lume,
+    displayName: "lume",
+    auth: { status: "unknown" },
+    usageLimits: undefined,
+    usageLimitAccounts: [
+      {
+        id: "acc_claude",
+        driver: own.driver,
+        email: "work@example.com",
+        plan: "Claude Max 20x Subscription",
+        usageLimits: own.usageLimits!,
+      },
+      {
+        id: "acc_router",
+        driver: lume,
+        service: "OpenRouter",
+        label: "sk-…1234",
+        usageLimits: { ...own.usageLimits!, credentialFingerprint: "openrouter:sk-…1234" },
+      },
+      {
+        id: "env:acc_unread",
+        driver: lume,
+        service: "xAI",
+        usageLimits: { checkedAt: own.usageLimits!.checkedAt, windows: [] },
+      },
+    ],
+  };
+  const signedIn = {
+    ...own,
+    auth: {
+      status: "authenticated",
+      email: "work@example.com",
+      label: "Claude Max Subscription",
     },
-  ];
+  };
   await using screen = await render(
     <RegistryContext.Provider value={appAtomRegistry}>
       <UsageLimitsPooled
         now={now}
         presentations={
           new Map([
-            [
-              EnvironmentId.make("local"),
-              { entry: { target: { label: "Local" } }, serverConfig: { providers } },
-            ],
-          ])
+            machine("Laptop", signedIn, listing),
+            machine("Builder", listing),
+          ]) as unknown as Parameters<typeof UsageLimitsPooled>[0]["presentations"]
         }
       />
     </RegistryContext.Provider>,
   );
-  expect(screen.container.textContent).toContain("Codex");
-  expect(screen.container.textContent).toContain("••••••@••••••");
-  expect(screen.container.textContent).not.toContain("work@example.com");
-  expect(screen.container.textContent).not.toContain("acc_codex1");
+  const headings = [...screen.container.querySelectorAll("h2")].map((h) => h.textContent);
+  expect(headings).toEqual(["Claude", "lume · OpenRouter"]);
+  expect(screen.container.querySelectorAll("button[aria-label*='% left']")).toHaveLength(2);
+  expect(screen.container.textContent).not.toMatch(/work@example\.com|acc_|Could not read/);
 });
 
 it("keeps the provider visible while the Lume composer masks the login until revealed", async () => {
@@ -141,7 +165,7 @@ it("keeps the provider visible while the Lume composer masks the login until rev
         {
           id: "acc_codex1",
           label: "Codex",
-          driver: ProviderDriverKind.make("lume"),
+          driver: ProviderDriverKind.make("codex"),
           email: "work@example.com",
           limits: usageLimits!,
         },

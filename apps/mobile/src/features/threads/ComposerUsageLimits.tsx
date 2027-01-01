@@ -1,6 +1,7 @@
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { UsageLimitsReport } from "@t3tools/contracts/providerUsageLimits";
+import { isListedAccount } from "@t3tools/shared/usageLimits";
 import { T, useGT } from "gt-react-native";
 import { Pressable, ScrollView, View } from "react-native";
 
@@ -39,7 +40,7 @@ export function ComposerUsageLimits({
           const resetCreditInput =
             account.resetCreditInput ??
             (account.instanceId ? { instanceId: account.instanceId } : undefined);
-          const email = account.driver === "lume" ? account.email : undefined;
+          const listed = isListedAccount(account);
           const driverLabel = providerClients.get(account.driver)?.label ?? account.driver;
           return (
             <AccountLimits
@@ -48,14 +49,14 @@ export function ComposerUsageLimits({
               first={index === 0}
               driver={account.driver}
               accentColor={account.accentColor}
-              label={email ? account.label : driverLabel}
+              label={listed ? account.label : driverLabel}
               instanceLabel={
                 account.instanceId
                   ? account.displayName?.trim() ||
                     (String(account.instanceId) !== String(account.driver)
                       ? account.instanceId
                       : driverLabel)
-                  : (email ?? account.label)
+                  : (listed && account.email) || account.label
               }
               detail={account.plan}
               limits={account.limits}

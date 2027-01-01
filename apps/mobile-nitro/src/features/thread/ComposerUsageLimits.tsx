@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts/providerUsageLimits";
 import {
   collectProviderUsageLimits,
+  isListedAccount,
   paceOf,
   paceRemainingPercent,
   remainingPercent,
@@ -146,14 +147,14 @@ function AccountLimits(props: {
   const kind = usageProviderKind(account.driver);
   const color =
     normalizeProviderAccentColor(account.accentColor) ?? (kind ? colors[kind] : theme.foreground);
-  const email = account.driver === "lume" ? account.email : undefined;
-  const driverLabel = email
+  const listed = isListedAccount(account);
+  const driverLabel = listed
     ? account.label
     : (providerClients.get(account.driver)?.label ?? account.driver);
   const instanceLabel = account.instanceId
     ? account.displayName?.trim() ||
       (String(account.instanceId) !== String(account.driver) ? account.instanceId : driverLabel)
-    : (email ?? account.label);
+    : (listed && account.email) || account.label;
   const notice = limitsNotice(account.limits, m);
   const resetCreditInput =
     account.resetCreditInput ??

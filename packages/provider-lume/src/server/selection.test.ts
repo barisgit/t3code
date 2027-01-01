@@ -131,12 +131,12 @@ describe("draft discovery", () => {
       assert.isEmpty(host.opens);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
-  it.effect("uses the host provider labels, never a fallback account id", () =>
+  it.effect("joins T3's own drivers where it has one, and names other services without an id", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();
       host.providers = [
-        ["openai-codex", "Codex"],
-        ["anthropic", "Claude"],
+        ["openai-codex", "ChatGPT"],
+        ["openrouter", "OpenRouter"],
       ].map(([id, label]) => ({
         topic: "models",
         key: `provider:${id}`,
@@ -144,15 +144,23 @@ describe("draft discovery", () => {
       }));
       host.accounts = (
         [
-          ["openai-codex", "acc_codex1", "me@example.com"],
-          ["anthropic", "acc_claude1", "me@example.com"],
-          ["openai-codex", "acc_codex2", "other@example.com"],
-          ["custom", "acc_other", "Custom acc_other"],
+          ["openai-codex", "acc_codex", "me@example.com (acc_codex)", "me@example.com", "Pro 200"],
+          ["anthropic-oauth", "acc_claude", "Work", "me@example.com", "Max 20x"],
+          ["openrouter", "acc_router", "sk-or-…1234", "sk-or-…1234", undefined],
+          ["custom", "acc_other", "Custom acc_other", undefined, undefined],
+          ["bare", "acc_bare", "me@example.com", undefined, undefined],
         ] as const
-      ).map(([provider, accountId, label]) => ({
+      ).map(([provider, accountId, label, identity, plan]) => ({
         topic: "accounts",
         key: `account:${accountId}`,
-        value: { provider, accountId, label },
+        value: {
+          provider,
+          accountId,
+          label,
+          ...(identity ? { identity } : {}),
+          ...(plan ? { plan } : {}),
+          preferences: { priority: 1, off: false, ...(label === "Work" ? { label } : {}) },
+        },
       }));
       const { catalog, accounts: read } = yield* listedOnce(
         yield* connectionTo(host.connector),
@@ -160,14 +168,26 @@ describe("draft discovery", () => {
       );
       const accounts = lumeUsageLimitAccounts(read!, catalog!.providerLabels);
       assert.deepEqual(
-        accounts.map(({ label, email }) => [label, email]),
+        accounts.map(({ driver, service, label, email, plan }) =>
+          [driver, service, label, email, plan].map((part) => part ?? null),
+        ),
         [
-          ["Codex 1", "me@example.com"],
-          ["Claude", "me@example.com"],
-          ["Codex 2", "other@example.com"],
-          ["Custom", undefined],
+          ["codex", null, null, "me@example.com", "ChatGPT Pro 200 Subscription"],
+          ["claudeAgent", null, "Work", "me@example.com", "Claude Max 20x Subscription"],
+          ["lume", "OpenRouter", "sk-or-…1234", null, null],
+          ["lume", "Custom", null, null, null],
+          ["lume", "bare", null, null, null],
         ],
       );
+      assert.deepEqual(
+        accounts.map(({ usageLimits }) => usageLimits.credentialFingerprint),
+        [undefined, undefined, "openrouter:sk-or-…1234", undefined, undefined],
+      );
+      // An account that never reported quota is no failed read.
+      for (const { usageLimits } of accounts) {
+        assert.isEmpty(usageLimits.windows);
+        assert.isUndefined(usageLimits.unavailable);
+      }
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
   it.effect("keeps known logins during a failed restart and refreshes the same feed", () =>
@@ -201,6 +221,54 @@ describe("draft discovery", () => {
       assert.deepEqual(yield* read, first);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
+  it.effect("gives windows the ids T3's own drivers use", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const window = (id: string, durationMinutes: number, meter?: string) => ({
+        id,
+        durationMinutes,
+        ...(meter ? { meter } : {}),
+        usedFraction: 0.5,
+      });
+      host.accounts = (
+        [
+          [
+            "anthropic-oauth",
+            [window("5h", 300), window("7d", 10080), window("7d_opus", 10080, "opus")],
+          ],
+          ["openai-codex", [window("secondary", 10080), window("spark/primary", 300, "GPT Spark")]],
+        ] as const
+      ).map(([provider, windows]) => ({
+        topic: "accounts",
+        key: `account:${provider}`,
+        value: { provider, accountId: provider, label: provider, quota: { status: "ok", windows } },
+      }));
+      const accounts = yield* accountsOf(yield* connectionTo(host.connector));
+      assert.deepEqual(
+        accounts.map(({ usageLimits }) => usageLimits.windows.map(({ id, label }) => [id, label])),
+        [
+          [
+            ["five_hour", "Session"],
+            ["seven_day", "Weekly"],
+            ["seven_day_opus", "Opus"],
+          ],
+          [["secondary", "Weekly"]],
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+  it.effect("reports a listing whose account service is unavailable as failed", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      host.accounts = [
+        { topic: "accounts", key: "status", value: { available: false, orphans: [] } },
+      ];
+      const connection = yield* connectionTo(host.connector);
+      yield* connection.refreshAccounts;
+      const listed = yield* SubscriptionRef.get(connection.listed);
+      assert.isTrue(listed.accounts?.failed);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
   it.effect("separates email from labels and keeps blocked meters beside readable windows", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();
@@ -211,6 +279,7 @@ describe("draft discovery", () => {
           value: {
             accountId: "a",
             label: "a@example.com",
+            identity: "a@example.com",
             provider: "openai",
             quota: {
               status: "ok",
@@ -225,7 +294,8 @@ describe("draft discovery", () => {
       ];
       const [account] = yield* accountsOf(yield* connectionTo(host.connector));
       assert.equal(account?.email, "a@example.com");
-      assert.equal(account?.label, "openai");
+      assert.equal(account?.service, "openai");
+      assert.isUndefined(account?.label);
       assert.deepEqual(
         account?.usageLimits.windows.map((w) => [w.label, w.usedPercent]),
         [
@@ -295,8 +365,11 @@ describe("draft discovery", () => {
       ]);
       for (const row of rows.slice(1)) {
         assert.isEmpty(row.usageLimits.windows);
-        assert.equal(row.usageLimits.unavailable?.reason, "probeFailed");
       }
+      assert.deepEqual(
+        rows.map(({ usageLimits }) => usageLimits.unavailable?.reason ?? usageLimits.notice),
+        [undefined, "probeFailed", "Weekly: blocked"],
+      );
       assert.notInclude(JSON.stringify(rows), "private");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );

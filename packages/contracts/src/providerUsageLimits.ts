@@ -84,6 +84,8 @@ export const UsageLimitSourceAccount = Schema.Struct({
   label: Schema.optional(TrimmedNonEmptyString),
   id: TrimmedNonEmptyString,
   driver: ProviderDriverKind,
+  /** The upstream service of an account whose `driver` reaches several. Only one service pools. */
+  service: Schema.optional(TrimmedNonEmptyString),
   email: Schema.optional(TrimmedNonEmptyString),
   plan: Schema.optional(TrimmedNonEmptyString),
   workspaceId: Schema.optional(TrimmedNonEmptyString),

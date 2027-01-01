@@ -1,5 +1,12 @@
 import type { ConnectedClient } from "@repo/session-client";
-import { ACCOUNTS_TOPIC, type AccountQuotaWindow, type AccountRow } from "@repo/session-model";
+import {
+  ACCOUNTS_STATUS_KEY,
+  ACCOUNTS_TOPIC,
+  type AccountQuotaWindow,
+  type AccountRow,
+  type AccountStatus,
+} from "@repo/session-model";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type {
   ServerProviderUsageWindow,
   UsageLimitSourceAccount,
@@ -9,6 +16,7 @@ import {
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
+import { claudeScopedWindowId } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -34,8 +42,30 @@ function windowName({ durationMinutes, meter, id }: AccountQuotaWindow) {
   return [duration.label, meter].filter(Boolean).join(" · ") || id;
 }
 
+/** The services T3 has its own driver for. An account there joins T3's own login of it. */
+const SUBSCRIPTIONS = new Map([
+  ["openai-codex", { driver: ProviderDriverKind.make("codex"), product: "ChatGPT" }],
+  ["anthropic-oauth", { driver: ProviderDriverKind.make("claudeAgent"), product: "Claude" }],
+]);
+
+/** The name and id T3's own driver gives a window; undefined for one its section has no place for. */
+function nativeWindow(
+  provider: string,
+  window: ServerProviderUsageWindow,
+  meter: string | undefined,
+): ServerProviderUsageWindow | undefined {
+  // Codex meters some models apart from the plan; T3 pools only the plan's windows.
+  if (provider === "openai-codex") return window.id.includes("/") ? undefined : window;
+  if (provider !== "anthropic-oauth") return window;
+  if (window.id === "5h") return { ...window, id: "five_hour" };
+  if (window.id === "7d") return { ...window, id: "seven_day" };
+  if (!window.id.startsWith("7d_") || !meter) return window;
+  const label = meter.charAt(0).toUpperCase() + meter.slice(1);
+  return { ...window, id: claudeScopedWindowId(label), label };
+}
+
 function accountLimits(
-  { accountId, provider, label, plan, quota }: AccountRow,
+  { accountId, provider, label: listed, identity, plan, quota, preferences }: AccountRow,
   now: string,
   providers: ReadonlyMap<string, string> | undefined,
 ): UsageLimitSourceAccount {
@@ -51,39 +81,49 @@ function accountLimits(
       const label = names.indexOf(name) === names.lastIndexOf(name) ? name : `${name} · ${id}`;
       if (window.blocked) blocked.push(label);
       if (usedFraction === undefined || !Number.isFinite(usedFraction)) continue;
-      windows.push({
-        id,
-        label,
-        kind: durationOf(durationMinutes).kind,
-        usedPercent: clampPercent(usedFraction * 100),
-        ...(durationMinutes === undefined ? {} : { windowDurationMins: durationMinutes }),
-        ...(resetsAt === undefined
-          ? {}
-          : { resetsAt: DateTime.formatIso(DateTime.makeUnsafe(resetsAt)) }),
-      });
+      const shown = nativeWindow(
+        provider,
+        {
+          id,
+          label,
+          kind: durationOf(durationMinutes).kind,
+          usedPercent: clampPercent(usedFraction * 100),
+          ...(durationMinutes === undefined ? {} : { windowDurationMins: durationMinutes }),
+          ...(resetsAt === undefined
+            ? {}
+            : { resetsAt: DateTime.formatIso(DateTime.makeUnsafe(resetsAt)) }),
+        },
+        window.meter,
+      );
+      if (shown) windows.push(shown);
     }
   }
-  const notice = blocked.length ? `${blocked.join(", ")}: blocked` : undefined;
-  // An unnamed login's host label ends in its internal account id.
-  const login = label.endsWith(` ${accountId}`) ? label.slice(0, -accountId.length).trim() : label;
-  const email = login.includes("@") ? login : undefined;
-  const name = providers?.get(provider) ?? (login !== label && !email ? login : provider);
+  const subscription = SUBSCRIPTIONS.get(provider);
+  // lume identifies a login by its email, and an API key by its masked text.
+  const email = identity?.includes("@") ? identity : undefined;
+  const key = identity?.includes("…") ? identity : undefined;
+  const keyIsTelling = key !== undefined && /(?:[^a-z0-9]*[a-z0-9]){4}/i.test(key);
+  // The listed label can hold an email or an internal id, so only what the user typed or a masked
+  // key names an account.
+  const label = [preferences?.label, key].find((name) => name && !name.includes("@"));
+  // An account of a service lume does not name is listed as the service's name and the id.
+  const service =
+    providers?.get(provider) ??
+    (listed.endsWith(` ${accountId}`) ? listed.slice(0, -accountId.length).trim() : provider);
   return {
     id: accountId,
-    driver: LUME_PROVIDER,
-    label:
-      email || login !== label || login === accountId || login === name
-        ? name
-        : `${name} · ${login}`,
+    driver: subscription?.driver ?? LUME_PROVIDER,
+    ...(subscription ? {} : { service }),
+    ...(label ? { label } : {}),
     ...(email ? { email } : {}),
-    ...(plan ? { plan } : {}),
-    usageLimits: windows.length
-      ? { ...makeUsageLimits({ checkedAt, windows }), ...(notice ? { notice } : {}) }
-      : makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "probeFailed",
-          ...(notice ? { message: notice } : {}),
-        }),
+    ...(plan ? { plan: subscription ? `${subscription.product} ${plan} Subscription` : plan } : {}),
+    usageLimits: {
+      ...(quota?.status === "unreadable"
+        ? makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" })
+        : makeUsageLimits({ checkedAt, windows })),
+      ...(blocked.length ? { notice: `${blocked.join(", ")}: blocked` } : {}),
+      ...(keyIsTelling ? { credentialFingerprint: `${provider}:${key}` } : {}),
+    },
   };
 }
 
@@ -94,28 +134,19 @@ export interface LumeAccounts {
   readonly failed: boolean;
 }
 
-/** The accounts as T3 shows them, named by the catalogue's provider labels. */
+/** The accounts as T3 shows them, their services named by the catalogue's provider labels. */
 export function lumeUsageLimitAccounts(
   { rows, at, failed }: LumeAccounts,
   providers: ReadonlyMap<string, string> | undefined,
 ): ReadonlyArray<UsageLimitSourceAccount> {
-  const accounts = rows.map((row) => accountLimits(row, at, providers));
-  // Notices have no reveal control. Number repeated labels in the same order as the list.
-  const counts = new Map<string, number>();
-  return accounts.map((account) => {
-    const name = account.label!;
-    const number = (counts.get(name) ?? 0) + 1;
-    counts.set(name, number);
-    return {
-      ...account,
-      label:
-        number > 1 || accounts.some((other) => other !== account && other.label === name)
-          ? `${name} ${number}`
-          : name,
-      ...(failed
-        ? { usageLimits: makeUnavailableUsageLimits({ checkedAt: at, reason: "probeFailed" }) }
-        : {}),
-    };
+  return rows.map((row) => {
+    const account = accountLimits(row, at, providers);
+    return failed
+      ? {
+          ...account,
+          usageLimits: makeUnavailableUsageLimits({ checkedAt: at, reason: "probeFailed" }),
+        }
+      : account;
   });
 }
 
@@ -154,7 +185,10 @@ export const makeLumeAccountReader = Effect.fnUntraced(function* (
     rows = items
       .filter(({ key }) => key.startsWith("account:"))
       .map(({ value }) => value as unknown as AccountRow);
-    yield* show(false);
+    const status = items.find(({ key }) => key === ACCOUNTS_STATUS_KEY)?.value as
+      | AccountStatus
+      | undefined;
+    yield* show(status?.available === false);
     return after === undefined ? undefined : { client, after };
   }).pipe(Effect.catch(() => show(true).pipe(Effect.as(undefined))));
 
