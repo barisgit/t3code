@@ -257,8 +257,12 @@ describe("accounts an instance lists", () => {
       old("acc_a", "Codex 1", limits(0, ["secondary", 10])),
       old("acc_b", "xAI", failed),
     );
-    const claudeOnly = lume(old("acc_c", "Claude", limits(0, ["7d", 80])));
-    expect(rows([legacy], [claudeOnly])).toHaveLength(2);
+    const claudeOnly = lume(
+      old("acc_c", "Claude", limits(0, ["7d", 80])),
+      old("acc_d", "xAI · me@example.com", limits(0, ["key", 70])),
+    );
+    const shown = collectLimitAccounts(views([legacy], [claudeOnly]));
+    expect(shown.map(({ displayName }) => displayName)).toEqual(["Codex 1", "Claude", null]);
     expect(collectLimitNotices(views([legacy]))).toEqual(["Lume · xAI: Could not read limits."]);
   });
 
@@ -280,6 +284,28 @@ describe("accounts an instance lists", () => {
     expect(rows([spark])).toEqual([]);
     const report = collectProviderUsageLimits(spark.instanceId, [spark], [], now);
     expect(report?.accounts[0]?.limits.windows).toHaveLength(1);
+  });
+
+  it("shows the name an account has in lume unless T3's own login has a custom one", () => {
+    const named = (label: string, minute = 0) =>
+      lume({ ...claude(limits(minute, ["seven_day", 50])), label });
+    const names = (...machines: ReadonlyArray<readonly ServerProvider[]>) =>
+      collectLimitAccounts(views(...machines)).map(({ displayName }) => displayName);
+    const own = (displayName?: string) => ({
+      ...native(CLAUDE, "Claude Max 20x Subscription", 50),
+      ...(displayName ? { displayName } : {}),
+    });
+    expect(names([named("personal")])).toEqual(["personal"]);
+    expect(names([own()], [named("personal")])).toEqual(["personal"]);
+    expect(names([own("Claude")], [named("personal")])).toEqual(["personal"]);
+    expect(names([own("Home")], [named("personal")])).toEqual(["Home"]);
+    expect(names([named("mine: alex@example.com")])).toEqual([null]);
+    // Whatever the order of the machines or which of them read last.
+    expect(names([named("work", 5)], [named("personal")])).toEqual(["personal"]);
+    expect(names([named("personal")], [named("work", 5)])).toEqual(["personal"]);
+    // A typed name says more than the masked key another machine shows.
+    const key = router("1234", limits(0, ["key", 50]));
+    expect(names([lume(key)], [lume({ ...key, label: "team" })])).toEqual(["team"]);
   });
 
   it("never joins two accounts of one listing, whatever the other machines show", () => {

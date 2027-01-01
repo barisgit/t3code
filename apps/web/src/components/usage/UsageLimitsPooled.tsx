@@ -429,7 +429,11 @@ function SegmentTriggers({
   const gt = useGT();
   const name =
     account.displayName ??
-    (account.email ? accountInitials(account.email) : (account.service?.label ?? account.driver));
+    (account.email
+      ? accountInitials(account.email)
+      : (account.service?.label ??
+        providerClients.get(account.driver)?.label ??
+        String(account.driver)));
   const segmentLabel = [
     showUsed
       ? gt`${{ name }}: ${{ used: displayed }}% used`
@@ -822,6 +826,7 @@ function PoolSection({
     providerClients.get(pool.driver)?.label ?? String(pool.driver),
   );
   const windows = displayLimitWindows(pool);
+  const name = pool.accounts.length === 1 ? pool.accounts[0]!.displayName : null;
   const m = useMessages();
   return (
     <section className="flex flex-col gap-3">
@@ -836,6 +841,11 @@ function PoolSection({
           />
           {label}
         </h2>
+        {name && name !== label ? (
+          <span dir="auto" className="ms-1 min-w-0 truncate text-xs text-muted-foreground">
+            {name}
+          </span>
+        ) : null}
         {links.map((link) => (
           <ExternalUsageInfo key={`${link.driver}:${link.url}`} link={link} />
         ))}

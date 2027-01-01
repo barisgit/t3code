@@ -90,6 +90,28 @@ it.each([
   }).toEqual({ default: defaultBadge, second: secondBadge });
 });
 
+it("calls an account without a name by its provider, not by the driver's id", async () => {
+  const { displayName: _, ...unnamed } = claude("claudeAgent", 31, "2026-01-03T00:00:00.000Z");
+  const providers = [{ ...unnamed, auth: { status: "authenticated" as const } }];
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <UsageLimitsPooled
+        now={now}
+        presentations={
+          new Map([
+            [
+              EnvironmentId.make("primary"),
+              { entry: { target: { label: "Local" } }, serverConfig: { providers } },
+            ],
+          ])
+        }
+      />
+    </RegistryContext.Provider>,
+  );
+  const [segment] = screen.container.querySelectorAll("button[aria-label*='% left']");
+  expect(segment?.getAttribute("aria-label")).toMatch(/^Claude: 69% left/);
+});
+
 it("shows lume's accounts in their own service's section, joined with T3's own login", async () => {
   const own = claude("claudeAgent", 31, "2026-01-03T00:00:00.000Z");
   const lume = ProviderDriverKind.make("lume");
@@ -110,6 +132,7 @@ it("shows lume's accounts in their own service's section, joined with T3's own l
         driver: own.driver,
         email: "work@example.com",
         plan: "Claude Max 20x Subscription",
+        label: "personal",
         usageLimits: own.usageLimits!,
       },
       {
@@ -150,6 +173,8 @@ it("shows lume's accounts in their own service's section, joined with T3's own l
   );
   const headings = [...screen.container.querySelectorAll("h2")].map((h) => h.textContent);
   expect(headings).toEqual(["Claude", "lume · OpenRouter"]);
+  // A lone account's bar has no room for its name, so the heading gives it.
+  expect(screen.container.textContent).toContain("Claudepersonal");
   expect(screen.container.querySelectorAll("button[aria-label*='% left']")).toHaveLength(2);
   expect(screen.container.textContent).not.toMatch(/work@example\.com|acc_|Could not read/);
 });

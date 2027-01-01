@@ -484,12 +484,18 @@ function listedRowKeys(
   );
 }
 
+/** The name a listing gives an account; never one that would show an email. */
+const listedName = ({ label }: UsageLimitSourceAccount) =>
+  label?.includes("@") ? undefined : label;
+
 /** What an account is called where its email stays hidden; repeated names are numbered. */
 function listedAccountNames(
   provider: ServerProvider,
 ): ReadonlyMap<UsageLimitSourceAccount, string> {
   const accounts = provider.usageLimitAccounts ?? [];
-  const names = accounts.map(({ driver, service, label }) => {
+  const names = accounts.map((account) => {
+    const { driver, service } = account;
+    const label = listedName(account);
     // Servers before `service` put its name in the label.
     if (!service && label && driver === provider.driver) return label;
     const home = service?.label ?? PROVIDER_DISPLAY_NAMES[driver] ?? driver;
@@ -536,6 +542,8 @@ export interface LimitAccount {
   /** The upstream service when `driver` reaches several, such as OpenRouter through lume. */
   readonly service?: UsageLimitSourceAccount["service"];
   readonly displayName: string | null;
+  /** Only an instance's listing shows it, neither T3's own login nor a hub. */
+  readonly listed?: true | undefined;
   /** The instance `displayName` came from; merged reports can span several. Absent for hub names. */
   readonly namedBy?:
     | { readonly environmentId: EnvironmentId; readonly instanceId: ProviderInstanceId }
@@ -583,6 +591,9 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
         : source.label,
   }));
 }
+
+const hasDriverName = ({ driver, displayName }: Pick<LimitAccount, "driver" | "displayName">) =>
+  displayName?.toLowerCase() === PROVIDER_DISPLAY_NAMES[driver]?.toLowerCase();
 
 export function collectLimitAccounts(presentations: LimitPresentations): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
@@ -634,15 +645,14 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     const hubEmail = [previous, next].some(
       (account) => account.environments.length === 0 && account.email,
     );
-    const isDriverName = (name: string | null) =>
-      name?.toLowerCase() === PROVIDER_DISPLAY_NAMES[previous.driver]?.toLowerCase();
     const { displayName, namedBy } =
-      [previous, next].find(
-        (account) => account.displayName && !isDriverName(account.displayName),
-      ) ?? (previous.displayName === null ? next : previous);
+      [previous, next].find((account) => account.displayName && !hasDriverName(account)) ??
+      (previous.displayName === null ? next : previous);
     accounts.set(key, {
       ...previous,
-      displayName: hubEmail && isDriverName(displayName) ? null : displayName,
+      listed: previous.listed && next.listed,
+      displayName:
+        hubEmail && hasDriverName({ driver: previous.driver, displayName }) ? null : displayName,
       namedBy,
       plan: planSources.get(key)?.plan ?? previous.plan ?? next.plan,
       accentColor: previous.accentColor ?? next.accentColor,
@@ -676,7 +686,8 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           key,
           driver: account.driver,
           service: account.service,
-          displayName: account.email ? null : (account.label ?? null),
+          listed: true,
+          displayName: null,
           email: account.email,
           plan: account.plan,
           accentColor: account.driver === provider.driver ? provider.accentColor : undefined,
@@ -739,9 +750,15 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     }
   }
   // A machine that uses the account belongs to its row, also when its own reading shows nothing.
+  const names = new Map<string, { key: boolean; name: string }[]>();
   for (const { environmentId, provider, account } of listedAccounts(presentations)) {
     const row = rowKeys.get(listedAccountKey(environmentId, provider, account))!;
     const shown = accounts.get(row);
+    const name = listedName(account);
+    if (name) {
+      const key = account.usageLimits.credentialFingerprint?.endsWith(`:${name}`) ?? false;
+      names.set(row, [...(names.get(row) ?? []), { key, name }]);
+    }
     if (!shown || shown.environments.some((seen) => seen.environmentId === environmentId)) continue;
     const { label } = presentations.get(environmentId)!.entry.target;
     accounts.set(row, {
@@ -750,7 +767,33 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       sourceLabel: null,
     });
   }
+  for (const [row, candidates] of names) {
+    const shown = accounts.get(row);
+    if (!shown || (shown.displayName && !hasDriverName(shown))) continue;
+    // Machines can name it differently: a typed name before a masked key, then by alphabet.
+    const [first] = candidates.sort(
+      (a, b) => Number(a.key) - Number(b.key) || (a.name < b.name ? -1 : 1),
+    );
+    accounts.set(row, { ...shown, displayName: first!.name, namedBy: undefined });
+  }
   return [...accounts.values()];
+}
+
+/**
+ * The accounts of a snapshot that expires with its oldest reading, such as a widget. Listed
+ * accounts are read only now and then, so they stay out beside T3's own or a hub's; without those,
+ * the one read last is shown.
+ */
+export function snapshotLimitAccounts(accounts: readonly LimitAccount[]): readonly LimitAccount[] {
+  return accounts.filter(
+    ({ listed, driver, limits }) =>
+      !listed ||
+      accounts.every(
+        (other) =>
+          other.driver !== driver ||
+          (other.listed && Date.parse(other.limits.checkedAt) <= Date.parse(limits.checkedAt)),
+      ),
+  );
 }
 
 /** Hub accounts whose read failed and that no other report shows as a row, with their names. */

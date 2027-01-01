@@ -1,4 +1,5 @@
 import { ConnectError, type ConnectedClient } from "@repo/session-client";
+import type { AccountRow } from "@repo/session-model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
@@ -221,6 +222,31 @@ describe("draft discovery", () => {
       assert.deepEqual(yield* read, first);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
+  it("leaves out logins that cannot be used and keeps a key's identity when listing fails", () => {
+    const row = (state: AccountRow["state"]): AccountRow => ({
+      accountId: state,
+      provider: "openrouter",
+      label: "team",
+      identity: "sk-or-…1234",
+      state,
+      source: "stored",
+      models: "all",
+      active: false,
+      preferences: { label: "team", priority: 1, off: false },
+    });
+    const rows = (["ready", "saved", "needs-sign-in", "signed-out"] as const).map(row);
+    const at = "2026-01-01T00:00:00.000Z";
+    for (const failed of [false, true]) {
+      const accounts = lumeUsageLimitAccounts({ rows, at, failed }, undefined);
+      assert.deepEqual(
+        accounts.map(({ id, usageLimits }) => [id, usageLimits.credentialFingerprint]),
+        [
+          ["ready", "openrouter:sk-or-…1234"],
+          ["saved", "openrouter:sk-or-…1234"],
+        ],
+      );
+    }
+  });
   it.effect("gives windows the ids T3's own drivers use", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();

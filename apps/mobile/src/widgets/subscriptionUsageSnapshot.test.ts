@@ -64,6 +64,45 @@ describe("subscription widget snapshots", () => {
     expect(snapshot.url).toBe(deepLink);
     expect(JSON.stringify(snapshot)).not.toContain("private@example.com");
   });
+  it("does not let an account only lume lists expire T3's own reading", () => {
+    const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+    const listed = (id: string, minutes: number, usedPercent: number) => ({
+      id,
+      driver: ProviderDriverKind.make("codex"),
+      email: `${id}@example.com`,
+      plan: `ChatGPT ${id} Subscription`,
+      usageLimits: {
+        checkedAt: at(minutes),
+        windows: [{ id: "session", kind: "session" as const, label: "Session", usedPercent }],
+      },
+    });
+    const codexOf = (own: boolean, ...usageLimitAccounts: ReturnType<typeof listed>[]) =>
+      buildSubscriptionUsageSnapshot(
+        presentations([
+          ...(own
+            ? [provider({ usageLimits: { checkedAt, windows: [{ ...window, resetsAt: at(60) }] } })]
+            : []),
+          provider({
+            driver: ProviderDriverKind.make("lume"),
+            instanceId: ProviderInstanceId.make("lume"),
+            usageLimits: undefined,
+            usageLimitAccounts,
+          }),
+        ]),
+        "t3code-dev://settings",
+      ).providers[0];
+    const old = listed("plus", -20, 90);
+    expect(codexOf(true, old)).toMatchObject({
+      detail: "Subscription remaining",
+      expiresAt: now + 15 * 60_000,
+      windows: [{ remaining: 60 }],
+    });
+    // Without an own login the account used last speaks for the widget until its reading is old.
+    expect(codexOf(false, old, listed("pro", -1, 30))).toMatchObject({
+      expiresAt: now + 14 * 60_000,
+      windows: [{ remaining: 70 }],
+    });
+  });
   it("uses the freshest copy of an account across environments before pooling", () => {
     const input = presentations();
     input.set(EnvironmentId.make("other"), {

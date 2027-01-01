@@ -2,6 +2,7 @@ import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/prov
 import {
   collectLimitAccounts,
   collectLimitPools,
+  snapshotLimitAccounts,
   remainingPercent,
   type LimitAccount,
   type LimitPoolWindow,
@@ -320,7 +321,7 @@ export function buildSubscriptionUsageSnapshot(
     ),
   );
   const props = subscriptionUsageProps(
-    collectLimitAccounts(presentations),
+    snapshotLimitAccounts(collectLimitAccounts(presentations)),
     0,
     configuredDrivers,
     maxWindowsPerProvider,

@@ -46,6 +46,64 @@ function presentation(overrides: {
 }
 
 describe("subscriptionUsageSnapshot", () => {
+  it("does not let an account only lume lists expire T3's own reading", () => {
+    const now = Date.parse("2026-12-01T10:00:00.000Z");
+    const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+    const listed = (id: string, minutes: number, usedPercent: number) => ({
+      id,
+      driver: "codex",
+      email: `${id}@example.com`,
+      plan: `ChatGPT ${id} Subscription`,
+      usageLimits: {
+        checkedAt: at(minutes),
+        windows: [{ id: "session", kind: "session" as const, label: "Session", usedPercent }],
+      },
+    });
+    const codexOf = (own: boolean, ...usageLimitAccounts: ReturnType<typeof listed>[]) =>
+      buildSubscriptionUsageSnapshot(
+        new Map([
+          [
+            "env-1",
+            {
+              entry: { target: { label: "MacBook" } },
+              serverConfig: {
+                providers: [
+                  ...(own
+                    ? presentation({
+                        driver: "codex",
+                        checkedAt: at(0),
+                        remainingUsedPercent: 40,
+                        email: "own@example.com",
+                      }).serverConfig.providers
+                    : []),
+                  {
+                    driver: "lume",
+                    instanceId: "lume",
+                    enabled: true,
+                    installed: true,
+                    auth: { status: "unknown" },
+                    usageLimitAccounts,
+                  },
+                ],
+              },
+            },
+          ],
+        ]) as never,
+        "t3code-dev://settings",
+      ).providers[0];
+    const old = listed("plus", -20, 90);
+    expect(codexOf(true, old)).toMatchObject({
+      detail: "Subscription remaining",
+      expiresAt: now + 15 * 60_000,
+      windows: [{ remaining: 60 }],
+    });
+    // Without an own login the account used last speaks for the widget until its reading is old.
+    expect(codexOf(false, old, listed("pro", -1, 30))).toMatchObject({
+      expiresAt: now + 14 * 60_000,
+      windows: [{ remaining: 70 }],
+    });
+  });
+
   it("redacts account email addresses into initials", () => {
     const checkedAt = "2026-12-01T10:00:00.000Z";
     const resetsAt = "2026-12-01T15:00:00.000Z";

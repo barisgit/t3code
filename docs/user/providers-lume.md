@@ -88,7 +88,11 @@ runs on the session's current choice.
   once, with every machine that uses it and the latest reading. Claude and Codex subscriptions are
   in the Claude and Codex sections, as one block with T3 Code's own login when it is the same
   account; other services have a section each, such as **lume · OpenRouter**. Accounts that share an
-  email but have different plans stay separate. Accounts that never reported a limit aren't listed.
+  email but have different plans stay separate. Accounts that never reported a limit aren't listed,
+  and neither are accounts that are signed out or need to sign in again.
+- The names you give accounts in lume show on the **Limits** page, also on a block shared with T3
+  Code's own login unless you named that login in T3 Code. If machines use different names for one
+  account, the first in alphabetical order shows. A name that contains an email address never shows.
 - `/usage-limits` in a lume thread lists that instance's own accounts. Email addresses are masked,
   and numbers such as **Codex 1** and **Codex 2** match each login to its notices. Missing readings
   are unavailable, not zero usage. A blocked window without a percentage appears as a notice.

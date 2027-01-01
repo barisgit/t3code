@@ -138,14 +138,19 @@ export function lumeUsageLimitAccounts(
   { rows, at, failed }: LumeAccounts,
   providers: ReadonlyMap<string, string> | undefined,
 ): ReadonlyArray<UsageLimitSourceAccount> {
-  return rows.map((row) => {
+  // A login that is signed out or has to sign in again serves nothing on this machine.
+  const usable = rows.filter(({ state }) => state !== "signed-out" && state !== "needs-sign-in");
+  return usable.map((row) => {
     const account = accountLimits(row, at, providers);
-    return failed
-      ? {
-          ...account,
-          usageLimits: makeUnavailableUsageLimits({ checkedAt: at, reason: "probeFailed" }),
-        }
-      : account;
+    if (!failed) return account;
+    const { credentialFingerprint } = account.usageLimits;
+    return {
+      ...account,
+      usageLimits: {
+        ...makeUnavailableUsageLimits({ checkedAt: at, reason: "probeFailed" }),
+        ...(credentialFingerprint ? { credentialFingerprint } : {}),
+      },
+    };
   });
 }
 
