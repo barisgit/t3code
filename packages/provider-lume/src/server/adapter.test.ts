@@ -267,6 +267,48 @@ describe("LumeAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect.each(["reported", "missing", "resumed"] as const)(
+    "counts main-agent spend without compaction when a step is %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const host = new TestLumeHost();
+        const opened = yield* open(host);
+        const { key } = yield* sendTurn(host, opened);
+        const session = host.session();
+        const item = session.start(key);
+        session.write((log) => {
+          const step = (input: number | null) => ({
+            stop: "end",
+            meta: {
+              model: "p/m",
+              usage: { inputTokens: input ?? 0, outputTokens: 2, reported: { input, output: 2 } },
+            },
+          });
+          log.stepIntent(item, "model/0/0");
+          if (scenario === "resumed") {
+            log.mark("run.held", item);
+            log.mark("run.resume", item);
+          }
+          log.stepDone(item, "model/0/0", "First", 0, step(scenario === "missing" ? null : 10));
+          log.step(item, "model/extension/compaction/0", [], step(500));
+          log.step(item, "model/1/0", ["Last"], step(20));
+          log.end(item);
+        });
+        const events = yield* opened.takeUntil(isTerminal);
+        const usage = events
+          .flatMap((event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.turnTokenUsage
+              ? [event.providerTurn.turnTokenUsage]
+              : [],
+          )
+          .at(-1);
+        assert.equal(usage?.usageStatus, scenario === "reported" ? "complete" : "partial");
+        assert.equal(usage?.inputTokens, scenario === "missing" ? 20 : 30);
+        assert.equal(usage?.outputTokens, 4);
+        assert.deepEqual(usage?.models, ["p/m"]);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("reports the window of the model the Session runs, not the one T3 selected", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();

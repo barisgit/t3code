@@ -263,6 +263,34 @@ const steerWith = (opened: Opened, providerTurnId: ProviderTurnId, id: string) =
   });
 
 describe("lume writes after a reconnect", () => {
+  it.effect("waits for the current replay before offering a missed turn for dispatch", () =>
+    Effect.gen(function* () {
+      const host = new TestLumeHost();
+      const { runtime, continuations } = yield* open(host);
+      yield* runtime.awaitLiveHistory!;
+      const session = host.session();
+      const gate = Promise.withResolvers<void>();
+      session.watchHold = gate.promise;
+      yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()));
+      yield* Effect.promise(() => host.dropConnection());
+      yield* Effect.promise(() => session.unread());
+      session.write((log) => {
+        const item = log.send("While disconnected");
+        log.start(item);
+        log.step(item, "reply", ["Missed answer"]);
+        log.end(item);
+      });
+      yield* Effect.promise(() => session.watched());
+      const waiting = yield* runtime.awaitLiveHistory!.pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      assert.isUndefined(waiting.pollUnsafe());
+      gate.resolve();
+      yield* Fiber.join(waiting);
+      assert.equal(yield* Queue.size(continuations), 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("a snapshot requested during reconnect waits for the resumed watch", () =>
     Effect.gen(function* () {
       const host = new TestLumeHost();

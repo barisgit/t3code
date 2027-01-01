@@ -295,6 +295,7 @@ import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
+import { ProviderTurnStartServiceV2 } from "./ProviderTurnStartService.ts";
 import {
   isAutomaticCompletionRun,
   lastQueuePosition,
@@ -2243,6 +2244,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerAdapters = yield* ProviderAdapterRegistryV2;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
+  const providerTurnStart = yield* ProviderTurnStartServiceV2;
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -2261,6 +2263,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     NonNullable<OrchestrationV2ProviderTurn["runAttemptId"]>
   >();
   const messageIntake = yield* KeyedLock.make<ThreadId>();
+  const userSendIntake = yield* KeyedLock.make<ThreadId>();
   const nativeImportLocks = yield* KeyedLock.make<ProviderThreadId>();
   // Read once: the policy is fixed for the server's life, and dispatch takes it as an input.
   const { managedPolicy } = serverSettings;
@@ -20965,11 +20968,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
           // The steer was already accepted. Its pending message drives recovery until
           // a follow-up commits, so a failed plan must not consume its command ID.
-          // LaunchNotices retries a notice under the same ID after a failed read.
+          // Launch notices and provider wakes retry failed reads under the same command ID.
           if (
             command.type === "message.dispatch" &&
             (command.steerFollowUpOfRunId !== undefined ||
-              (isLaunchCompletion(command) && isPlanningReadFailure(cause)) ||
+              (isPlanningReadFailure(cause) &&
+                (isLaunchCompletion(command) ||
+                  (command.createdBy === "agent" &&
+                    command.creationSource === "provider" &&
+                    command.commandId === `provider-continuation:${command.messageId}`))) ||
               (command.usageLimitContinuationOfRunId !== undefined &&
                 isTemporaryResumeFailure(cause)))
           ) {
@@ -21346,6 +21353,57 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : undefined;
   });
 
+  const catchUpBeforeSend = Effect.fn("Orchestrator.catchUpBeforeSend")(function* (
+    command: Extract<DispatchCommand, { readonly type: "message.dispatch" }>,
+  ) {
+    const thread = yield* findThread(command.threadId);
+    if (
+      thread?.activeProviderThreadId == null ||
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      (command.modelSelection !== undefined &&
+        command.modelSelection.instanceId !== thread.providerInstanceId) ||
+      Option.isSome(yield* commandReceipts.getByCommandId(command.commandId))
+    )
+      return;
+    const providerThreadId = thread.activeProviderThreadId;
+    const { providerThreads, runs } = yield* projectionStore.getThreadRecords(
+      thread.id,
+      ["providerThreads", "runs"],
+      { providerThreadIds: [providerThreadId], latestStartedRunOnly: true },
+    );
+    const owner = providerThreads.find(({ id }) => id === providerThreadId);
+    const last = runs.find((run) => run.providerThreadId === providerThreadId);
+    if (
+      owner?.driver !== "lume" ||
+      owner.nativeThreadRef?.nativeId == null ||
+      owner.providerSessionId === null ||
+      last === undefined ||
+      (last.status !== "completed" &&
+        last.status !== "failed" &&
+        last.status !== "interrupted" &&
+        last.status !== "cancelled") ||
+      (yield* effectOutbox.hasPendingRestartContinuation(thread.id))
+    )
+      return;
+    // Even when auto-continue is off, a server-cut run may still be running in lume.
+    if (last.status === "cancelled") {
+      const notice = yield* projectionStore.getTurnItem({
+        threadId: thread.id,
+        itemId: idAllocator.derive.runSignalTurnItem({ runId: last.id, signal: "server-recovery" }),
+      });
+      if (notice !== null) return;
+    }
+    const adapter = yield* providerAdapters.get(owner.providerInstanceId);
+    if (adapter.workOutlivesServer !== true) return;
+    yield* providerTurnStart.reattach(thread.id, providerThreadId);
+    const session = yield* providerSessions.get(owner.providerSessionId, { touchActivity: false });
+    if (Option.isNone(session)) return yield* Effect.fail("The provider session did not reattach.");
+    const history = session.value.awaitLiveHistory;
+    if (history === undefined) return;
+    yield* continuationRequests.awaitDispatched?.(providerThreadId, history) ?? history;
+  });
+
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: DispatchCommand) {
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
@@ -21420,13 +21478,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // place ahead of later messages to the same thread.
     const message =
       command.type === "thread.metadata.update" ? metadataUpdateContinuation(command) : command;
-    if (message?.type === "message.dispatch")
-      return yield* messageIntake.withLock(
+    if (message?.type === "message.dispatch") {
+      const admit = messageIntake.withLock(
         message.threadId,
         mayStartSubagentFollowup(message)
           ? withSubagentParentLock(message.threadId, dispatch)
           : dispatch,
       );
+      if (
+        command.type !== "message.dispatch" ||
+        command.createdBy !== "user" ||
+        command.freshContext === true ||
+        command.restartContinuationOfRunId !== undefined ||
+        command.steerFollowUpOfRunId !== undefined ||
+        (command.dispatchMode.type !== "start_immediately" &&
+          command.dispatchMode.type !== "queue_after_active")
+      )
+        return yield* admit;
+      // Wakes need the message and thread locks, so only user sends wait here, in send order.
+      const retryHistory =
+        "Couldn't catch up with the provider's history. Retry sending your message.";
+      return yield* userSendIntake.withLock(
+        message.threadId,
+        catchUpBeforeSend(command).pipe(
+          Effect.tapError((cause) => Effect.logWarning("Could not catch up before sending", cause)),
+          Effect.mapError(() => retryHistory),
+          Effect.timeoutOrElse({ duration: "30 seconds", orElse: () => Effect.fail(retryHistory) }),
+          mapDispatchError(command),
+          Effect.andThen(admit),
+        ),
+      );
+    }
     // Answering a message-mode question can also start a follow-up.
     return yield* command.type === "runtime-request.respond"
       ? withSubagentParentLock(command.threadId, dispatch)
@@ -22738,6 +22820,7 @@ export const layer: Layer.Layer<
   | ProviderAdapterRegistryV2
   | ProviderSessionManagerV2
   | ProviderSwitchServiceV2
+  | ProviderTurnStartServiceV2
   | ProjectionStoreV2
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService

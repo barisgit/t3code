@@ -193,6 +193,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
   let heldAway = false;
   /** The wakes offered and not yet adopted, by the continuation message that adopts them. */
   const wakes = new Map<MessageId, { readonly id: string; readonly source: LumeSource }>();
+  const failedWakes = new Map<string, LumeSource>();
   /**
    * The runs an ended T3 turn showed, by run item, with the last such turn's attempt: what it
    * showed when this session ran it, and what T3 stored of it when it was cut off earlier.
@@ -245,7 +246,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     const item = turnItemOf(turn);
     if (turn.background.size > 0 && item !== undefined) linger(item, turn);
     const failureItemOrdinal = turn.nextOrdinal++;
-    const usage = turn.view?.usage;
+    const main = turn.view && registration.attachment?.usage(turn.view.item);
+    const usage = main?.usage ?? turn.view?.usage;
     const measured = view?.context;
     const maxTokens = measured && context.contextWindow(measured.model);
     const contextUsage = measured && {
@@ -255,10 +257,20 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     turn.providerTurn = {
       ...turn.providerTurn,
       status: outcome.status,
-      completedAt,
+      completedAt: turn.recordedTiming?.end ?? completedAt,
       ...(usage === undefined
         ? {}
-        : { turnTokenUsage: lumeTurnTokenUsage({ usage, model: turn.providerTurn.model }) }),
+        : {
+            turnTokenUsage: lumeTurnTokenUsage({
+              usage,
+              models: main?.models ?? (turn.providerTurn.model ? [turn.providerTurn.model] : []),
+              complete:
+                main?.complete === true &&
+                outcome.status === "completed" &&
+                turn.view?.state === "done" &&
+                !turn.view.degraded,
+            }),
+          }),
       ...(contextUsage === undefined
         ? {}
         : { tokenUsage: { ...contextUsage, updatedAt: DateTime.formatIso(completedAt) } }),
@@ -340,9 +352,11 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
           heldAway = true;
           return Effect.succeedNone;
         }),
-      clearIfCurrent: () =>
+      clearIfCurrent: (retry) =>
         Effect.sync(() => {
-          if (wakes.get(messageId) === wake) wakes.delete(messageId);
+          if (wakes.get(messageId) !== wake) return;
+          wakes.delete(messageId);
+          if (retry) failedWakes.set(id, source);
         }),
     });
   });
@@ -818,7 +832,19 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       }
     }
     const done = yield* Deferred.make<void>();
-    const startedAt = yield* DateTime.now;
+    const recorded = continuation && adopted ? currentRun(adopted.source)?.run : undefined;
+    const recordedStart = DateTime.make(recorded?.startedAt ?? "");
+    const recordedEnd = DateTime.make(recorded?.endedAt ?? "");
+    const recordedTiming =
+      recorded !== undefined &&
+      lumeTurnOutcome(recorded) !== undefined &&
+      !shownBefore.has(recorded.item) &&
+      recordedStart._tag === "Some" &&
+      recordedEnd._tag === "Some" &&
+      DateTime.isLessThanOrEqualTo(recordedStart.value, recordedEnd.value)
+        ? { start: recordedStart.value, end: recordedEnd.value }
+        : undefined;
+    const startedAt = recordedTiming?.start ?? (yield* DateTime.now);
     const key = turnInput.message.messageId;
     const providerTurnId = providerTurnIdOf(key);
     const turn: LumeTurn = {
@@ -832,6 +858,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
         providerTurnId,
       },
       source: adopted?.source ?? { kind: "sent", key: sendKey, compact: focus !== undefined },
+      ...(recordedTiming === undefined ? {} : { recordedTiming }),
       done,
       ordinals: new Map(),
       started: new Map(),
@@ -1242,8 +1269,8 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     get active() {
       return active;
     },
-    get started() {
-      return latest !== undefined;
+    get hasConsumer() {
+      return latest !== undefined && !context.cutRuns.has(latest.input.runId);
     },
     /** Whether released Calls of ended turns still run. */
     get pendingBackgroundWork() {
@@ -1258,7 +1285,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       storedThrough = undefined;
       restartRunId = undefined;
       caughtUp = Deferred.makeUnsafe<void>();
-      for (const seen of [sent, unconfirmedBeforeCatchUp, offered, wakes, shownBefore])
+      for (const seen of [sent, unconfirmedBeforeCatchUp, offered, wakes, failedWakes, shownBefore])
         seen.clear();
     }),
     /**
@@ -1289,6 +1316,14 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
     interrupt,
     finish,
     project,
+    retryFailedWakes: Effect.gen(function* () {
+      // A wake that fails again belongs to the next catch-up, not this one.
+      for (const [id, source] of new Map(failedWakes)) {
+        failedWakes.delete(id);
+        offered.delete(id);
+        yield* offer(id, source);
+      }
+    }),
   };
 }
 

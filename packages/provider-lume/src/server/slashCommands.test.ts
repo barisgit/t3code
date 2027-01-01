@@ -75,7 +75,9 @@ describe("lume slash commands", () => {
       const { key, ...asked } = session.compacts[0]!;
       assert.isString(key);
       assert.deepEqual(asked, focus);
-      const saved = events.filter(itemOf("compaction")).at(-1)?.turnItem;
+      const rows = events.filter(itemOf("compaction"));
+      assert.lengthOf(rows, 1);
+      const saved = rows[0]!.turnItem;
       assert.equal(saved?.beforeTokenCount, 9_000);
       assert.equal(saved?.afterTokenCount, 1_000);
       assert.equal(session.compacts.length, 1);

@@ -996,6 +996,8 @@ export interface ProviderAdapterSessionRuntime {
     accept?: (event: ProviderAdapterEvent) => boolean,
   ) => Effect.Effect<ProviderAdapterEventSubscription>;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+  /** Waits for the attached thread's current live history to be projected and its wakes offered. */
+  readonly awaitLiveHistory?: Effect.Effect<void, ProviderAdapterProtocolError>;
   /**
    * Whether the process holds hooks of a skill, which a resume does not restore. Only the idle
    * release waits for them: they are not work, so a thread can still settle or detach.
@@ -1008,10 +1010,15 @@ export interface ProviderAdapterSessionRuntime {
     providerThread: OrchestrationV2ProviderThread,
     options?: { readonly includeSubagents?: boolean },
   ) => Effect.Effect<boolean>;
-  /** Work surviving a reply-only interrupt when a failed write cut off the event stream. */
-  readonly releasedTasksAfterReplyInterrupt?: (
+  /** Move a failed run's background events to the session. Commit the live roster before
+   * projecting later changes. Called again if the final write retries. */
+  readonly takeOverBackgroundWork?: <A, E, R>(
     providerThread: OrchestrationV2ProviderThread,
-  ) => ReadonlyArray<OrchestrationV2PendingBackgroundTask> | undefined;
+    runId: RunId,
+    commit: (
+      tasks: OrchestrationV2ProviderThread["pendingBackgroundTasks"],
+    ) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
   /** Snapshot of which native tasks may still be running after Stop, excluding reports in flight. */
   readonly backgroundTaskProbeAfterStop?: (
     providerThread: OrchestrationV2ProviderThread,

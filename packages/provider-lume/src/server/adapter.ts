@@ -274,6 +274,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       let changeQueued = false;
       // The attached Session whose watch caught up once.
       let caughtUp: LumeAttachment | undefined;
+      let nativeSessionGone = false;
       /** The Session last offered picks, and what the next ones differ from when it took none. */
       let offered: { readonly to: LumeAttachment; readonly before?: ModelSelection } | undefined;
       /** What the Session showed it runs since the last send, which a client may repeat back. */
@@ -305,7 +306,9 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
       const cutRuns = new Set<RunId>();
       const isCut = (runId: RunId | null) => runId !== null && cutRuns.has(runId);
       const emit = (event: ProviderAdapter.ProviderAdapterEvent) =>
-        Queue.offer(events, sessionScopedWhere(isCut, runner.started, event)).pipe(Effect.asVoid);
+        Queue.offer(events, sessionScopedWhere(isCut, runner.hasConsumer, event)).pipe(
+          Effect.asVoid,
+        );
       const context = {
         driver: LUME_PROVIDER,
         instanceId: options.instanceId,
@@ -716,6 +719,7 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
           driver: LUME_PROVIDER,
           providerThread: { ...providerThread, pendingBackgroundTasks: [], updatedAt: lostAt },
         });
+        nativeSessionGone = true;
       });
 
       const startTurn = (args: ProviderAdapter.ProviderAdapterTurnInput) =>
@@ -749,8 +753,65 @@ export const makeLumeAdapterV2 = Effect.fn("makeLumeAdapterV2")(function* (
         hasPendingBackgroundWork: Effect.sync(
           () => runner.pendingBackgroundWork || children.running,
         ),
-        releasedTasksAfterReplyInterrupt: (thread) =>
-          registration.valid(thread) ? background.tasks : undefined,
+        takeOverBackgroundWork: (thread, runId, commit) =>
+          Effect.suspend(() => {
+            if (!registration.valid(thread)) return commit(undefined);
+            cutRuns.add(runId);
+            return commit(background.tasks);
+          }).pipe(eventPermit.withPermits(1)),
+        awaitLiveHistory: Effect.gen(function* () {
+          const attachment = registration.attachment;
+          if (attachment === undefined) {
+            // Only a definitive deletion can fall through to the existing session replacement.
+            if (nativeSessionGone) return;
+            return yield* lumeProtocolError("This lume thread is not attached");
+          }
+          const { watch } = attachment;
+          const link = shared.link.link;
+          const readiness = () => {
+            if (registration.attachment !== attachment)
+              return lumeProtocolError("The attached lume session changed");
+            const feed = watch.feed.view;
+            if (feed.state === "failed") return lumeProtocolError(feed.error.message);
+            const connection = link.view;
+            if (connection.state === "failed") return lumeProtocolError(connection.failure.message);
+            return connection.state === "open" && feed.state === "live" ? Effect.void : undefined;
+          };
+          while (true) {
+            yield* Effect.callback<void, ProviderAdapter.ProviderAdapterProtocolError>((resume) => {
+              const current = readiness();
+              if (current !== undefined) return resume(current);
+              const check = () => {
+                const ready = readiness();
+                if (ready === undefined) return;
+                unsubscribe();
+                resume(ready);
+              };
+              const offFeed = watch.feed.subscribe(check);
+              const offLink = link.subscribe(check);
+              const unsubscribe = () => {
+                offFeed();
+                offLink();
+              };
+              check();
+              return Effect.sync(unsubscribe);
+            });
+            // A live watch can be ahead of the inbox. Project under its permit and recheck in
+            // case another reconnect began while we waited for the permit.
+            const projected = yield* Effect.gen(function* () {
+              const ready = readiness();
+              if (ready === undefined) return false;
+              yield* ready;
+              yield* runner.retryFailedWakes;
+              yield* runner.project(watch.view);
+              const stillReady = readiness();
+              if (stillReady === undefined) return false;
+              yield* stillReady;
+              return true;
+            }).pipe(eventPermit.withPermits(1));
+            if (projected) return;
+          }
+        }).pipe(Effect.withSpan("LumeAdapterV2.awaitLiveHistory")),
         // Whatever T3 selected: the Session runs its own model until a pick reaches it.
         getModelContextWindow: () => lumeContextWindow(catalogue(), sessionModel()),
         compactsBeforePrompt: true,

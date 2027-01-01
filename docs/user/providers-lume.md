@@ -135,7 +135,8 @@ runs on the session's current choice.
   `/skill:<name> [arguments]` for your user and project skills, even before the first message.
   Older lume hosts list only user skills, but you can still type a project skill. The thread’s role
   decides which skills you can use.
-- Lume cannot stop just a compaction. Wait for it to finish or stop all work in the Session.
+- A manual compaction shows one result with the token counts. Lume cannot stop just a compaction.
+  Wait for it to finish or stop all work in the Session.
 - Work lume starts without a T3 Code message (a background result arriving, an answered question,
   another client's message or compaction) continues the thread as a new turn.
 - If lume holds a run for recovery (for example after lume restarted mid-turn), the turn waits for

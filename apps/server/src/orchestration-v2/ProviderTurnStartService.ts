@@ -40,6 +40,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -4821,8 +4822,16 @@ export const layer: Layer.Layer<
           ),
         ),
     );
+    const reattachments = yield* KeyedLock.make<ProviderThreadId>();
     const reattach = Effect.fn("ProviderTurnStartService.reattach")(
       function* (threadId: ThreadId, providerThreadId: ProviderThreadId) {
+        const { providerThreads } = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["providerThreads"],
+          { providerThreadIds: [providerThreadId] },
+        );
+        const sessionId = providerThreads[0]?.providerSessionId;
+        if (sessionId == null || (yield* providerSessions.isLive(sessionId))) return;
         const projection = yield* projectionStore.getThreadRecords(threadId, [
           "runs",
           "attempts",
@@ -4848,6 +4857,14 @@ export const layer: Layer.Layer<
           return;
         const { modelSelection } = run;
         const policy = yield* runtimePolicy.resolve({ thread, modelSelection });
+        const resumed = {
+          providerThread,
+          threadId,
+          modelSelection,
+          runtimePolicy: policy,
+          knownChildren: yield* knownDurableChildren(projection, run, providerThread),
+          storedTurns: Effect.orDie(storedTurns(projection, undefined, providerThread)),
+        };
         const session = yield* providerSessions.open({
           ...sessionOpenInput(providerThread, projection.providerSessions, {
             threadId,
@@ -4859,14 +4876,6 @@ export const layer: Layer.Layer<
             ? {}
             : { withoutMcpCredential: true }),
         });
-        const resumed = {
-          providerThread,
-          threadId,
-          modelSelection,
-          runtimePolicy: policy,
-          knownChildren: yield* knownDurableChildren(projection, run, providerThread),
-          storedTurns: Effect.orDie(storedTurns(projection, undefined, providerThread)),
-        };
         yield* session.resumeThread(resumed).pipe(
           // The provider ends the work it no longer has; the session stays to have that stored.
           Effect.catchTags({
@@ -4876,9 +4885,10 @@ export const layer: Layer.Layer<
           Effect.onError(() => releaseUnloaded(providerSessionId, run.ordinal)),
         );
       },
-      (effect, threadId) =>
+      (effect, threadId, providerThreadId) =>
         effect.pipe(
           Effect.scoped,
+          (reattach) => reattachments.withLock(providerThreadId, reattach),
           Effect.mapError((cause) => new ProviderReattachError({ threadId, cause })),
         ),
     );

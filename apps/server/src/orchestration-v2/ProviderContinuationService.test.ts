@@ -468,6 +468,38 @@ describe("ProviderContinuationService", () => {
       }).pipe(Effect.provide(harnessLayer("continuation-generic-failure")), Effect.scoped),
   );
 
+  it.effect("clears a previously rejected Lume wake without retrying or unblocking the send", () =>
+    Effect.gen(function* () {
+      yield* createThread(threadId);
+      const messageId = MessageId.make("message:rejected-lume-wake");
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.commitRejectedCommand({
+        commandId: CommandId.make(`provider-continuation:${messageId}`),
+        threadId,
+        commandType: "message.dispatch",
+        rejectedAt: yield* DateTime.now,
+        error: "The wake was rejected.",
+      });
+      const cleared = yield* Deferred.make<boolean>();
+      const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+      const failure = yield* Effect.flip(
+        requests.awaitDispatched!(
+          providerThreadId,
+          requests.offer({
+            threadId,
+            providerThreadId,
+            driver: ProviderDriverKind.make("lume"),
+            detail: null,
+            messageId,
+            clearIfCurrent: (retry) => Deferred.succeed(cleared, retry === true),
+          }),
+        ),
+      );
+      assert.equal(failure._tag, "ProviderContinuationDispatchError");
+      assert.isFalse(yield* Deferred.await(cleared));
+    }).pipe(Effect.provide(harnessLayer("continuation-terminal-rejection")), Effect.scoped),
+  );
+
   it.effect("does not revive an old request when a later generation is current", () =>
     Effect.gen(function* () {
       const firstProjectionEntered = yield* Deferred.make<void>();

@@ -3072,6 +3072,75 @@ it.effect("replays a thread.create receipt without changing the thread", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each(["read failed", "thread not found"] as const)(
+  "retries a provider wake only after transient planning failures (%s)",
+  (failure) => {
+    const threadId = ThreadId.make("thread:provider-wake-receipt");
+    const messageId = MessageId.make("message:provider-wake-receipt");
+    let failRead = true;
+    const layer = makeTestLayer((store) => ({
+      ...store,
+      getThreadRecords: (id, fields, filter) =>
+        failRead && id === threadId && filter?.recentCommandRuns?.keepMessageId === messageId
+          ? Effect.fail(
+              failure === "read failed"
+                ? new ProjectionStore.ProjectionStoreReadError({ threadId })
+                : new ProjectionStore.ProjectionStoreThreadNotFoundError({ threadId }),
+            )
+          : store.getThreadRecords(id, fields, filter),
+    }));
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:provider-wake-receipt"),
+        threadId,
+        projectId: ProjectId.make("project:provider-wake-receipt"),
+        title: "Provider wake test",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const wake = {
+        type: "message.dispatch",
+        commandId: CommandId.make(`provider-continuation:${messageId}`),
+        threadId,
+        messageId,
+        text: "Background task completed.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "provider",
+      } as const;
+      const dispatch = orchestrator.dispatch(wake);
+      const firstError = yield* Effect.flip(dispatch);
+      assert.equal(firstError._tag, "OrchestratorProjectionError");
+      failRead = false;
+
+      if (failure === "thread not found") {
+        const replayError = yield* Effect.flip(dispatch);
+        assert.equal(replayError._tag, "OrchestratorCommandPreviouslyRejectedError");
+        return;
+      }
+      const accepted = yield* dispatch;
+      assert.isTrue(accepted.storedEvents.some(({ event }) => event.type === "run.created"));
+      const replayed = yield* dispatch;
+      assert.isTrue(replayed.replayed);
+      assert.equal(replayed.sequence, accepted.sequence);
+      assert.equal(yield* orchestrator.getThreadEventSequence(threadId), accepted.sequence);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        projection.messages.map(({ id }) => id),
+        [messageId],
+      );
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 it.effect("explicit settle clears snooze atomically and stays idempotent after re-snoozing", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

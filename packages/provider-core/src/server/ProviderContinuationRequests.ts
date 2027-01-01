@@ -12,6 +12,12 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+
+export class ProviderContinuationDispatchError extends Schema.TaggedError<ProviderContinuationDispatchError>()(
+  "ProviderContinuationDispatchError",
+  { cause: Schema.Defect() },
+) {}
 
 export interface ProviderContinuationRequest {
   readonly threadId: ThreadId;
@@ -34,7 +40,7 @@ export interface ProviderContinuationRequest {
     /** The thread `effect` starts a turn on, as it stands now; absent when it starts none. */
     thread?: OrchestrationV2AppThread,
   ) => Effect.Effect<Option.Option<A>, E, R>;
-  readonly clearIfCurrent?: () => Effect.Effect<void>;
+  readonly clearIfCurrent?: (retry?: boolean) => Effect.Effect<void>;
   /** Called when the run this request dispatched ends without starting, such as a cancelled queued run. */
   readonly onRunEndedWithoutStarting?: () => Effect.Effect<void>;
 }
@@ -44,13 +50,18 @@ export interface TrackedProviderContinuationRequest {
   /** Call once the work the request starts is tracked elsewhere. */
   readonly release: () => void;
   /** The request's dispatch committed or failed. */
-  readonly settle: () => void;
+  readonly settle: (failure?: ProviderContinuationDispatchError) => void;
 }
 
 /** The default drops requests; share the live layer with the worker that drains them. */
 export class ProviderContinuationRequests extends Context.Reference<{
   readonly offer: (request: ProviderContinuationRequest) => Effect.Effect<void>;
   readonly take: Effect.Effect<TrackedProviderContinuationRequest>;
+  /** For the serialized send, waits for wakes offered before or during history catch-up to dispatch. */
+  readonly awaitDispatched?: <E, R>(
+    providerThreadId: ProviderThreadId,
+    history: Effect.Effect<void, E, R>,
+  ) => Effect.Effect<void, E | ProviderContinuationDispatchError, R>;
   /** Counts a run that is on its way for the thread. Call the result once it is active or failed. */
   readonly track?: (threadId: ThreadId) => () => void;
   /** Ends when the next run on its way for the thread settles. Undefined when there is none. */
@@ -64,6 +75,9 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const quiescence = yield* Quiescence;
     const queue = yield* Queue.unbounded<TrackedProviderContinuationRequest>();
+    type Dispatch = Deferred.Deferred<void, ProviderContinuationDispatchError>;
+    const dispatching = new Map<ProviderThreadId, Set<Dispatch>>();
+    const catchingUp = new Map<ProviderThreadId, Set<Dispatch>>();
     const open = new Map<ThreadId, { count: number; next: Deferred.Deferred<void> }>();
     const track = (threadId: ThreadId) => {
       const entry = open.get(threadId) ?? { count: 0, next: Deferred.makeUnsafe<void>() };
@@ -83,7 +97,19 @@ export const layer = Layer.effect(
       ) {
         return Effect.suspend(() => {
           const release = quiescence.enqueue();
-          const settle = track(request.threadId);
+          const settled = track(request.threadId);
+          const id = request.providerThreadId;
+          const pending = dispatching.get(id) ?? new Set<Dispatch>();
+          const dispatched = Deferred.makeUnsafe<void, ProviderContinuationDispatchError>();
+          pending.add(dispatched);
+          dispatching.set(id, pending);
+          catchingUp.get(id)?.add(dispatched);
+          const settle = (failure?: ProviderContinuationDispatchError) => {
+            settled();
+            pending.delete(dispatched);
+            if (pending.size === 0) dispatching.delete(id);
+            Deferred.doneUnsafe(dispatched, failure === undefined ? Exit.void : Exit.fail(failure));
+          };
           return Queue.offer(queue, { request, release, settle }).pipe(
             Effect.onInterrupt(() =>
               Effect.sync(() => {
@@ -96,6 +122,22 @@ export const layer = Layer.effect(
         });
       }),
       take: Queue.take(queue),
+      awaitDispatched: Effect.fn("ProviderContinuationRequests.awaitDispatched")(function* <E, R>(
+        providerThreadId: ProviderThreadId,
+        history: Effect.Effect<void, E, R>,
+      ) {
+        // Observe before projecting history: a wake can fail before the feed reports it is live.
+        const observed = yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const pending = new Set(dispatching.get(providerThreadId));
+            catchingUp.set(providerThreadId, pending);
+            return pending;
+          }),
+          (pending) => Effect.as(history, pending),
+          () => Effect.sync(() => catchingUp.delete(providerThreadId)),
+        );
+        yield* Effect.forEach(observed, Deferred.await, { discard: true });
+      }),
       track,
       settled: (threadId: ThreadId) => {
         const entry = open.get(threadId);

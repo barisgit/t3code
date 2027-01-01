@@ -53,30 +53,33 @@ export function lumeTurnOutcome(
 const count = (value: number | undefined) =>
   value === undefined || !Number.isFinite(value) || value < 0 ? undefined : Math.trunc(value);
 
-/**
- * The turn's usage as lume recorded it. It stays partial: a turn's totals leave out work outside
- * its own steps, such as agents it started and compaction.
- */
 export function lumeTurnTokenUsage(input: {
   readonly usage: RecordedUsage;
-  readonly model: string | undefined;
+  readonly models: readonly string[];
+  readonly complete: boolean;
 }): TurnTokenUsage {
   const inputTokens = count(input.usage.inputTokens);
   const outputTokens = count(input.usage.outputTokens);
   const cachedInputTokens = count(input.usage.cacheReadTokens);
   const cacheCreationTokens = count(input.usage.cacheWriteTokens);
   const reasoningTokens = count(input.usage.reasoningTokens);
-  return {
-    usageScope: "main_agent",
-    usageStatus:
-      inputTokens === undefined && outputTokens === undefined ? "unavailable" : "partial",
+  const common = {
+    usageScope: "main_agent" as const,
     hasSubagents: false,
-    ...(inputTokens === undefined ? {} : { inputTokens }),
-    ...(outputTokens === undefined ? {} : { outputTokens }),
     ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
     ...(cacheCreationTokens === undefined ? {} : { cacheCreationTokens }),
     ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
-    ...(input.model === undefined ? {} : { models: [input.model] }),
+    ...(input.models.length ? { models: input.models } : {}),
+  };
+  if (input.complete && inputTokens !== undefined && outputTokens !== undefined) {
+    return { ...common, usageStatus: "complete", inputTokens, outputTokens };
+  }
+  return {
+    ...common,
+    usageStatus:
+      inputTokens === undefined && outputTokens === undefined ? "unavailable" : "partial",
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
   };
 }
 

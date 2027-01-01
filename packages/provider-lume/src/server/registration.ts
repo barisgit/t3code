@@ -1,6 +1,6 @@
 import type { ConnectedClient, SessionWatch } from "@repo/session-client";
 import type { AgentOpen, AgentSession } from "@repo/session-model";
-import { transcript, type TranscriptView, transcriptView } from "@repo/transcript";
+import { type TranscriptView, transcriptView } from "@repo/transcript";
 import type { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
@@ -21,6 +21,7 @@ import { leftOutNotice, lumeClientServers, notTakenNotice, offerKey } from "./cl
 import type { LumeLink } from "./connection.ts";
 import { lumeCall, lumeProtocolError } from "./errors.ts";
 import type { LumeRecords } from "./records.ts";
+import { measuredTranscript } from "./turnUsage.ts";
 import type { LumeItemContext } from "./turn.ts";
 
 export interface LumeRegistrationContext extends Pick<
@@ -49,6 +50,7 @@ export interface LumeAttachment {
   readonly fresh: boolean;
   readonly sessionId: string;
   readonly watch: SessionWatch<TranscriptView>;
+  readonly usage: ReturnType<typeof measuredTranscript>["forRun"];
 }
 
 const DETACH_TIMEOUT = "3 seconds";
@@ -339,10 +341,11 @@ export function makeLumeRegistration(context: LumeRegistrationContext) {
           };
       records.setThread(registered);
       // Watching starts once the thread is known, so the first projection can place what it shows.
-      const watch = context.link.link.session(sessionId).watch(transcript, transcriptView());
+      const measured = measuredTranscript();
+      const watch = context.link.link.session(sessionId).watch(measured.fold, transcriptView());
       watch.subscribe(context.onChange);
       watch.feed.subscribe(context.onChange);
-      attachment = { sessionId, watch, fresh };
+      attachment = { sessionId, watch, fresh, usage: measured.forRun };
       yield* records.updateSession("ready");
       yield* records.publishSession();
       yield* context.emit({ type: "provider_thread.updated", driver, providerThread: registered });

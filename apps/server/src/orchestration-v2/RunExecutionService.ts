@@ -2804,7 +2804,7 @@ export const layer: Layer.Layer<
                           : null;
                   const openRootTurnId = routing.rootTurnEnded ? null : routing.rootProviderTurnId;
                   let interruptUnconfirmed = false;
-                  // A durable provider stops the reply alone; its released work can still report.
+                  // Stop the reply; the failed consumer cannot persist its terminal event.
                   const abandonedProviderTurn =
                     openRootTurnId !== null
                       ? yield* input.session
@@ -2858,31 +2858,14 @@ export const layer: Layer.Layer<
                     droppedPrompt && input.loadDroppedInlineHandoffs !== undefined
                       ? yield* input.loadDroppedInlineHandoffs()
                       : undefined;
-                  // The interrupt ends foreground calls without recording their terminal events.
+                  // After a failed write the interrupt may end tool calls without a terminal event.
                   // A turn that had already ended keeps its background work for the next run to track.
                   const toolCallsLost =
                     runtimeLost || (streamError === undefined && openRootTurnId !== null);
-                  // A write can fail after a tool is released but before its roster update is stored.
-                  const releasedTasks =
-                    toolCallsLost && !runtimeLost
-                      ? input.session.releasedTasksAfterReplyInterrupt?.(providerThread)
-                      : undefined;
-                  const releasedIds = new Set(releasedTasks?.map((task) => task.taskId));
-                  const failedThread =
-                    releasedTasks === undefined
-                      ? providerThread
-                      : { ...providerThread, pendingBackgroundTasks: releasedTasks };
                   let toolCallsReadFailureLogged = false;
                   // Read again on each write retry: the database that failed the run may fail this too.
                   const loadLostToolCalls = toolCallsLost
                     ? loadLostRootToolCalls.pipe(
-                        Effect.map((calls) =>
-                          releasedIds.size === 0
-                            ? calls
-                            : calls.filter(
-                                (call) => !releasedIds.has(call.nativeItemRef?.nativeId ?? call.id),
-                              ),
-                        ),
                         Effect.catchCauseIf(
                           (loadCause) => !Cause.hasInterruptsOnly(loadCause),
                           (loadCause) => {
@@ -2932,45 +2915,77 @@ export const layer: Layer.Layer<
                   const writeFailedRun = Effect.fnUntraced(function* (
                     snapshot: typeof abandonedProviderTurn,
                   ) {
-                    const lostToolCalls = yield* loadLostToolCalls;
-                    return yield* writeFinalRunEvents({
-                      run: input.run,
-                      rootNode: input.rootNode,
-                      checkpointScope: input.checkpointScope,
-                      // Work the provider never confirmed stopping stays listed, so Stop can reach it
-                      // again. Unlike the ended items, the provider's next roster replaces the list.
-                      providerThread:
-                        interruptUnconfirmed && !runtimeLost && lostToolCalls.length > 0
-                          ? {
-                              ...failedThread,
-                              pendingBackgroundTasks: derivePendingBackgroundWork({
-                                latestRun: { ...input.run, status: "failed" },
-                                providerThreads: [failedThread],
-                                turnItems: lostToolCalls,
-                              }),
-                            }
-                          : failedThread,
-                      attempt: input.attempt,
-                      writeIfRunCurrent: {
-                        activeAttemptId: input.attempt.id,
-                        expectedStatus: "running",
-                      },
-                      openRunOwnedSubagents: openSubagents,
-                      // The subscription is closing, so no child can settle later, whatever the root's
-                      // terminal says about its children continuing.
-                      openRunOwnedSubagentsTerminal: failedTerminal,
-                      ...(snapshot === null ? {} : { abandonedProviderTurn: snapshot }),
-                      ...(recoveredHandoffs === undefined
-                        ? {}
-                        : { restoredHandoffs: recoveredHandoffs }),
-                      lostToolCalls,
-                      openStreamedSteps: yield* loadOpenStreamedSteps,
-                      completedAt,
-                      terminal: settledTerminal,
-                      failureItemPersisted:
-                        terminal !== null && terminal.status === "failed" && rootTerminalPersisted,
-                      refreshAfterTurn,
-                    });
+                    const openCalls = yield* loadLostToolCalls;
+                    const openStreamedSteps = yield* loadOpenStreamedSteps;
+                    // A failed write may itself have announced work that survives the reply.
+                    // Commit its live roster before the session projects subsequent changes.
+                    const commit = (
+                      surviving: OrchestrationV2ProviderThread["pendingBackgroundTasks"],
+                    ) => {
+                      const lostToolCalls = surviving?.length
+                        ? openCalls.filter(
+                            (item) =>
+                              !surviving.some(
+                                (task) => task.taskId === item.nativeItemRef?.nativeId,
+                              ),
+                          )
+                        : openCalls;
+                      return writeFinalRunEvents({
+                        run: input.run,
+                        rootNode: input.rootNode,
+                        checkpointScope: input.checkpointScope,
+                        // Work the provider never confirmed stopping stays listed, so Stop can reach it
+                        // again. Unlike the ended items, the provider's next roster replaces the list.
+                        providerThread:
+                          surviving !== undefined
+                            ? { ...providerThread, pendingBackgroundTasks: surviving }
+                            : interruptUnconfirmed && !runtimeLost && lostToolCalls.length > 0
+                              ? {
+                                  ...providerThread,
+                                  pendingBackgroundTasks: derivePendingBackgroundWork({
+                                    latestRun: { ...input.run, status: "failed" },
+                                    providerThreads: [providerThread],
+                                    turnItems: lostToolCalls,
+                                  }),
+                                }
+                              : providerThread,
+                        attempt: input.attempt,
+                        writeIfRunCurrent: {
+                          activeAttemptId: input.attempt.id,
+                          expectedStatus: "running",
+                        },
+                        openRunOwnedSubagents: openSubagents,
+                        // The subscription is closing, so no child can settle later, whatever the root's
+                        // terminal says about its children continuing.
+                        openRunOwnedSubagentsTerminal: failedTerminal,
+                        ...(snapshot === null ? {} : { abandonedProviderTurn: snapshot }),
+                        ...(recoveredHandoffs === undefined
+                          ? {}
+                          : { restoredHandoffs: recoveredHandoffs }),
+                        lostToolCalls,
+                        openStreamedSteps,
+                        completedAt,
+                        terminal: settledTerminal,
+                        failureItemPersisted:
+                          terminal !== null &&
+                          terminal.status === "failed" &&
+                          rootTerminalPersisted,
+                        refreshAfterTurn,
+                      });
+                    };
+                    if (
+                      toolCallsLost &&
+                      !runtimeLost &&
+                      !interruptUnconfirmed &&
+                      input.session.takeOverBackgroundWork
+                    ) {
+                      return yield* input.session.takeOverBackgroundWork(
+                        providerThread,
+                        input.run.id,
+                        commit,
+                      );
+                    }
+                    return yield* commit(undefined);
                   });
                   yield* writeFailedRun(abandonedProviderTurn).pipe(
                     // A unique violation repeats on every retry, and the turn snapshot is the one

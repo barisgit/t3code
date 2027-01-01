@@ -81,6 +81,7 @@ export interface LumeItemTurn {
   /** Item identities derive from it: T3's message id, the run a wake adopted, or a child's turn. */
   readonly key: string;
   readonly place: LumeItemPlace;
+  readonly recordedTiming?: { readonly start: DateTime.Utc; readonly end: DateTime.Utc };
   readonly ordinals: Map<string, number>;
   readonly started: Map<string, DateTime.Utc>;
   /** What each item was last published from, by item key: an unchanged source is not repeated. */
@@ -216,9 +217,10 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
       status: OrchestrationV2TurnItemStatus,
       completedAt: DateTime.Utc | null,
     ) => Effect.Effect<void>,
+    recordedAt?: DateTime.Utc,
   ) {
     const send = Effect.fnUntraced(function* (next: OrchestrationV2TurnItemStatus) {
-      const time = yield* DateTime.now;
+      const time = recordedAt ?? (yield* DateTime.now);
       const base = baseItem(turn, key, time);
       const completedAt = next === "running" ? null : time;
       yield* write(base, next, completedAt);
@@ -235,7 +237,7 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
     const steer = "id" in source;
     for (const [index, row] of lumeInputRows(source, context.threadOf).entries()) {
       const key = inputKey(steer ? source.id : source.item, index);
-      const time = yield* DateTime.now;
+      const time = (steer ? undefined : turn.recordedTiming?.start) ?? (yield* DateTime.now);
       const base = {
         ...baseItem(turn, key, time),
         status: "completed" as const,
@@ -326,7 +328,7 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
     for (const [turn, source] of waiting) yield* input(turn, source);
   });
 
-  const text = (turn: LumeItemTurn, part: TextPart) => {
+  const text = (turn: LumeItemTurn, part: TextPart, recordedAt?: DateTime.Utc) => {
     const key = `text:${part.id}`;
     const messageId = idAllocator.derive.messageFromProviderItem({
       driver,
@@ -373,6 +375,7 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
             },
           });
         }),
+      recordedAt,
     );
   };
 
@@ -509,7 +512,9 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
             thinking.filter((live) => live.text === part.id && live.after !== true),
           );
           // A run's end changes its texts only in fields T3 does not show.
-          if (!sameText(shown as TextPart | undefined, part)) yield* text(turn, part);
+          // Text parts have no timestamp; the recorded run end bounds a replayed answer.
+          if (!sameText(shown as TextPart | undefined, part))
+            yield* text(turn, part, before === undefined ? turn.recordedTiming?.end : undefined);
           break;
         case "reasoning":
           if (part.text !== "") yield* reasoning(turn, part, false);
@@ -528,7 +533,8 @@ export function makeLumeTurnItems<T extends LumeItemTurn = LumeTurn>(context: Lu
           yield* context.showChildren(turn, part);
           break;
         case "compaction":
-          yield* compaction(turn, part);
+          // A manual request reports this same edit with token counts in its result.
+          if (!("kind" in view && view.kind === "compact")) yield* compaction(turn, part);
           break;
         case "wait":
           yield* context.wait(turn, part);

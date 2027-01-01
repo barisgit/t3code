@@ -4,7 +4,9 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -314,7 +316,7 @@ export const layer = Layer.effectDiscard(
     yield* requests.take.pipe(
       Effect.flatMap(({ request, release, settle }) =>
         dispatchContinuation(request).pipe(
-          Effect.catchCause((cause) =>
+          Effect.tapCause((cause) =>
             Effect.gen(function* () {
               yield* Effect.logWarning("orchestration-v2.provider-continuation.dispatch-failed", {
                 threadId: request.threadId,
@@ -344,15 +346,32 @@ export const layer = Layer.effectDiscard(
                   Effect.forkScoped,
                 );
               } else if (request.clearIfCurrent !== undefined) {
-                yield* request.clearIfCurrent();
+                const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
+                yield* request.clearIfCurrent(
+                  request.driver === "lume" &&
+                    failure?._tag !== "OrchestratorCommandPreviouslyRejectedError",
+                );
               }
             }),
           ),
+          Effect.onExit((exit) =>
+            Effect.sync(() =>
+              settle(
+                request.driver === "lume" &&
+                  request.delegatedCompletion === undefined &&
+                  Exit.isFailure(exit)
+                  ? new ProviderContinuationRequests.ProviderContinuationDispatchError({
+                      cause: exit.cause,
+                    })
+                  : undefined,
+              ),
+            ),
+          ),
+          Effect.ignoreCause,
           // A dispatch can wait on its parent's lock, so only its own thread's later requests queue behind it.
           (handled) =>
             continuations
-              // It only starts here; the run exists once this effect ends.
-              .run(request.threadId, handled.pipe(Effect.ensuring(Effect.sync(settle))))
+              .run(request.threadId, handled)
               .pipe(Effect.ensuring(Effect.sync(release))),
         ),
       ),

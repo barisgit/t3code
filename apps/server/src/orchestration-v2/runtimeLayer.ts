@@ -253,6 +253,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerProviderSessionManagerProvided,
       ProviderSwitchService.layer,
       layerRunExecutionServiceProvided,
+      layerProviderTurnStartServiceProvided,
       ThreadForkService.layer,
     ),
   ),
@@ -266,14 +267,13 @@ const layerAgentSessionImporterProvided = AgentSessionImporter.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerAgentSessionScannerProvided,
-      layerProjectService,
       layerOrchestratorProvided,
       layerEventSink,
       IdAllocator.layer,
       ProviderSessionRuntime.layer,
       ThreadCommandExecutor.layer,
       layerProjectionMaintenanceProvided,
-    ),
+    ).pipe(Layer.provideMerge(layerProjectService)),
   ),
 );
 
@@ -298,13 +298,15 @@ const layerManagedProjectFoldersProvided = ManagedProjectFolders.layer.pipe(
 const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
-      layerProjectSetupScriptRunner,
       layerManagedProjectFoldersProvided,
       layerThreadManagementProvided,
       layerCommandReceiptStoreProvided,
       layerEventSink,
       IdAllocator.layer,
-    ).pipe(Layer.provideMerge(layerProjectService)),
+    ).pipe(
+      Layer.provideMerge(layerProjectSetupScriptRunner),
+      Layer.provideMerge(layerProjectService),
+    ),
   ),
 );
 const layerThreadImportProvided = ThreadImportService.layer.pipe(

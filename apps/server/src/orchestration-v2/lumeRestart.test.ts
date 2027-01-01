@@ -19,13 +19,16 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import { makeLumeAdapterV2 } from "../../../../packages/provider-lume/src/server/adapter.ts";
 import {
@@ -61,6 +64,9 @@ interface Server {
   readonly issued: Array<ProviderInstanceId>;
   /** Set by a test: what comes between T3 sending a Stop on and it reaching lume's adapter. */
   beforeInterrupt: Effect.Effect<void>;
+  onTakeover: () => void;
+  beforeResume: Effect.Effect<void>;
+  beforeWakeDispatch: Effect.Effect<void>;
   /** Runs a statement on the database, such as to have a write fail. */
   readonly sql: SqlClient.SqlClient;
   /** Done once lume's adapter has answered a Stop. */
@@ -112,7 +118,18 @@ const registry = (
           settings,
           environment: {},
           connector,
-          continuationRequests,
+          continuationRequests: {
+            offer: (request) =>
+              continuationRequests.offer({
+                ...request,
+                dispatchIfCurrent: (dispatch, thread) => {
+                  const gated = Effect.suspend(() => server.beforeWakeDispatch).pipe(
+                    Effect.andThen(dispatch),
+                  );
+                  return request.dispatchIfCurrent?.(gated, thread) ?? Effect.asSome(gated);
+                },
+              }),
+          },
         });
       const own = yield* adapter(LUME, host);
       const lume: typeof own = {
@@ -120,6 +137,15 @@ const registry = (
         openSession: (input) =>
           Effect.map(own.openSession(input), (runtime) => ({
             ...runtime,
+            resumeThread: (args) =>
+              Effect.suspend(() => server.beforeResume).pipe(
+                Effect.andThen(runtime.resumeThread(args)),
+              ),
+            takeOverBackgroundWork: (thread, runId, commit) =>
+              runtime.takeOverBackgroundWork!(thread, runId, (roster) => {
+                server.onTakeover();
+                return commit(roster);
+              }),
             interruptTurn: (args) =>
               Effect.suspend(() => server.beforeInterrupt).pipe(
                 Effect.andThen(runtime.interruptTurn(args)),
@@ -238,6 +264,9 @@ const processes = (
       missed: yield* Deferred.make<void>(),
       issued: [],
       beforeInterrupt: Effect.void,
+      onTakeover: () => {},
+      beforeResume: Effect.void,
+      beforeWakeDispatch: Effect.void,
       sql: Context.get(database, SqlClient.SqlClient),
       interrupted: yield* Deferred.make<void>(),
     };
@@ -1082,6 +1111,53 @@ describe("restarting T3 Code while lume runs on", () => {
         return { session, item, agent };
       });
 
+  it.live.each(["Stop", "completion", "completion during handoff"])(
+    "%s still reaches a released call when T3 fails to store its first roster",
+    (outcome) =>
+      processes(`unstored-roster-${outcome}`, { continues: true }, (host, _other, server) => [
+        (t) =>
+          Effect.gen(function* () {
+            yield* t.send("ONE");
+            const sent = yield* prompted(host, "ONE");
+            const session = host.session();
+            const item = session.start(sent.key);
+            session.write((log) => log.tool(item, "job", "bash", { command: "make all" }));
+            yield* t.until((thread) => (calls(thread).includes("running") ? true : undefined));
+            yield* server.sql`
+            CREATE TRIGGER fail_roster BEFORE INSERT ON orchestration_events
+            WHEN NEW.event_type = 'provider-thread.updated'
+              AND json_array_length(NEW.payload_json, '$.pendingBackgroundTasks') > 0
+            BEGIN SELECT RAISE(ABORT, 'The roster was not stored.'); END`.pipe(Effect.orDie);
+            session.write((log) => log.release(item, "job"));
+            yield* asked(host, () => session.aborted.length === 1);
+            assert.deepEqual(session.stops, []);
+            yield* server.sql`DROP TRIGGER fail_roster`.pipe(Effect.orDie);
+            const complete = () =>
+              session.write((log) =>
+                log.settle(item, "job", { status: "done", value: 0, text: "Built." }),
+              );
+            if (outcome === "completion during handoff") server.onTakeover = complete;
+            endStopped(session, item);
+            assert.equal((yield* t.settled(1)).status, "failed");
+            if (outcome !== "completion during handoff") {
+              const thread = yield* t.projection;
+              assert.deepEqual(calls(thread), ["running"]);
+              assert.deepEqual(listed(thread), ["make all"]);
+            }
+            if (outcome === "Stop") {
+              yield* t.stop;
+              yield* asked(host, () => session.stops.length === 1);
+            } else {
+              if (outcome === "completion") complete();
+              yield* t.until((now) =>
+                calls(now).join() === "completed" ? lists()(now) : undefined,
+              );
+              assert.deepEqual(session.stops, []);
+            }
+          }),
+      ]),
+  );
+
   it.live("leaves an agent at work when T3 fails to store the reply beside it", () => {
     const child = { item: "" };
     return processes("unstored-reply", { continues: true }, (host, _other, server) => [
@@ -1165,25 +1241,27 @@ describe("restarting T3 Code while lume runs on", () => {
   );
 
   it.live.each(DEVICES)(
-    "rejects a reply-only Stop $name without touching work beside a compaction",
+    "refuses Stop $name before recording an interrupt for a manual compaction",
     ({ phone }) =>
       processes("compact-reply-stop", { continues: true }, (host) => [
         (t) =>
           Effect.gen(function* () {
             yield* t.send("ONE");
-            const first = yield* prompted(host, "ONE");
+            const sent = yield* prompted(host, "ONE");
             const session = host.session();
-            end(session, session.start(first.key));
+            end(session, session.start(sent.key));
             yield* t.settled(1);
             session.compactReply = { status: "compacted", tokensBefore: 9_000, tokensAfter: 1_000 };
             session.compactHold = "running";
-            yield* t.send("/compact");
+            yield* t.send("/compact keep the API");
             yield* asked(host, () => session.compactions.length === 1);
             yield* t.followed(2);
             const stopped = yield* Effect.exit(phone ? t.stopOnPhone : t.stop);
             assert(Exit.isFailure(stopped));
-            const rejection = Cause.squash(stopped.cause);
-            assert.match(userFacingDispatchErrorMessage(rejection) ?? "", /compaction.*separately/);
+            assert.match(
+              userFacingDispatchErrorMessage(Cause.squash(stopped.cause)) ?? "",
+              /compaction.*separately/,
+            );
             const thread = yield* t.projection;
             assert.isFalse(thread.turnItems.some((item) => item.type === "run_interrupt_request"));
             assert.deepEqual(session.aborted, []);
@@ -1741,41 +1819,158 @@ describe("restarting T3 Code while lume runs on", () => {
     ]);
   });
 
-  it.live("shows a run another client started while T3 was closed", () =>
-    processes("restart-other-client", { continues: true }, (host) => [
-      (t) =>
-        Effect.gen(function* () {
-          yield* t.send("ONE");
-          const sent = yield* prompted(host, "ONE");
-          const session = host.session();
-          const item = session.start(sent.key);
-          say(session, item, "a", "First answer.");
-          end(session, item);
-          yield* t.settled(1);
-        }),
-      {
-        away: () =>
-          host.session().write((log) => {
-            const item = log.send("Another client");
-            log.start(item);
-            log.step(item, "w1", ["Away answer."]);
-            log.end(item);
+  it.live.each(["completed", "interrupted"] as const)(
+    "shows a run another client started while T3 was closed before the first new send (last run %s)",
+    (status) => {
+      let away: { item: string; startedAt: string; endedAt: string };
+      return processes("restart-other-client", { continues: true }, (host, _other, server) => [
+        (t) =>
+          Effect.gen(function* () {
+            yield* t.send("ONE");
+            const sent = yield* prompted(host, "ONE");
+            const session = host.session();
+            const item = session.start(sent.key);
+            say(session, item, "a", "First answer.");
+            if (status === "interrupted") endStopped(session, item);
+            else end(session, item);
+            assert.equal((yield* t.settled(1)).status, status);
           }),
-      },
-      (t) =>
-        Effect.gen(function* () {
-          yield* t.send("TWO");
-          const sent = yield* prompted(host, "TWO");
-          const session = host.session();
-          end(session, session.start(sent.key));
-          const thread = yield* t.until((now) => shows("Away answer.")(now) && now);
-          // T3 orders runs by when it started them, and "TWO" is what opened the session.
-          assert.deepEqual(
-            shape(thread).map(({ texts }) => texts),
-            [["First answer."], [], ["Away answer."]],
-          );
-        }),
-    ]),
+        {
+          away: () =>
+            host.session().write((log) => {
+              const item = log.send("Another client");
+              const startedAt = log.start(item);
+              log.step(item, "w1", ["Away answer."]);
+              away = { item, startedAt, endedAt: log.end(item) };
+            }),
+        },
+        (t) =>
+          Effect.gen(function* () {
+            const resuming = yield* Deferred.make<void>();
+            const resume = yield* Deferred.make<void>();
+            server.beforeResume = Deferred.succeed(resuming, undefined).pipe(
+              Effect.andThen(Deferred.await(resume)),
+            );
+            const firstSend = yield* t
+              .send("TWO")
+              .pipe(Effect.forkChild({ startImmediately: true }));
+            yield* Deferred.await(resuming);
+            const nextSend = yield* t
+              .send("THREE")
+              .pipe(Effect.forkChild({ startImmediately: true }));
+            yield* Deferred.succeed(resume, undefined);
+            yield* Fiber.join(firstSend);
+            yield* Fiber.join(nextSend);
+            const sent = yield* prompted(host, "TWO");
+            const session = host.session();
+            const item = session.start(sent.key);
+            say(session, item, "a", "Second answer.");
+            end(session, item);
+            const next = yield* prompted(host, "THREE");
+            const nextItem = session.start(next.key);
+            say(session, nextItem, "a", "Third answer.");
+            end(session, nextItem);
+            yield* t.settled(4);
+            const thread = yield* t.projection;
+            assert.deepEqual(
+              shape(thread).map(({ texts }) => texts),
+              [["First answer."], ["Away answer."], ["Second answer."], ["Third answer."]],
+            );
+            const caughtUp = thread.providerTurns.filter(
+              (turn) => turn.nativeTurnRef?.nativeId === away.item,
+            );
+            assert.lengthOf(caughtUp, 1);
+            assert.equal(DateTime.formatIso(caughtUp[0]!.startedAt!), away.startedAt);
+            assert.equal(DateTime.formatIso(caughtUp[0]!.completedAt!), away.endedAt);
+            const oldAnswer = shows("Away answer.")(thread)!;
+            assert.equal(DateTime.formatIso(oldAnswer.completedAt!), away.endedAt);
+            const oldPrompt = thread.turnItems.find(
+              (item) => item.type === "user_message" && item.text === "Another client",
+            );
+            assert.equal(DateTime.formatIso(oldPrompt!.startedAt!), away.startedAt);
+            assert.isBelow(oldAnswer.ordinal, shows("Second answer.")(thread)!.ordinal);
+            assert.lengthOf(session.sends, 3);
+          }),
+      ]);
+    },
+  );
+
+  it.live.each(["reattach", "wake dispatch", "wake rejection"] as const)(
+    "rejects a send when history catch-up fails at %s, then allows a retry",
+    (phase) =>
+      processes("restart-history-timeout", { continues: true }, (host, _other, server) => [
+        (t) =>
+          Effect.gen(function* () {
+            yield* t.send("ONE");
+            const sent = yield* prompted(host, "ONE");
+            end(host.session(), host.session().start(sent.key));
+            yield* t.settled(1);
+          }),
+        {
+          away: () =>
+            host.session().write((log) => {
+              const item = log.send("Another client");
+              log.start(item);
+              log.step(item, "reply", ["Away answer."]);
+              log.end(item);
+            }),
+        },
+        (t) =>
+          Effect.gen(function* () {
+            const stalled = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const gate = Deferred.succeed(stalled, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+            );
+            if (phase === "reattach") server.beforeResume = gate;
+            else server.beforeWakeDispatch = gate;
+            if (phase === "wake rejection") {
+              yield* server.sql`
+                CREATE TRIGGER reject_wake BEFORE INSERT ON orchestration_v2_projection_messages
+                WHEN json_extract(NEW.payload_json, '$.creationSource') = 'provider'
+                BEGIN SELECT RAISE(ABORT, 'The wake was not stored.'); END
+              `.pipe(Effect.orDie);
+            }
+            yield* Effect.gen(function* () {
+              const sending = yield* t
+                .send("TWO")
+                .pipe(Effect.forkChild({ startImmediately: true }));
+              yield* Deferred.await(stalled);
+              const result =
+                phase === "wake rejection"
+                  ? yield* Deferred.succeed(release, undefined).pipe(
+                      Effect.andThen(Fiber.await(sending)),
+                    )
+                  : yield* TestClock.adjust("30 seconds").pipe(
+                      Effect.map(() => sending.pollUnsafe()),
+                    );
+              assert.isDefined(result);
+              assert(Exit.isFailure(result!));
+              assert.match(
+                userFacingDispatchErrorMessage(Cause.squash(result.cause)) ?? "",
+                /retry/i,
+              );
+            }).pipe(Effect.provide(TestClock.layer()));
+            assert.lengthOf((yield* t.projection).runs, 1);
+            assert.lengthOf(host.session().sends, 1);
+            if (phase === "wake rejection") {
+              yield* server.sql`DROP TRIGGER reject_wake`.pipe(Effect.orDie);
+            }
+            yield* Deferred.succeed(release, undefined);
+            yield* t.send("TWO");
+            const sent = yield* prompted(host, "TWO");
+            const session = host.session();
+            const item = session.start(sent.key);
+            say(session, item, "reply", "Second answer.");
+            end(session, item);
+            yield* t.settled(3);
+            const thread = yield* t.projection;
+            assert.isBelow(
+              shows("Away answer.")(thread)!.ordinal,
+              shows("Second answer.")(thread)!.ordinal,
+            );
+          }),
+      ]),
   );
 
   it.live("keeps a question lume still waits on answerable after a restart", () =>

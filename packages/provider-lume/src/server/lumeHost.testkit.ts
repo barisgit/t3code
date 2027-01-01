@@ -345,6 +345,10 @@ export class TestLumeSession {
     while (this.readers > 0) await this.#readersMoved.next(undefined);
   }
 
+  async watched(): Promise<void> {
+    while (this.readers === 0) await this.#readersMoved.next(undefined);
+  }
+
   async *#read(
     after: string | undefined,
     types: ReturnType<typeof checkedEvents>["types"],
