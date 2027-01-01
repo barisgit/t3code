@@ -300,6 +300,9 @@ describe("accounts an instance lists", () => {
     expect(names([own("Claude")], [named("personal")])).toEqual(["personal"]);
     expect(names([own("Home")], [named("personal")])).toEqual(["Home"]);
     expect(names([named("mine: alex@example.com")])).toEqual([null]);
+    // Nor does T3's own name show an email.
+    expect(names([own(email)])).toEqual([null]);
+    expect(names([own(email)], [named("personal")])).toEqual(["personal"]);
     // Whatever the order of the machines or which of them read last.
     expect(names([named("work", 5)], [named("personal")])).toEqual(["personal"]);
     expect(names([named("personal")], [named("work", 5)])).toEqual(["personal"]);

@@ -698,10 +698,12 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         });
       }
       if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
+      const ownName = provider.displayName?.trim();
       merge(nativeRowKey(resolveKey, environmentId, provider), {
         key: `${environmentId}:${provider.instanceId}`,
         driver: provider.driver,
-        displayName: provider.displayName?.trim() || null,
+        // The page hides emails, so a name that holds one is no name.
+        displayName: ownName && !ownName.includes("@") ? ownName : null,
         namedBy: { environmentId, instanceId: provider.instanceId },
         email: provider.auth.email,
         plan: provider.auth.label,
@@ -780,20 +782,22 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
 }
 
 /**
- * The accounts of a snapshot that expires with its oldest reading, such as a widget. Listed
- * accounts are read only now and then, so they stay out beside T3's own or a hub's; without those,
- * the one read last is shown.
+ * The accounts of a snapshot that expires `maxAge` after its oldest reading, such as a widget.
+ * Listed accounts are read only now and then, so they stay out beside T3's own or a hub's. Without
+ * those, the ones read within `maxAge` are shown, or the latest when none is that recent.
  */
-export function snapshotLimitAccounts(accounts: readonly LimitAccount[]): readonly LimitAccount[] {
-  return accounts.filter(
-    ({ listed, driver, limits }) =>
-      !listed ||
-      accounts.every(
-        (other) =>
-          other.driver !== driver ||
-          (other.listed && Date.parse(other.limits.checkedAt) <= Date.parse(limits.checkedAt)),
-      ),
-  );
+export function snapshotLimitAccounts(
+  accounts: readonly LimitAccount[],
+  now: number,
+  maxAge: number,
+): readonly LimitAccount[] {
+  const readAt = ({ limits }: LimitAccount) => Date.parse(limits.checkedAt);
+  return accounts.filter((account) => {
+    if (!account.listed) return true;
+    const peers = accounts.filter(({ driver }) => driver === account.driver);
+    if (!peers.every(({ listed }) => listed)) return false;
+    return readAt(account) > now - maxAge || readAt(account) === Math.max(...peers.map(readAt));
+  });
 }
 
 /** Hub accounts whose read failed and that no other report shows as a row, with their names. */

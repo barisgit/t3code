@@ -90,6 +90,9 @@ describe("subscription widget snapshots", () => {
           }),
         ]),
         "t3code-dev://settings",
+        6,
+        undefined,
+        now,
       ).providers[0];
     const old = listed("plus", -20, 90);
     expect(codexOf(true, old)).toMatchObject({
@@ -97,11 +100,12 @@ describe("subscription widget snapshots", () => {
       expiresAt: now + 15 * 60_000,
       windows: [{ remaining: 60 }],
     });
-    // Without an own login the account used last speaks for the widget until its reading is old.
-    expect(codexOf(false, old, listed("pro", -1, 30))).toMatchObject({
-      expiresAt: now + 14 * 60_000,
-      windows: [{ remaining: 70 }],
-    });
+    // Without an own login the recently read accounts are pooled, and older ones left out.
+    const pooled = codexOf(false, old, listed("pro", -1, 30), listed("go", -10, 90));
+    expect(pooled?.expiresAt).toBe(now + 5 * 60_000);
+    expect(pooled?.windows[0]?.accounts).toHaveLength(2);
+    // With none that recent, the widget asks to open T3.
+    expect(codexOf(false, old, listed("pro", -30, 30))?.expiresAt).toBe(now - 5 * 60_000);
   });
   it("uses the freshest copy of an account across environments before pooling", () => {
     const input = presentations();
