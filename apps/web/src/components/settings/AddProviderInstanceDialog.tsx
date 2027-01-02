@@ -80,7 +80,7 @@ const pickAcpFields = (...keys: ReadonlyArray<string>) => ({
     Object.fromEntries(keys.map((key) => [key, ACP_DEFINITION.settingsSchema.fields[key]!])),
   ),
 });
-const ACP_COMMAND_FORM = pickAcpFields("commandPath");
+const ACP_COMMAND_FORM = pickAcpFields("commandPath", "commandArgs");
 const ACP_ID_FORM = pickAcpFields("agentId");
 const ACP_ID_ADVANCED_FORM = pickAcpFields("commandPath", "authMethodId");
 

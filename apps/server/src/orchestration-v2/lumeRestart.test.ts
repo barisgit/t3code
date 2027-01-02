@@ -41,7 +41,9 @@ import { threadWaits } from "../../testkit/ThreadWaits.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
@@ -58,6 +60,8 @@ const modelSelection: ModelSelection = { instanceId: LUME, model: "default" };
 interface Server {
   /** Set by a test: lume's instance is being rebuilt for new settings. */
   rebuilding: boolean;
+  /** Completes when Settings replaces the current instance; the replacement is still live. */
+  retired: Effect.Effect<void>;
   /** Done once lume's instance was looked for meanwhile. */
   readonly missed: Deferred.Deferred<void>;
   /** The instance each MCP credential of the thread was for, the valid one last. */
@@ -134,6 +138,9 @@ const registry = (
       const own = yield* adapter(LUME, host);
       const lume: typeof own = {
         ...own,
+        get retired() {
+          return server.retired;
+        },
         openSession: (input) =>
           Effect.map(own.openSession(input), (runtime) => ({
             ...runtime,
@@ -261,6 +268,7 @@ const processes = (
     const other = new TestLumeHost();
     const server: Server = {
       rebuilding: false,
+      retired: Effect.never,
       missed: yield* Deferred.make<void>(),
       issued: [],
       beforeInterrupt: Effect.void,
@@ -276,11 +284,17 @@ const processes = (
         continue;
       }
       yield* Effect.gen(function* () {
-        if (index === 0) yield* createThread;
-        yield* step(yield* controls);
-        // As the server shuts down.
         const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
         const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        yield* recovery.recover;
+        yield* (yield* Orchestrator.OrchestratorV2).recoverDelegatedTasks;
+        const worker = yield* Effect.forkScoped(EffectWorker.runDaemon);
+        const starts = yield* ProviderTurnStartService.ProviderTurnStartServiceV2;
+        yield* Effect.forkScoped(starts.reattachOutlivingWork);
+        if (index === 0) yield* createThread;
+        yield* step(yield* controls);
+        // As in serverRuntimeStartup: the old worker must not claim the next process's continuation.
+        yield* Fiber.interrupt(worker);
         yield* recovery.prepareForShutdown.pipe(Effect.ensuring(providerSessions.shutdown));
         yield* recovery.reconcile("shutdown");
       }).pipe(
@@ -293,7 +307,7 @@ const processes = (
             {
               mcpSessionRegistry: layerRecordedCredentials(server),
               databaseLayer: Layer.succeedContext(database),
-              recoverOnStartup: true,
+              runEffectWorker: false,
               continueThreadsAfterServerUpdate: options.continues,
               settings: {
                 providerInstances: {
@@ -748,6 +762,45 @@ describe("restarting T3 Code while lume runs on", () => {
           yield* stopWork(host, t);
         }),
     ]),
+  );
+
+  it.live.each(["Restart agent session", "settings change"] as const)(
+    "%s mid-turn keeps lume's commands running and reachable by Stop",
+    (cause) =>
+      processes("close-running-session", { continues: true }, (host, _other, server) => [
+        (t) =>
+          Effect.gen(function* () {
+            const retired = yield* Deferred.make<void>();
+            if (cause === "settings change") server.retired = Deferred.await(retired);
+            yield* t.send("ONE");
+            const sent = yield* prompted(host, "ONE");
+            const session = host.session();
+            release(session, session.start(sent.key));
+            const running = yield* t.until(lists("make all", "bun run dev"));
+            if (cause === "Restart agent session") {
+              yield* t.orchestrator.dispatch({
+                type: "provider-session.detach",
+                commandId: CommandId.make(`detach:${++seq}`),
+                threadId,
+                providerSessionId: running.providerSessions[0]!.id,
+                reason: "client-requested",
+              });
+            } else {
+              server.retired = Effect.never;
+              yield* Deferred.succeed(retired, undefined);
+            }
+            yield* t.settled(1);
+            const thread = yield* t.projection;
+            assert.deepEqual(
+              { calls: calls(thread), listed: listed(thread) },
+              { calls: ["running", "running"], listed: ["make all", "bun run dev"] },
+            );
+            assert.isEmpty(session.stops);
+            yield* t.stop;
+            yield* asked(host, () => session.stops.length > 0);
+            assert.lengthOf(session.stops, 1);
+          }),
+      ]),
   );
 
   it.live("follows the work after a restart, with nothing sent", () =>

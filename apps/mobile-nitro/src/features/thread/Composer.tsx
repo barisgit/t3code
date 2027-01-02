@@ -1,3 +1,4 @@
+import { updateNewChat } from "../../state/newChat.ts";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -15,6 +16,10 @@ import {
   resolveProviderSkillsForCwd,
   skillReloadRefresh,
 } from "@t3tools/client-runtime/providerSkills";
+import {
+  readDraftSelection,
+  saveDraftSelection,
+} from "@t3tools/client-runtime/composer-editor/selection";
 import {
   atomCommandFailureMessage,
   executeAtomQuery,
@@ -70,6 +75,7 @@ import {
   isClearComposerCommand,
   isForkComposerCommand,
   isTriggerAtPromptStart,
+  parseCaptainCommand,
   parseSideChatCommand,
   replaceTextRange,
 } from "@t3tools/shared/composerTrigger";
@@ -864,6 +870,7 @@ export const Composer = memo(function Composer(props: {
 
   const track = (text: string, range: Selection | null) => {
     selection.current = range;
+    if (range) saveDraftSelection(draftKey, text, range);
     const previous =
       trackedTrigger.current?.draftKey === draftKey ? trackedTrigger.current.snapshot : null;
     const next = triggerAt(text, range, previous);
@@ -910,12 +917,14 @@ export const Composer = memo(function Composer(props: {
     replaceDraft(readComposerDraft(draftKey).text);
   };
 
+  const loadingPasteRef = useRef(false);
   const latestMenuEdit = useRef<ComposerMenuEdit>(() => false);
   useLayoutEffect(() => {
     latestMenuEdit.current = (menuTrigger, replacement, expectedDraftKey) => {
       if (
         expectedDraftKey !== undefined &&
         (draftKey !== expectedDraftKey ||
+          loadingPasteRef.current ||
           !navigation.isFocused() ||
           menuTrigger !== trigger ||
           !sameComposerTrigger(
@@ -987,7 +996,6 @@ export const Composer = memo(function Composer(props: {
     connected && isModelSelectionUnavailable(picks.config, picks.selection, picks.projectId);
   const attachments = useDraftAttachments(draftKey);
   const [loadingPaste, setLoadingPaste] = useState(false);
-  const loadingPasteRef = useRef(false);
   const importsPending = useDraftImportsPending(draftKey) || loadingPaste;
   // A keyboard submit can arrive before React sees an import start or the new attachments.
   const attachmentsCurrent = () =>
@@ -1251,6 +1259,7 @@ export const Composer = memo(function Composer(props: {
     environmentId,
     [...keptAttachments.map(({ id }) => ({ id })), ...attachments],
     uploadStatuses,
+    m,
   );
   const reviewCommentCount = useAtomValue(pendingReviewCommentsAtom(props.threadRef), (comments) =>
     props.run === undefined ? 0 : comments.length,
@@ -1279,6 +1288,7 @@ export const Composer = memo(function Composer(props: {
     codexFeedback: local.codexFeedback && !redirectsApproval,
     fork: local.handlesFork,
     freshSession: local.offersFreshSession && !redirectsApproval,
+    captain: local.becomeCaptain !== undefined,
   });
   const presentation = resolveComposerSendPresentation(
     {
@@ -1605,8 +1615,8 @@ export const Composer = memo(function Composer(props: {
   const send = async (followUp?: ActiveTurnComposerAction) => {
     if (!canSend || sendInFlightRef.current || !attachmentsCurrent()) return;
     const sending = attachments;
-    const typed = draftRef.current;
-    const text = trimMessageText(typed);
+    let typed = draftRef.current;
+    let text = trimMessageText(typed);
     const records = composerDraftContext(draftKey, text);
     const sendingReviewCommentIds = new Set(
       appAtomRegistry
@@ -1625,6 +1635,23 @@ export const Composer = memo(function Composer(props: {
     setSendInFlight(true);
     let handOffSucceeded = false;
     try {
+      const captainCommand = local.becomeCaptain ? parseCaptainCommand(text) : null;
+      if (captainCommand && local.becomeCaptain) {
+        const became = await local.becomeCaptain();
+        if (!became || draftRef.current !== typed || !attachmentsCurrent()) return;
+        // The role is set, so only the words after the command are left to send, now or on a retry.
+        typed = captainCommand.prompt;
+        text = captainCommand.prompt;
+        replaceDraft(text);
+        if (
+          text === "" &&
+          sending.length === 0 &&
+          records.length === 0 &&
+          sendingReviewCommentIds.size === 0
+        ) {
+          return;
+        }
+      }
       handOffSucceeded =
         (await performSend(followUp, sending, typed, text, records, sendingReviewCommentIds)) ===
         true;
@@ -1927,7 +1954,9 @@ export const Composer = memo(function Composer(props: {
               ? m(msg("Preparing voice input"))
               : phase === "recording"
                 ? m(msg("Stop voice input"))
-                : m(msg("Start dictation"))
+                : dictation.state.hasRetainedRetry
+                  ? m(msg("Retry dictation"))
+                  : m(msg("Start dictation"))
           }
           onPress={phase === "recording" ? dictation.stop : () => void startVoiceInput()}
           filled={false}
@@ -2125,6 +2154,17 @@ export const Composer = memo(function Composer(props: {
           onDismiss={() => setFreshSessionPending(composerKey, false)}
         />
       ) : null}
+      {local.startsAsCaptain ? (
+        <ComposerNotice
+          icon="square.stack.3d.up"
+          text={m(
+            msg(
+              "This thread starts as a captain. It runs other threads for you and messages you when it matters.",
+            ),
+          )}
+          onDismiss={() => updateNewChat({ captain: false })}
+        />
+      ) : null}
       {usageOpenedAt === null ? null : (
         <ComposerUsageLimits
           threadRef={props.threadRef}
@@ -2209,6 +2249,7 @@ export const Composer = memo(function Composer(props: {
                 onAttach={(handle) => {
                   editor.current = handle;
                   const text = draftRef.current;
+                  selection.current ??= readDraftSelection(draftKey, text);
                   handle.setDocument(
                     {
                       text,
@@ -2228,10 +2269,7 @@ export const Composer = memo(function Composer(props: {
                     offeredPromptSuggestion !== null &&
                     (state.text === " " || state.text === "\u3000")
                   ) {
-                    const end = offeredPromptSuggestion.length;
                     replaceDraft(offeredPromptSuggestion);
-                    // UIKit places its caret after the typed space once this edit returns.
-                    requestAnimationFrame(() => editor.current?.setSelection(end, end));
                     return;
                   }
                   const previous = draftRef.current;

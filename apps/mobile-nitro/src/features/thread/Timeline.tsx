@@ -1,3 +1,4 @@
+import type { CaptainStatus } from "@t3tools/client-runtime/state/captain";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -34,6 +35,7 @@ import {
   formatLiveThoughtPreview,
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
+  runFoldAgentsLink,
   type ThreadFeedActivity,
   type ThreadFeedEntry,
   type WorkRowCopyRequest,
@@ -91,11 +93,13 @@ import { openScheduledTask } from "../../navigation/rootNavigation.ts";
 import { copyText, openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import type { DraftAttachment } from "../../state/composerAttachments.ts";
+import { environmentPresentations } from "../../state/environments.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useScheduledTaskTitle } from "../../state/server.ts";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads.ts";
+import { TABULAR_FONT } from "../../ui/fonts.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { resolveUserMessageIntentBadge } from "./userMessageIntentBadge.ts";
@@ -316,6 +320,7 @@ const FLEX_ONE_MIN_ZERO = { flex: 1, minWidth: 0 } as const;
 const FLEX_SHRINK = { flexShrink: 1 } as const;
 const FLEX_SHRINK_MIN_ZERO = { flexShrink: 1, minWidth: 0 } as const;
 const NO_SHRINK = { flexShrink: 0 } as const;
+// A sender's thread title leaves at least half the header to the message's first line.
 const FLEX_GROW = { flexGrow: 1 } as const;
 const ICON_SLOT = { width: 20 } as const;
 const ICON_SLOT_TOP = { width: 20, paddingTop: 3 } as const;
@@ -570,6 +575,7 @@ function UserMessageBubbleContent(props: {
                 color={theme.userBubbleForeground}
                 numberOfLines={1}
                 iosRenderer="label"
+                layout={FLEX_SHRINK}
               >
                 {assistantCitationLabel(match.citation)}
               </Text>
@@ -709,10 +715,17 @@ const FoldedMessage = memo(function FoldedMessage(props: {
   const markdown = text.length > 0 ? userMessageMarkdown(body.text, shown) : null;
   const attachments = message.attachments ?? [];
   const inlineAttachmentIds = inlineReferencedAttachmentIds(message);
-  const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
-  const summary = (
-    taskTitle ?? (fromAgent ? composerFileLinksToPlainText(firstLine) : firstLine)
-  ).normalize("NFC");
+  // A linked sender opens only from a client connected to its environment.
+  const senderReachable = useAtomValue(
+    environmentPresentations.presentationAtom(
+      message.linkedSender?.environmentId ?? threadRef.environmentId,
+    ),
+    (presentation) => presentation !== null,
+  );
+  const firstLine = fromAgent
+    ? composerFileLinksToPlainText(text.split(/\r?\n/).find((line) => line.trim() !== "") ?? "")
+    : text.split(/\r?\n/, 1)[0];
+  const summary = (taskTitle ?? firstLine ?? "").trim().normalize("NFC");
   const hasBody =
     text.length > 0 || attachments.length > 0 || citations.length > 0 || body.quotes.length > 0;
   const rowId = foldedMessageRowId(message.id);
@@ -798,7 +811,7 @@ const FoldedMessage = memo(function FoldedMessage(props: {
                 </Text>
               </Pressable>
             ) : null}
-            {senderRef !== null ? (
+            {senderRef !== null && senderReachable ? (
               <Pressable
                 onPress={() => openLink(hostedThreadLink(senderRef))}
                 layout={FOLDED_LINK_LAYOUT}
@@ -1126,19 +1139,7 @@ const RunFold = memo(function RunFold(props: {
   const m = useMessages();
   const { threadRef, toggleFold, openAgents } = useActions();
   const { entry } = props;
-  const active = !entry.expanded && entry.agents?.active;
-  const count = !entry.expanded && (active || entry.agents?.total);
-  const agentsLabel = entry.agentsOnly
-    ? entry.label
-    : !count
-      ? null
-      : active
-        ? m(
-            msg`${plural({ count }, { one: part`${{ count }} active agent`, other: part`${{ count }} active agents` })}`,
-          )
-        : m(
-            msg`${plural({ count }, { one: part`${{ count }} agent`, other: part`${{ count }} agents` })}`,
-          );
+  const agentsLink = runFoldAgentsLink(entry, m);
   const workingSince = entry.workingSince;
   const working = workingSince !== undefined;
   const nowMs = useSecondClock(working);
@@ -1171,6 +1172,7 @@ const RunFold = memo(function RunFold(props: {
             layout={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 }}
           >
             <Text
+              {...(working ? { font: TABULAR_FONT } : {})}
               fontSize={14}
               fontWeight="medium"
               color={theme.muted}
@@ -1185,7 +1187,7 @@ const RunFold = memo(function RunFold(props: {
             )}
           </Pressable>
         )}
-        {agentsLabel ? (
+        {agentsLink ? (
           <>
             {!entry.agentsOnly ? <View layout={FLEX_GROW} /> : null}
             <Pressable
@@ -1198,15 +1200,16 @@ const RunFold = memo(function RunFold(props: {
                 gap: 4,
               }}
             >
+              {agentsLink.active ? <SubagentStatusDot tone="working" /> : null}
               <Text
                 fontSize={14}
                 fontWeight="medium"
-                color={theme.muted}
+                color={agentsLink.active ? theme.foreground : theme.muted}
                 numberOfLines={1}
                 iosRenderer="core-text"
                 layout={FLEX_SHRINK}
               >
-                {agentsLabel}
+                {agentsLink.label}
               </Text>
               <Icon name="chevron.right" size={12} color={theme.iconSubtle} />
             </Pressable>
@@ -2323,6 +2326,45 @@ function McpAppEntry(props: { readonly entry: Extract<ThreadFeedEntry, { type: "
       revision={entry.revision}
       app={entry.app}
     />
+  );
+}
+
+/** What a captain is doing, or that it stopped without an answer: its own work stays hidden. */
+export function CaptainStatusRow(props: {
+  readonly kind: CaptainStatus["kind"];
+  readonly needsYou: boolean;
+  readonly text: string;
+}) {
+  const theme = useTheme();
+  const { openAgents } = useActions();
+  return (
+    <Pressable
+      onPress={openAgents}
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingLeft: 16,
+        paddingRight: 16,
+        paddingTop: 4,
+        paddingBottom: 12,
+      }}
+    >
+      <Icon
+        name={
+          props.kind === "unanswered"
+            ? "exclamationmark.circle"
+            : props.needsYou
+              ? "questionmark.circle"
+              : "circle.dashed"
+        }
+        size={13}
+        color={props.needsYou ? theme.warningForeground : theme.iconSubtle}
+      />
+      <Text fontSize={12} fontWeight="medium" color={theme.muted} numberOfLines={1}>
+        {props.text}
+      </Text>
+    </Pressable>
   );
 }
 

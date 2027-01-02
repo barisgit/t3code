@@ -758,10 +758,12 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
    * What T3 says of itself in a context: nothing while the Session's model has the same text from
    * an earlier message. History that cannot be read says it again.
    */
-  const standingFor = Effect.fnUntraced(function* (
-    runtimePolicy: LumeTurn["input"]["runtimePolicy"],
-  ) {
+  const standingFor = Effect.fnUntraced(function* ({
+    runtimePolicy,
+    appThread,
+  }: LumeTurn["input"]) {
     const text = buildRuntimeContext({
+      pullRequestLinking: appThread.captain == null,
       harness: "lume",
       model: records.session.model ?? undefined,
       runtimePolicy,
@@ -831,10 +833,11 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       if (focus === undefined) {
         let added: LumeAdded;
         if (yield* context.takesContext) {
-          added = { context: yield* standingFor(turnInput.runtimePolicy) };
+          added = { context: yield* standingFor(turnInput) };
         } else
           added = {
             inline: buildRuntimeInstructions({
+              pullRequestLinking: turnInput.appThread.captain == null,
               harness: "lume",
               runtimePolicy: turnInput.runtimePolicy,
               model: records.session.model ?? undefined,
@@ -1073,7 +1076,7 @@ export function makeLumeTurnRunner(context: LumeTurnRunnerContext) {
       const key = `${LUME_T3_STEER}${yield* randomUuidV4}`;
       // Nothing was sent yet, so without lume T3 can queue it.
       const added = (yield* context.takesContext.pipe(Effect.mapError(() => steerDeclined(args))))
-        ? { context: yield* standingFor(input.runtimePolicy) }
+        ? { context: yield* standingFor(input) }
         : { inline: undefined };
       const message = yield* context.message(args.message, { key, delivery: "steer" }, added);
       yield* emit(steerUpdate(args, "pending")).pipe(context.eventPermit.withPermits(1));

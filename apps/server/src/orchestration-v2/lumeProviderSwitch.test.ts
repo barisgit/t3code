@@ -13,6 +13,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Result from "effect/Result";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { hasUnansweredUserMessage } from "./captain.ts";
+import { planProjectCommand } from "./ProjectCommands.ts";
 
 import { LumeSettings } from "../../../../packages/provider-lume/src/settings.ts";
 import { sentLumeSelection } from "../../../../packages/provider-lume/src/modelSelection.ts";
@@ -57,6 +61,7 @@ const harness = (name: string, hosts: { lume: TestLumeHost; other: TestLumeHost 
     ),
     {
       settings: {
+        captainsEnabled: true,
         providerInstances: {
           [LUME]: { driver: "lume" as never, enabled: true },
           [OTHER]: { driver: "lume" as never, enabled: true },
@@ -171,6 +176,69 @@ const scenario = <A, E>(
 };
 
 describe("switching a thread between providers", () => {
+  it.live("a lume captain gets its brief and steering reminders beside the user's words", () =>
+    scenario("captain-context", (t, { lume }) =>
+      Effect.gen(function* () {
+        lume.promptContext = true;
+        yield* t.orchestrator.dispatch({
+          type: "thread.captain.set",
+          commandId: CommandId.make(`promote:${++seq}`),
+          threadId,
+          captain: true,
+        });
+        yield* t.send("Coordinate this", select(LUME));
+        const session = yield* asked(lume, () => [...lume.sessions.values()][0]);
+        const first = yield* asked(lume, () => session.sends[0]);
+        assert.equal(promptOf(first), "Coordinate this");
+        const context = (send: TestSend) => (send.input as unknown as { context: string }).context;
+        assert.include(context(first), "You are this thread's captain");
+        assert.notInclude(context(first), "link_pull_request");
+        const item = session.start(first.key);
+        const target = yield* t.followed(1);
+        yield* t.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`steer:${++seq}`),
+          threadId,
+          messageId: MessageId.make(`message:${seq}`),
+          text: "One more thing",
+          attachments: [],
+          modelSelection: select(LUME),
+          dispatchMode: { type: "steer_active", targetRunId: target.id },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const steer = yield* asked(lume, () => session.sends[1]);
+        assert.equal(promptOf(steer), "One more thing");
+        assert.include(context(steer), "message_user");
+        assert.notInclude(context(steer), "link_pull_request");
+        session.write((log) => {
+          log.tool(item, "answer", "call_mcp", {
+            tool: "t3-code/message_user",
+            args: { message: "Done" },
+          });
+          log.settle(item, "answer", { status: "done", value: { sentMessage: "Done" } });
+          log.end(item);
+        });
+        yield* t.settled(1);
+        const { turnItems } = yield* t.projection;
+        assert.isTrue(
+          turnItems.some(
+            (row) => row.type === "dynamic_tool" && sentMessageFromToolItem(row) === "Done",
+          ),
+        );
+        session.compactReply = { status: "compacted", tokensBefore: 9_000, tokensAfter: 1_000 };
+        yield* t.send("/compact keep the API", select(LUME));
+        const compact = yield* t.settled(2);
+        assert.equal(compact.status, "completed");
+        const items = (yield* t.projection).turnItems.filter((row) => row.runId === compact.id);
+        assert.isFalse(
+          hasUnansweredUserMessage(items),
+          "compaction does not ask a captain for a reply",
+        );
+      }),
+    ),
+  );
+
   it.live("a switch back delivers the missed turn once, to the same session", () =>
     scenario("switch-control", (t, { lume, other }) =>
       Effect.gen(function* () {
@@ -431,10 +499,11 @@ describe("switching a thread between providers", () => {
         yield* t.send("LUME-ONE", select(LUME));
         yield* asked(lume, () => lume.sessions.get("session-1")?.sends[0]);
         const run = (yield* t.projection).runs[0]!;
-        const delegate = (instanceId: ProviderInstanceId) =>
+        const delegate = (instanceId: ProviderInstanceId, projectId?: ProjectId) =>
           t.orchestrator.dispatch({
             type: "delegated_task.request",
-            commandId: CommandId.make(`delegate:${instanceId}`),
+            commandId: CommandId.make(`delegate:${instanceId}:${projectId ?? "same"}`),
+            ...(projectId === undefined ? {} : { projectId }),
             parentThreadId: threadId,
             parentRunId: run.id,
             parentNodeId: run.rootNodeId!,
@@ -453,6 +522,38 @@ describe("switching a thread between providers", () => {
         yield* delegate(OTHER);
         yield* asked(other, () => other.sessions.get("session-1")?.sends[0]);
         assert.isTrue(other.opens.every((open) => open.parent === undefined));
+
+        const projectId = ProjectId.make("project:destination");
+        const commandId = CommandId.make("create-destination");
+        const now = yield* DateTime.now;
+        const event = Result.getOrThrow(
+          planProjectCommand({
+            command: {
+              type: "project.create",
+              commandId,
+              projectId,
+              title: "Destination",
+              workspaceRoot: "/destination",
+            },
+            state: { project: undefined, workspaceOwner: undefined },
+            eventId: EventId.make("destination-created"),
+            now,
+          }),
+        );
+        yield* (yield* EventSink.EventSinkV2).commitProjectCommand({
+          commandId,
+          projectId,
+          commandType: "project.create",
+          acceptedAt: now,
+          event,
+        });
+        yield* delegate(LUME, projectId);
+        yield* asked(lume, () => lume.sessions.get("session-3")?.sends[0]);
+        assert.equal(lume.opens.at(-1)?.parent, "session-1");
+        const childId = (yield* t.projection).subagents.at(-1)!.childThreadId!;
+        const { thread } = yield* t.orchestrator.getThreadProjection(childId);
+        assert.equal(thread.projectId, projectId);
+        assert.isTrue(thread.lineage.ownProject);
       }),
     ),
   );
