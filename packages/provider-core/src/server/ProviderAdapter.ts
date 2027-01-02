@@ -946,8 +946,10 @@ export interface ProviderAdapterKnownChild {
   readonly parentThread: OrchestrationV2AppThread;
   readonly subagent: OrchestrationV2Subagent;
   readonly card: Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }>;
-  /** It and its thread ended, so it is only followed once the agent continues it. */
+  /** It ended with no known work left, so it is only followed once the agent continues it. */
   readonly finished?: true;
+  /** Its card survived but the child thread was never created. */
+  readonly threadMissing?: true;
 }
 
 /**

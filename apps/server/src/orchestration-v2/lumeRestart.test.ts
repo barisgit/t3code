@@ -909,6 +909,85 @@ describe("restarting T3 Code while lume runs on", () => {
       log.step(child.item, "c1", ["Answer one."]);
       log.end(child.item);
     });
+
+  it.live("shows the thread of an agent a background script starts after the reply ends", () =>
+    processes("late-script-agent", { continues: true }, (host) => [
+      (t) =>
+        Effect.gen(function* () {
+          yield* t.send("ONE");
+          const sent = yield* prompted(host, "ONE");
+          const session = host.session();
+          const item = session.start(sent.key);
+          session.write((log) => {
+            log.tool(item, "job", "script", { code: "run()" });
+            log.release(item, "job");
+            log.end(item);
+          });
+          assert.equal((yield* t.settled(1)).status, "completed");
+          const agent = host.add("child-one");
+          session.bear(item, "job", agent.id);
+          agent.write((log) => {
+            const task = log.send("one", { key: "kernel/start", from: session.id });
+            log.start(task);
+            log.step(task, "c1", ["Answer one."]);
+            log.end(task);
+          });
+          const parent = yield* t.until((thread) =>
+            agentStates(thread).join() === "completed" ? thread : undefined,
+          );
+          const id = parent.subagents[0]?.childThreadId;
+          assert.isOk(id);
+          const child = yield* t.orchestrator.getThreadProjection(id);
+          assert.equal(child.thread.lineage.parentThreadId, threadId);
+          assert.isTrue(child.messages.some((message) => message.text === "Answer one."));
+          assert.isTrue(
+            child.nodes.some((node) => node.kind === "root_turn" && node.status === "completed"),
+          );
+          assert.isDefined(shows("Answer one.")(child));
+        }),
+    ]),
+  );
+
+  it.live("catches up and sends after release with a missing completed child thread", () =>
+    processes("missing-agent-thread", { continues: true }, (host, _other, server) => [
+      (t) =>
+        Effect.gen(function* () {
+          const child = { item: "" };
+          yield* leaveAgent(host, child)(t);
+          agentAnswers(host, child);
+          const parent = yield* t.until((thread) =>
+            agentStates(thread).join() === "completed" ? thread : undefined,
+          );
+          const id = parent.subagents[0]?.childThreadId;
+          assert.isOk(id);
+          const before = yield* t.orchestrator.getThreadProjection(id);
+          yield* t.letGo;
+          yield* server.sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${id}`.pipe(
+            Effect.orDie,
+          );
+          const session = host.session("session-1");
+          session.write((log) => {
+            const item = log.send("Another client");
+            log.start(item);
+            log.step(item, "away", ["Away answer."]);
+            log.end(item);
+          });
+          yield* t.send("TWO");
+          const sent = yield* prompted(host, "TWO");
+          end(session, session.start(sent.key));
+          assert.equal((yield* t.settled(3)).status, "completed");
+          const after = yield* t.projection;
+          assert.isDefined(shows("Away answer.")(after));
+          assert.deepEqual(after.subagents, parent.subagents);
+          const restored = yield* t.orchestrator.getThreadProjection(id);
+          assert.deepEqual(restored.thread.lineage, before.thread.lineage);
+          assert.deepEqual(restored.messages, before.messages);
+          assert.deepEqual(restored.nodes, before.nodes);
+          assert.deepEqual(restored.turnItems, before.turnItems);
+        }),
+    ]),
+  );
+
   /** The parent's own run answers the agent's report, as lume runs it. */
   const parentAnswersReport = (host: TestLumeHost) => {
     const session = host.session("session-1");

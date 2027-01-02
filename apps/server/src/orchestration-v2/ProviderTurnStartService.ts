@@ -884,17 +884,6 @@ export const layer: Layer.Layer<
           isDurableChildOf(subagent, run, providerThread),
         );
         if (known.length === 0) return [];
-        // An ended child whose thread still runs is followed again so its provider settles it.
-        const finished = new Set<string>();
-        for (const subagent of known) {
-          if (subagent.childThreadId === null || isOpenDurableSubagent(subagent)) continue;
-          const { nodes } = yield* projectionStore.getThreadRecords(
-            subagent.childThreadId,
-            ["nodes"],
-            { omitSettledLeafNodes: true },
-          );
-          if (!isUnsettledEndedSubagent(subagent, nodes)) finished.add(subagent.id);
-        }
         const { turnItems } = yield* projectionStore.getThreadRecords(
           projection.thread.id,
           ["turnItems"],
@@ -903,8 +892,25 @@ export const layer: Layer.Layer<
             turnItemRunIds: [...new Set(known.map((subagent) => subagent.runId))],
           },
         );
-        return knownChildrenWithCards(projection.thread, known, turnItems).map((child) =>
-          finished.has(child.subagent.id) ? { ...child, finished: true as const } : child,
+        const children = knownChildrenWithCards(projection.thread, known, turnItems);
+        return yield* Effect.forEach(children, (child) =>
+          Effect.gen(function* () {
+            const { subagent } = child;
+            if (subagent.childThreadId === null || isOpenDurableSubagent(subagent)) return child;
+            const stored = yield* projectionStore
+              .getThreadRecords(subagent.childThreadId, ["nodes"], { omitSettledLeafNodes: true })
+              .pipe(
+                Effect.catchTags({
+                  ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+                }),
+              );
+            if (stored === null)
+              return { ...child, finished: true as const, threadMissing: true as const };
+            // An ended child whose thread still runs is followed again so its provider settles it.
+            return isUnsettledEndedSubagent(subagent, stored.nodes)
+              ? child
+              : { ...child, finished: true as const };
+          }),
         );
       },
     );

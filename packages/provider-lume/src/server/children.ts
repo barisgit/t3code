@@ -528,7 +528,7 @@ export function makeLumeChildren(context: LumeChildContext) {
     if (!messaged.includes(undefined)) return;
     for (const finished of known.values()) {
       if (finished.finished !== true) continue;
-      const child = yield* followKnown(finished);
+      const child = yield* followKnown(finished, "continue");
       if (child === undefined) continue;
       child.continuedBy = parent.turn;
       child.continuedAt = part.startedAt;
@@ -591,6 +591,7 @@ export function makeLumeChildren(context: LumeChildContext) {
       type: "app_thread.created",
       driver,
       appThread,
+      ...(turn.place.runId === null ? {} : { runId: turn.place.runId }),
       ...(context.isCut(turn.place.runId) ? { sessionScoped: true } : {}),
     });
     yield* publish(child);
@@ -604,12 +605,10 @@ export function makeLumeChildren(context: LumeChildContext) {
    * Follows a durable child T3 showed before, under its card's ids, from what its Session shows
    * now. Undefined for one it follows already, or that is not a child of this instance.
    */
-  const followKnown = Effect.fnUntraced(function* ({
-    parentThread,
-    subagent,
-    card,
-    finished,
-  }: ProviderAdapterKnownChild) {
+  const followKnown = Effect.fnUntraced(function* (
+    { parentThread, subagent, card, finished, threadMissing }: ProviderAdapterKnownChild,
+    reason: "resume" | "continue" | "lost",
+  ) {
     const childId = subagent.nativeTaskRef?.nativeId;
     if (
       childId === undefined ||
@@ -627,7 +626,30 @@ export function makeLumeChildren(context: LumeChildContext) {
       return undefined;
     const startedAt = subagent.startedAt ?? (yield* DateTime.now);
     const title = subagent.title ?? card.title ?? "";
-    const modelSelection = subagent.modelSelection ?? parentThread.modelSelection;
+    const appThread = makeSubagentChildThread({
+      parentThread,
+      childThreadId: subagent.childThreadId,
+      parentNodeId: subagent.id,
+      activeProviderThreadId: null,
+      providerInstanceId: context.instanceId,
+      modelSelection: subagent.modelSelection ?? parentThread.modelSelection,
+      title,
+      now: startedAt,
+      createdBy: "agent",
+      creationSource: "provider",
+    });
+    // Older runs stored the card and the child's content but missed its creation event.
+    // Restore only the thread, without replaying a finished Session over that content.
+    if (reason === "resume" && threadMissing) {
+      yield* emit({
+        type: "app_thread.created",
+        driver,
+        appThread,
+        sessionScoped: true,
+        createOnly: true,
+      });
+      return undefined;
+    }
     return follow({
       sessionId: childId,
       card: {
@@ -642,19 +664,7 @@ export function makeLumeChildren(context: LumeChildContext) {
         ordinal: card.ordinal,
       },
       childThreadId: subagent.childThreadId,
-      // Only its own children read it, as their parent; its thread already exists.
-      appThread: makeSubagentChildThread({
-        parentThread,
-        childThreadId: subagent.childThreadId,
-        parentNodeId: subagent.id,
-        activeProviderThreadId: null,
-        providerInstanceId: context.instanceId,
-        modelSelection,
-        title,
-        now: startedAt,
-        createdBy: "agent",
-        creationSource: "provider",
-      }),
+      appThread,
       selected: yield* resolvedFor(childId),
       title,
       prompt: subagent.prompt,
@@ -682,8 +692,8 @@ export function makeLumeChildren(context: LumeChildContext) {
   const resume = Effect.fnUntraced(function* () {
     const resumed: Array<LumeChild> = [];
     for (const child of known.values()) {
-      if (child.finished === true) continue;
-      const followed = yield* followKnown(child);
+      if (child.finished && !child.threadMissing) continue;
+      const followed = yield* followKnown(child, "resume");
       if (followed !== undefined) resumed.push(followed);
     }
     if (resumed.length === 0) return;
@@ -698,7 +708,7 @@ export function makeLumeChildren(context: LumeChildContext) {
   const lose = Effect.fnUntraced(function* () {
     for (const child of known.values()) {
       if (child.finished === true) continue;
-      const lost = yield* followKnown(child);
+      const lost = yield* followKnown(child, "lost");
       if (lost === undefined) continue;
       lost.status = "interrupted";
       lost.completedAt = yield* DateTime.now;
