@@ -66,6 +66,11 @@ describe("lume questions", () => {
         ],
       );
       assert.match(form.turnItem.questions[0]!.question, /^The deploy needs input\./);
+      // Lume takes only yes or no for a confirm, so T3 must not offer a free-text answer.
+      assert.deepEqual(
+        form.turnItem.questions.map((question) => question.allowCustomAnswer),
+        [true, false, true],
+      );
 
       yield* opened.runtime.respondToRuntimeRequest({
         requestId: request.id,
