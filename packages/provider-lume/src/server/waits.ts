@@ -90,7 +90,14 @@ function lumeUserInputQuestions(form: LumeQuestions): Array<OrchestrationV2UserI
     if (question.type === "text")
       return { id, header, question: text, options: [], allowCustomAnswer: true, required };
     if (question.type === "confirm")
-      return { id, header, question: text, options: [...CONFIRM_OPTIONS], required };
+      return {
+        id,
+        header,
+        question: text,
+        options: [...CONFIRM_OPTIONS],
+        allowCustomAnswer: false,
+        required,
+      };
     return {
       id,
       header,
